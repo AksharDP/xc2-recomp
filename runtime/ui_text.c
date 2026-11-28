@@ -86,6 +86,10 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_PICTURE_FIT_KEEP] = "Keep (bars)", [UI_MENU_PICTURE_FIT_STRETCH] = "Stretch",
     [UI_MENU_SHARPNESS] = "FSR sharpness",
     [UI_MENU_SHARPNESS_DESC] = "Sharpening after FSR scaling; 0 turns it off.",
+    [UI_MENU_GAME_TAA] = "Game temporal anti-aliasing",
+    [UI_MENU_GAME_TAA_DESC] = "Restart required. Off removes camera jitter and bypasses the game's temporal resolve. "
+                              "AMD FSR temporal upscaling and frame generation are unavailable while off. "
+                              "FSR window scaling, FSR sharpness and game sharpening have separate controls.",
     [UI_MENU_NO_GAME_SHARPEN] = "Disable game sharpening",
     [UI_MENU_NO_GAME_SHARPEN_DESC] = "Restart required. Uses the game's unsharpened shader variant. "
                                      "FSR sharpening has a separate slider. Included for Western 3.0.1 and Japanese 3.0.0.",
@@ -372,6 +376,7 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_OV_FMT_FSR] = "AMD FSR 1, sharpness %d%%", [UI_MENU_OV_SCALE_NONE] = "none (1:1)",
     [UI_MENU_OV_SCALE_BILINEAR] = "bilinear",
     [UI_MENU_OV_FMT_UPSCALER] = "AMD FSR %s", [UI_MENU_OV_UPSCALE_GAME] = "game (TAA)",
+    [UI_MENU_OV_UPSCALE_NO_TAA] = "game (TAA off)",
     [UI_MENU_OV_UPSCALE_NO_FSR] = "game: FSR not available",
     [UI_MENU_OV_UPSCALE_IDLE] = "game: FSR not running",
 };

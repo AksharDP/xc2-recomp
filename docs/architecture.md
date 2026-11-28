@@ -99,7 +99,14 @@ Every guest thread is a host thread. XCX assumes Horizon's scheduler: three appl
 - Resolution. Patch sets make the game read its output, swapchain and scene sizes from the patch page
   (MacNativeGames' sites); `resolution.c` sets them from `output_res` and `render_scale` and grows the texture heap
   and the application pool to match. When the window is larger than the output, `vk_fsr.c` runs AMD FSR 1 (EASU,
-  RCAS) on the present. For XC2 updates using the shared 3.0.1 patch table, `no_game_sharpen = 1` in the INI's `[display]` section
+  RCAS) on the present. `game_taa = 0` in the INI's `[display]` section (or `XC2_GAME_TAA=0`) is a
+  restart-only choice: `vk_fsr3_jitter_init` centers every camera sample, and `vk_fsr3_resolve` copies the raw scene
+  over the displayed temporal result after the game's five-target draw. Its history and auxiliary targets remain
+  intact. The option requires the active `xc2jit` game-code patch; otherwise TAA remains on and the log explains why.
+  Temporal AMD FSR and frame generation are unavailable while game TAA is off. Window scaling remains independent:
+  `upscaler = bilinear` avoids FSR 1, while `sharpness = 0` disables only its RCAS sharpening. The game's separate
+  sharpening pass has its own option, below.
+  For XC2 updates using the shared 3.0.1 patch table, `no_game_sharpen = 1` in the INI's `[display]` section
   (or `XC2_NO_GAME_SHARPEN=1`) disables the game's separate final scene sharpening after a restart. Patch set
   `xc2nosh` zeros its strength before `main+0x7f6c20` selects the `ENABLE_SHARPEN` shader variant and uploads the
   coefficients, preserving the rest of that pass. This leaves game temporal AA and FSR settings independent:
