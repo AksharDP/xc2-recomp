@@ -170,12 +170,16 @@ maintainer's checkout (game-derived, not in the repository).
 
 ## Extension command path toward Vulkan 1.2
 
-The renderer can resolve six command entry points either by their Vulkan 1.3 core names (default) or by their
+The renderer can resolve 19 command entry points either by their Vulkan 1.3 core names (default) or by their
 KHR/EXT names (`XC2_VK_KHR_DISPATCH=1`). The latter requires and enables `VK_KHR_dynamic_rendering`,
-`VK_KHR_synchronization2` and `VK_EXT_extended_dynamic_state`. Missing extensions or entry points stop initialization.
+`VK_KHR_synchronization2`, `VK_EXT_extended_dynamic_state` and `VK_EXT_extended_dynamic_state2`, including both
+dynamic-state feature bits. Missing extensions, required features or entry points stop initialization.
 The recorder's final driver calls use the selected table, so both direct and recorded commands take the same path.
 The queue-submission sites use that table too. The resolver's compiled fake-driver test checks both sets of names
 and failure with each entry point missing, including clearing a partially resolved table.
+The actual recorder translation unit is also compiled and its unresolved symbols checked for core command calls
+that bypass the table, including calls produced by its direct and replay macros. Both tests passed on Windows and
+in Ubuntu CI. This coverage was extended in [PR #201](https://github.com/AksharDP/xc2-recomp/pull/201).
 
 This is a tested part of a prospective lower-version renderer, not Vulkan 1.2 support. Khronos describes these
 commands' promotion and aliasing in its [version guide](https://docs.vulkan.org/guide/latest/versions.html).
@@ -188,7 +192,17 @@ be handled:
 | Device, capability and pipeline queries use Vulkan13 feature/property structures | Query and enable the individual extension structures on 1.2; preserve optional feature fallbacks |
 | Physical pools call `vkGetDeviceImageMemoryRequirements` | Use maintenance4 when available or create a temporary image and query its requirements |
 | VMA is configured for 1.3 | Pass the actual negotiated version and enable any required allocation extensions |
+| ImGui is configured for 1.3 | Pass the negotiated API so its backend selects the matching rendering entry points |
 | Translator, shader caches and pipeline providers assume the present environment | Validate generated SPIR-V and provider requirements against the lower-version environment |
+
+On November 28, the complete 19-command implementation was tested on Windows 11, Ryzen 7 7700X and RTX 5060 Ti.
+Core commands with the recorder, extension commands with the recorder, and extension commands with the recorder
+disabled each reached the opening King Crustip tutorial and exited successfully. Logs confirmed each selected
+path; original profile hashes were unchanged. Each run used 30 seconds of the first-present clock, including
+menus and cutscenes. The build recompiled 129 runtime/SDK objects and reused 108 game objects. These smoke tests
+cover the updated command path on a modern driver; they do not establish validation-layer coverage, extended
+combat stability or support on a physical Vulkan 1.2-only GPU. Private evidence is in
+`build/dispatch-complete-results/` of the maintainer's checkout.
 
 On the available Iris Xe, the native core and extension paths both passed the window probe: 300 frames, resize,
 exact presentation readback and approximately 60 Hz vsync, with the validation layer loaded and zero validation
