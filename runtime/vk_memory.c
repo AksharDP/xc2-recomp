@@ -21,6 +21,7 @@
 #include "nvn_api.h"
 #include "nvn_pool_index.h"
 #include "vk.h"
+#include "vk_image_require.h"
 #include "platform/platform.h"
 
 // Timestamps for the tracking cost, in ns; qpc_ms converts.
@@ -178,14 +179,19 @@ static int alloc_physical(VkCtx *c, PoolRec *r) {
                             .format = VK_FORMAT_R8G8B8A8_UNORM, .extent = {256, 256, 1}, .mipLevels = 1, .arrayLayers = 1,
                             .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
                             .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT};
-    VkDeviceImageMemoryRequirements di = {.sType = VK_STRUCTURE_TYPE_DEVICE_IMAGE_MEMORY_REQUIREMENTS, .pCreateInfo = &ii};
-    VkMemoryRequirements2 ri = {.sType = VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2};
-    vkGetDeviceImageMemoryRequirements(c->device, &di, &ri);
-    uint32_t bits = rb.memoryTypeBits & ri.memoryRequirements.memoryTypeBits;
+    VkMemoryRequirements ri;
+    // Query a temporary unbound image, avoiding the Vulkan 1.3 maintenance4 command.
+    if ((res = vk_image_requirements(c->device, &ii, &ri)) != VK_SUCCESS) {
+        rt_log("vk: physical pool: vkCreateImage for memory requirements failed (%d)", (int)res);
+        vkDestroyBuffer(c->device, r->buf, NULL);
+        r->buf = VK_NULL_HANDLE;
+        return 0;
+    }
+    uint32_t bits = rb.memoryTypeBits & ri.memoryTypeBits;
     if (!bits) bits = rb.memoryTypeBits;
     VkDeviceSize align = NVN_VPOOL_PAGE;
     if (rb.alignment > align) align = rb.alignment;
-    if (ri.memoryRequirements.alignment > align) align = ri.memoryRequirements.alignment;
+    if (ri.alignment > align) align = ri.alignment;
     VkMemoryRequirements req = {.size = (rb.size + align - 1) & ~(align - 1), .alignment = align, .memoryTypeBits = bits};
     VmaAllocationCreateInfo aci = {.flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT,
                                    .requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT};
