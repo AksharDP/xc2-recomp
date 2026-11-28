@@ -562,6 +562,35 @@ site xc2qte main 1d0c4 sha:2be412566151306f 1e2e1008
 site xc2qte main 3bb670 sha:bca0d338fa39aedd 97fe7908
 site xc2qte main 3bb674 sha:2ddbafe335badaf3 bd409e61 1e210800 bd449661 1e202820 bd049660 1e27d001 1e210800 1e240008
 
+# xc2uitimer (XC2_UI_TIMER_FIX, on): the interface's delayed messages arrive when they would on the console, at any
+# frame rate. The game's "post a message after s0 seconds" call (main+0x3636d8, ten callers; one starts the ring of each
+# Blade Special challenge entry, main+0x3b9a8c) makes a timer object (main+0x68bb60, 0x20 bytes: elapsed ms at +0x8, the
+# delay in whole ms at +0x10, a speed at +0x18, +0x1c unused). Each frame the timer manager (main+0x68b984) ticks every
+# timer (main+0x68b628) by trunc(frame step * speed * 1000) ms (main+0x697c94) and posts the message once the sum
+# reaches the delay. The console steps 1/30 s and adds 33 ms a frame, so a 300 ms delay ends on the 10th frame after the
+# post. At other steps the truncation drops another share (a 300 ms delay took 316.7 ms at 120 fps and 347 ms at 144),
+# and the first frame after the post is shorter than the console's: the challenge's clock starts on that frame, so the
+# ring started late or early against the clock it is graded by.
+#
+# The tick counts 1/30 s frames instead, as the console's frames: +0x1c holds the share of a frame not yet counted. The
+# first tick after the post counts one whole frame, as it does on the console, where that frame is 1/30 s long; every
+# later tick adds the frame step times 30. Each whole frame adds trunc(speed / 30 * 1000) ms, the console's 33 at speed 1.
+# At an exact 1/30 s step every timer adds 33 ms a frame, as before.
+# main+0x68b608, the constructor (main+0x68b5f0): +0x1c starts at -1, which marks the first tick. w8 is dead after it
+# (the function returns).
+# main+0x68b634 and main+0x68b638: +0x1c is loaded and clamped to -1..1 (fmaxnm turns a quiet NaN into -1; a timer made
+# while the set was off has whatever its allocation held there). A negative value (fcmlt mask, bsl) becomes 1 + 1/16,
+# anything else gets the step times 30 added. The whole frames go to s4, the rest back to +0x1c; the 1/16 keeps a step a
+# little under 1/30 s counting one frame each frame. main+0x68b63c: s0 = speed / 30 in place of step * speed, so
+# main+0x697c94 returns the ms of one frame; it uses only s0, s1, x0 and x8, so s4 survives the call. main+0x68b644:
+# those ms times the whole frames before the add. s2 to s6 are free: the tick takes only s0. No replacement writes a flag.
+set xc2uitimer XC2_UI_TIMER_FIX 1
+site xc2uitimer main 68b608 sha:025fe0d8b38f8fc7 b9001808 52b7f008 b9001c08
+site xc2uitimer main 68b634 sha:d5a530d6cd2306ef aa0003f3 bd401e62 1e3e1003 1e236842 1e2e1003 1e237842 5ea0e845 1e27d003
+site xc2uitimer main 68b638 sha:ca065147cb0a1b53 1f030802 1e2e3006 2e621cc5 1e2540a4 1e2438a2 bd001e62 bd401a61
+site xc2uitimer main 68b63c sha:19ba4149405ab3ca 1e27d003 1e231820
+site xc2uitimer main 68b644 sha:01ebedd55fb7947f 9e380088 9b087c00 f9400668
+
 # xc2qtering (XC2_QTE_GRADE_BY_RING, off): grade a Blade Special press by the ring as drawn instead of by the
 # challenge's clock. It is not a frame-rate fix: the offset described below is the same at 30 fps, so the console
 # grades by the lagging clock as well, and those 2 to 3 ticks (67 to 100 ms) absorb the console's display and input
