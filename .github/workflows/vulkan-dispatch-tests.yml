@@ -38,4 +38,8 @@ jobs:
         env:
           CC: clang
           XC2_TEST_REQUIRE_DEPS: "1"
-        run: python tests/vk_dispatch_test.py
+        run: |
+          python tests/vk_dispatch_test.py
+          python tests/vk_require_test.py
+          python tests/vk_device_test.py
+          python tests/vk_image_require_test.py

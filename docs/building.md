@@ -1,6 +1,6 @@
 # Building from source
 
-Windows 10 or later, an x86-64 CPU with AVX2, and a GPU with Vulkan 1.3 and `VK_EXT_external_memory_host`. Allow about
+Windows 10 or later, an x86-64 CPU with AVX2, and a GPU meeting the Vulkan requirements below. Allow about
 60 GB for the work folder. Extraction wants about 55 GB free while it runs and keeps about 35 GB afterwards.
 
 Players who only want to play can use the [installer](installer.md) instead: it builds the game on their machine
@@ -177,7 +177,11 @@ Vega 7 of a Ryzen 5 4600G at about 34 fps). Long play sessions and the Steam Dec
 Requirements:
 
 - Linux 6.7 or later: the write watch uses userfaultfd write protection with `PAGEMAP_SCAN`. SteamOS 3.8 qualifies.
-- A Vulkan 1.3 driver with `VK_EXT_external_memory_host` (RADV, NVIDIA).
+- A Vulkan 1.3 driver, or Vulkan 1.2 with `VK_KHR_dynamic_rendering`, `VK_KHR_synchronization2`,
+  `VK_EXT_extended_dynamic_state` and `VK_EXT_extended_dynamic_state2` and their feature bits.
+  Both paths also need `VK_KHR_swapchain`, `VK_KHR_push_descriptor`, `VK_EXT_depth_clip_control`
+  and the features in `runtime/vk_require.h`. `VK_EXT_external_memory_host` is optional; without it,
+  CPU-visible pools use shadow storage. The unresolved write-back race in issue #115 still applies.
 - Packages on Arch:
 
   ```sh
@@ -223,8 +227,27 @@ Neither test needs a GPU or game files. The loader publishes a table only when e
 `XC2_VK_KHR_DISPATCH=1` exercises KHR dynamic-rendering/synchronization2 and EXT dynamic-state entry points on a
 Vulkan 1.3 device. It requires and enables `VK_KHR_dynamic_rendering`, `VK_KHR_synchronization2`,
 `VK_EXT_extended_dynamic_state` and `VK_EXT_extended_dynamic_state2`, including both dynamic-state feature bits.
-This includes final driver calls made by the command recorder. API negotiation, allocation and other feature
-queries still require Vulkan 1.3; this switch does not establish support for Vulkan 1.2 devices.
+This includes final driver calls made by the command recorder. `XC2_VK_API=1.2` additionally caps the requested instance and effective device API at 1.2: feature
+queries, VMA, the menu and command dispatch then use the extension path. Subgroup pinning is disabled
+on this path, and translated shaders use the GPU's natural subgroup size. This diagnostic cap on a
+modern GPU does not prove compatibility with a physical Vulkan 1.2-only driver.
+
+CPU checks also cover loader versions, every required extension/feature, the actual device-creation
+chain, negotiated VMA version and rejection before device creation when the 1.2 path is incomplete:
+`python tests/vk_require_test.py`, `python tests/vk_device_test.py` and
+`python tests/vk_image_require_test.py`.
+
+Native evidence (November 28, 2026): Windows 11, RTX 5060 Ti, driver 621.24. Four runs of 30 seconds
+from first present completed: core 1.3, forced 1.2 with recording, forced 1.2 direct commands with
+host import hidden, and forced 1.2 across all seven settings tabs. The opening runs reached the
+King Crustip tutorial; they were not long combat tests. Each used a copied profile, with the
+original unchanged. The build compiled 130 runtime/SDK objects and reused 108 unchanged lifted
+objects from the retained 3.0.1 renderer fixture. All 9,378 SPIR-V files in the retained shader
+cache passed `spirv-val --target-env vulkan1.2`; that cache is not proof that every game shader
+was exercised. The desktop had no Khronos validation layer, so its zero validation counter
+does not establish layer-clean execution. Physical 1.2-only hardware, resize/present-mode changes,
+all FSR providers and long gameplay remain unverified. The shadow write-back race in #115 is
+unresolved. These results do not establish compatibility with every Windows PC.
 
 The lifter (`recomp/`) and the CPU headers (`runtime/cpu.h`, `runtime/simd.h`) are checked against Unicorn. Every lifter
 change passes these, all run with `.venv`:
