@@ -9,8 +9,8 @@
 //     --probe-astc      the compute ASTC decoder against astc_decode_ldr; needs no game files
 //     --probe-movie     host VP9 movie::Decoder on one RomFS movie; skips without game data
 //     --boot            run the game to the first NVN call
-//     --seconds S       run the game (implies --boot's start-up) until the world clock (game time since the loaded
-//                       save's first frame) passed S seconds, then exit 0 at that present
+//     --seconds S       run the game (implies --boot's start-up) until the world clock (game time since the first
+//                       present, including title and loading) passed S seconds, then exit 0 at that present
 //     --shot PNG        with --seconds: save that frame; env XC2_GPU=null|vulkan selects the back end
 //     (no mode)         run the game
 //

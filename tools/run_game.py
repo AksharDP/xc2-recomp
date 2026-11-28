@@ -155,7 +155,7 @@ def main():
     ap.add_argument('--save', help='directory name under build/save-backup; default: the profile as it is')
     ap.add_argument('--script', type=Path, default=ROOT / 'tools' / 'input' / 'load_save.txt', help='XC2_INPUT_SCRIPT')
     ap.add_argument('--seconds', type=float, required=True,
-                    help='game time to run: the run ends once the world clock (game time since the save loaded) passed '
+                    help='game time to run: the run ends once the world clock (since the first present, including title and loading) passed '
                          'this many seconds (shot is taken of that frame)')
     ap.add_argument('--tag', default='run', help='names the profile copy and the log')
     ap.add_argument('--shot', type=Path, help='PNG of the last frame; turns async pipeline builds off (boot.c)')
