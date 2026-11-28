@@ -317,14 +317,14 @@ static int create_device(void) {
     int extension_dispatch = cfg_bool("XC2_VK_KHR_DISPATCH");
     if (extension_dispatch) {
         const char *needed[] = {VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME, VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME,
-                                VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME};
-        for (int i = 0; i < 3; i++) {
+                                VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME, VK_EXT_EXTENDED_DYNAMIC_STATE_2_EXTENSION_NAME};
+        for (size_t i = 0; i < sizeof needed / sizeof needed[0]; i++) {
             if (!has_ext(ep, ne, needed[i])) {
                 rt_log("vk: XC2_VK_KHR_DISPATCH needs %s", needed[i]);
                 free(ep);
                 return 0;
             }
-            if (i < 2) ext[n_ext++] = needed[i];   // extended dynamic state is enabled by OPTIONAL_EXT below
+            if (i < 2) ext[n_ext++] = needed[i];   // both dynamic-state extensions are enabled by OPTIONAL_EXT below
         }
     }
     // Optional (vk_require.h): without it the CPU-visible pools get shadow storage (vk_memory.c mirror_mode)
@@ -422,6 +422,12 @@ static int create_device(void) {
     const char *miss = NULL;   // pick_device checked the same list; vk_caps_features may have cleared one since
     if (vk_require_features_missing(h, &c->f12, &c->f13, &c->clip, &miss, 1)) {
         rt_log("vk: required feature missing on %s: %s", g_vk.props.deviceName, miss);
+        free(c);
+        return 0;
+    }
+    // The EXT entry points require their enabled feature bits even on a core 1.3 device.
+    if (extension_dispatch && (!c->eds.extendedDynamicState || !c->eds2.extendedDynamicState2)) {
+        rt_log("vk: XC2_VK_KHR_DISPATCH needs extendedDynamicState and extendedDynamicState2 features");
         free(c);
         return 0;
     }
