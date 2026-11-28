@@ -26,6 +26,20 @@ jobs:
       - name: Check installer language choices and update handoff
         run: xvfb-run -a python tests/installer_gui_test.py
 
+  isa:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the assembler and disassemblers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm binutils
+      - name: Check instruction auditing without running the fixtures
+        run: python tests/check_isa_test.py
+
   check:
     runs-on: ubuntu-latest
     steps:
@@ -37,7 +51,7 @@ jobs:
       - name: Run the tests
         run: |
           failed=
-          for t in build_game_metadata exefs_patches installer lift_cache mod_code prompts_text regions selfupdate; do
+          for t in build_game_metadata exefs_patches installer lift_cache mod_code package_build prompts_text regions selfupdate; do
             echo "== tests/${t}_test.py"
             python "tests/${t}_test.py" || failed="$failed $t"
           done
