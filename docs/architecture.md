@@ -105,7 +105,13 @@ Every guest thread is a host thread. XCX assumes Horizon's scheduler: three appl
   intact. The option requires the active `xc2jit` game-code patch; otherwise TAA remains on and the log explains why.
   Temporal AMD FSR and frame generation are unavailable while game TAA is off. Window scaling remains independent:
   `upscaler = bilinear` avoids FSR 1, while `sharpness = 0` disables only its RCAS sharpening. The game's separate
-  sharpening pass is unchanged; this is not a complete implementation of issue #182.
+  sharpening pass has its own option, below.
+  For XC2 updates using the shared 3.0.1 patch table, `no_game_sharpen = 1` in the INI's `[display]` section
+  (or `XC2_NO_GAME_SHARPEN=1`) disables the game's separate final scene sharpening after a restart. Patch set
+  `xc2nosh` zeros its strength before `main+0x7f6c20` selects the `ENABLE_SHARPEN` shader variant and uploads the
+  coefficients, preserving the rest of that pass. This leaves game temporal AA and FSR settings independent:
+  `sharpness = 0` disables FSR 1's RCAS only, and `upscaler = bilinear` avoids its window scaling. Western 3.0.1 and Japanese 3.0.0 share this patch table (`tools/xc2_titles.py`,
+  `PATCH_TABLES`); native validation so far covers Western 3.0.1 only. This component addresses the game sharpening part of issue #182.
   With `XC2_FSR3`, `vk_fsr3.c` runs AMD FSR (3.1.6, or FSR Upscaling 4.1.2 on Radeon RX 6000 and
   newer with a recent driver) through the AMD FSR SDK 2.4 loader on the game's own jitter, depth and motion: the raw scene
   goes through bloom and the tone map at the render scale, and FSR takes the tone-mapped picture to the output size in

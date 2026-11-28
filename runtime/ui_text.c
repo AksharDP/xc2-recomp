@@ -89,7 +89,10 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_GAME_TAA] = "Game temporal anti-aliasing",
     [UI_MENU_GAME_TAA_DESC] = "Restart required. Off removes camera jitter and bypasses the game's temporal resolve. "
                               "AMD FSR temporal upscaling and frame generation are unavailable while off. "
-                              "FSR window scaling and FSR sharpness have separate controls. Game sharpening is unchanged.",
+                              "FSR window scaling, FSR sharpness and game sharpening have separate controls.",
+    [UI_MENU_NO_GAME_SHARPEN] = "Disable game sharpening",
+    [UI_MENU_NO_GAME_SHARPEN_DESC] = "Restart required. Uses the game's unsharpened shader variant. "
+                                     "FSR sharpening has a separate slider. Included for Western 3.0.1 and Japanese 3.0.0.",
     [UI_MENU_FSR3] = "AMD FSR",
     [UI_MENU_FSR3_DESC] = "Replaces the game's temporal anti-aliasing and scaling with AMD FSR, which upscales a lower "
                           "3D render scale to the game resolution. The note under On says whether it runs, and which "
