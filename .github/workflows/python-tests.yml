@@ -72,3 +72,8 @@ jobs:
         env:
           CC: clang
         run: python tests/input_key_move_test.py
+      - name: Check mixed input clocks without SDL or game files
+        env:
+          CC: clang
+          XC2_TEST_REQUIRE_DEPS: "1"
+        run: python tests/input_script_test.py

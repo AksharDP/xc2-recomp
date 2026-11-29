@@ -22,10 +22,9 @@
 // One 64-bit and one 32-bit store per present; the guest reads the floats on its own threads, and each stays finite
 // and in range whichever store it sees.
 //
-// The world clock (frame_step_world_us) sums the steps from the first present that finds the player actor away from
-// the origin, where the title screen keeps it: the end of the first save load. Recorded and scripted input
-// (input.c) runs on it, so a replay presses at the same game time at any frame rate and after a first load of any
-// length; a later load (fast travel) still shifts what follows by its length.
+// The world clock (frame_step_world_us) sums game steps from the first present. Recorded and scripted input
+// (input.c) can use milliseconds of this clock or 60 Hz ticks from frame_step_ticks. Neither clock detects save
+// loading: title screens and loading contribute, and variable load duration can shift subsequent scripted actions.
 //
 // XC2_TRACE=perf adds a line per 120 presents: fps, the game seconds stepped against wall seconds, and with
 // XC2_SPEED_PROBE=1 the player's position and ground speed (an independent check: Link runs at the same speed at
@@ -349,7 +348,7 @@ static void world_clock(double dt, double step) {
     presents++;
     int64_t w = atomic_load_explicit(&world_us, memory_order_relaxed);
     if (w < 0) {
-        // XCX: XCX's player lookup (player_pos) reads XCX's scene, so the clock starts at the first present instead.
+        // Start at the first present; this clock does not inspect the game scene or detect save loading.
         rt_log("frame step: world clock starts at present %llu, %.2f s after the guest started",
                (unsigned long long)presents, rt_guest_start_ns ? (kern_now_ns() - rt_guest_start_ns) / 1e9 : 0.0);
         atomic_store_explicit(&world_us, 0, memory_order_relaxed);

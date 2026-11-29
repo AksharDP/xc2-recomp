@@ -277,7 +277,7 @@ static void hang_note_present(void) {
     if (s > 0) kern_pc_sample_start((uint32_t)s);
 }
 
-// A --seconds run ends at the first present after the world clock (game time since the save's first frame,
+// A --seconds run ends at the first present after the world clock (game time since the first present,
 // frame_step_world_us) passed S seconds, so a run covers the same game time at any frame rate; any other frame is
 // counted by the back end only.
 void rt_frame_presented(const tex_t *t, uint64_t n) {

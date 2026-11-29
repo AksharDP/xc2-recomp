@@ -18,6 +18,7 @@
 #include "host.h"
 #include "input.h"
 #include "input_map.h"
+#include "input_script.h"
 #include "input_wsys.h"
 #include "nvn_api.h"
 #include "ui/menu.h"
@@ -53,23 +54,16 @@ static const SDL_GamepadButton pad_sdl[PAD_COUNT] = {
 };
 
 // XC2_INPUT_SCRIPT=<file>: lines "<frame> <button> [hold]" or "<frame> LSTICK|RSTICK <x> <y> [hold]", ORed into the real input.
-// <frame> and its hold are 60 Hz ticks of game time since the first present (frame_step_ticks: presents at 60 fps), so
-// the title menus get the presses at the same game time at any frame limit. A line "@<ms> ..." is timed instead: <ms>
-// and its hold are milliseconds of the world clock (frame_step_world_us, game time since the loaded save's first
-// frame), so it lands at the same game time at any frame rate and load length. A timed event shorter than a frame is
-// applied once. In a script with timed lines (a recording) the untimed ones belong before the world clock: they stop
-// when it starts, as the load ends at another tick in each run.
-// at, hold: ticks, or microseconds of the world clock when timed.
-typedef struct { uint64_t at, hold; int bit, stick, timed; int32_t x, y; int logged; char text[48]; } ScriptEv;
+// <frame> and its hold are 60 Hz ticks of game time since the first present (frame_step_ticks).
+// A line "@<ms> ..." uses milliseconds of frame_step_world_us, which also starts at the first present.
+// Both schedules stay active in mixed scripts; neither clock detects completion of save loading.
+// A timed event shorter than a polling interval is applied once.
 static const struct { const char *name; int bit; } script_buttons[] = {
     {"A", B_A}, {"B", B_B}, {"X", B_X}, {"Y", B_Y}, {"LCLICK", B_STICK_L}, {"RCLICK", B_STICK_R}, {"L", B_L}, {"R", B_R},
     {"ZL", B_ZL}, {"ZR", B_ZR}, {"PLUS", B_PLUS}, {"MINUS", B_MINUS}, {"LEFT", B_LEFT}, {"UP", B_UP}, {"RIGHT", B_RIGHT}, {"DOWN", B_DOWN},
 };
-// ScriptEv.bit of CAPTURE, the gamepad's Capture button: it has no npad bit and takes a screenshot as the button does.
-enum { SCRIPT_CAPTURE = 64 };
 static ScriptEv *script_ev;
 static int script_n, script_state;   // 0 not loaded, 1 loaded
-static int script_mixed;             // the script has timed lines: its untimed ones end where the world clock starts
 
 static void script_load(void) {
     script_state = 1;
@@ -112,38 +106,31 @@ static void script_load(void) {
             if (!script_ev) { script_n = 0; fclose(f); return; }
         }
         script_ev[script_n++] = e;
-        script_mixed |= timed;
     }
     fclose(f);
     rt_log("input: script %s, %d events", path, script_n);
+}
+
+static void script_log(const ScriptEv *event, uint64_t frame, uint64_t tick, int64_t world_us) {
+    if (event->timed) rt_log("input: script frame %llu at %.1f ms: %s", (unsigned long long)frame,
+                             world_us / 1000.0, event->text);
+    else rt_log("input: script frame %llu tick %llu: %s", (unsigned long long)frame,
+                (unsigned long long)tick, event->text);
 }
 
 // *capture is set while a CAPTURE event holds.
 static void script_apply(uint64_t *b, int32_t sl[2], int32_t sr[2], int *capture) {
     if (!script_state) script_load();
     if (!script_n) return;
-    uint64_t fr = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), tick = frame_step_ticks();
-    int64_t w = frame_step_world_us();
-    for (int i = 0; i < script_n; i++) {
-        ScriptEv *e = &script_ev[i];
-        if (e->timed ? w < 0 : script_mixed && w >= 0) continue;
-        uint64_t now = e->timed ? (uint64_t)w : tick;
-        if (now < e->at || (now >= e->at + e->hold && (e->logged || !e->timed))) continue;
-        if (!e->logged) {
-            e->logged = 1;
-            if (e->timed) rt_log("input: script frame %llu at %.1f ms: %s", (unsigned long long)fr, w / 1000.0, e->text);
-            else rt_log("input: script frame %llu tick %llu: %s", (unsigned long long)fr, (unsigned long long)tick, e->text);
-        }
-        if (e->stick) { int32_t *s = e->stick == 1 ? sl : sr; s[0] = e->x; s[1] = e->y; }
-        else if (e->bit == SCRIPT_CAPTURE) *capture = 1;
-        else *b |= 1ull << e->bit;
-    }
+    uint64_t frame = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
+    input_script_apply(script_ev, script_n, frame, frame_step_ticks(), frame_step_world_us(),
+                       b, sl, sr, capture, script_log);
 }
 
 // XC2_INPUT_RECORD=<file>: writes the merged input as XC2_INPUT_SCRIPT lines, one per button press and per stick
 // segment, so a played session replays as a script. A stick segment ends when an axis moves by more than REC_STICK_STEP.
 // An event that begins on the world clock is written timed ("@<ms>", hold in ms), one before it in ticks
-// (frame_step_ticks). When the world clock starts, held buttons and sticks are cut there and go on as timed events.
+// (frame_step_ticks). At the first present, held buttons and sticks are cut there and go on as timed events.
 enum { REC_STICK_STEP = 2048 };
 static FILE *rec;
 static int rec_state;                // 0 not opened, 1 recording, -1 off
