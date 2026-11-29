@@ -180,7 +180,8 @@ Requirements:
 - A Vulkan 1.3 driver, or Vulkan 1.2 with `VK_KHR_dynamic_rendering`, `VK_KHR_synchronization2`,
   `VK_EXT_extended_dynamic_state` and `VK_EXT_extended_dynamic_state2` and their feature bits.
   Both paths also need `VK_KHR_swapchain`, `VK_KHR_push_descriptor`, `VK_EXT_depth_clip_control`
-  and the features in `runtime/vk_require.h`. `VK_EXT_external_memory_host` is optional; without it,
+  and the features in `runtime/vk_require.h`, including subgroup ballot, shuffle and vote operations
+  declared by the current translator. `VK_EXT_external_memory_host` is optional; without it,
   CPU-visible pools use shadow storage. The unresolved write-back race in issue #115 still applies.
 - Packages on Arch:
 
@@ -248,6 +249,14 @@ was exercised. The desktop had no Khronos validation layer, so its zero validati
 does not establish layer-clean execution. Physical 1.2-only hardware, resize/present-mode changes,
 all FSR providers and long gameplay remain unverified. The shadow write-back race in #115 is
 unresolved. These results do not establish compatibility with every Windows PC.
+
+A subsequent test loaded portable Khronos validation layer 1.4.363 into the exact published runtime
+head for both core 1.3 and forced 1.2. Both reported float samplers bound to `VK_FORMAT_R8_UINT`
+(`VUID-vkCmdDrawIndexed-format-07753`), ten messages before the layer's duplicate limit. Both
+produced their final screenshot but stalled during process exit with one thread remaining; each
+needed explicit cleanup. The 1.2 case's raw exit code after cleanup is not a successful natural
+exit. Original profile hashes remained unchanged. These common failures mean neither path has
+passed layer-enabled validation; the initial four successful runs above used no validation layer.
 
 The lifter (`recomp/`) and the CPU headers (`runtime/cpu.h`, `runtime/simd.h`) are checked against Unicorn. Every lifter
 change passes these, all run with `.venv`:

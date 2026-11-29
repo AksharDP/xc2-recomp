@@ -7,6 +7,12 @@
 static uint32_t actual_api, selected_api;
 static int missing_extension = -1, missing_feature = -1, feature_queries, have_queue = 1;
 static int hide_path_extensions;
+static int missing_subgroup = -1, property_queries;
+static const VkSubgroupFeatureFlags subgroup_bits[] = {
+    VK_SUBGROUP_FEATURE_BALLOT_BIT, VK_SUBGROUP_FEATURE_SHUFFLE_BIT, VK_SUBGROUP_FEATURE_VOTE_BIT};
+static const char *const subgroup_names[] = {
+    "subgroup BALLOT operations", "subgroup SHUFFLE operations", "subgroup VOTE operations"};
+
 static const char *const feature_names[] = {
     "timelineSemaphore", "dynamicRendering", "synchronization2", "shaderStorageImageWriteWithoutFormat",
     "depthClipControl", "shaderInt64", "samplerAnisotropy", "independentBlend", "geometryShader",
@@ -16,6 +22,19 @@ static VKAPI_ATTR void VKAPI_CALL properties(VkPhysicalDevice pd, VkPhysicalDevi
     (void)pd;
     memset(p, 0, sizeof *p);
     p->apiVersion = actual_api;
+}
+static VKAPI_ATTR void VKAPI_CALL properties2(VkPhysicalDevice pd, VkPhysicalDeviceProperties2 *p) {
+    property_queries++;
+    assert(selected_api >= VK_API_VERSION_1_2);
+    assert(p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2);
+    properties(pd, &p->properties);
+    VkPhysicalDeviceSubgroupProperties *subgroup = p->pNext;
+    assert(subgroup && subgroup->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES);
+    assert(subgroup->pNext == NULL);
+    subgroup->subgroupSize = 32;
+    subgroup->supportedOperations = VK_SUBGROUP_FEATURE_BASIC_BIT;
+    for (int i = 0; i < 3; i++)
+        if (i != missing_subgroup) subgroup->supportedOperations |= subgroup_bits[i];
 }
 static VKAPI_ATTR VkResult VKAPI_CALL extensions(VkPhysicalDevice pd, const char *layer,
                                                  uint32_t *count, VkExtensionProperties *out) {
@@ -113,13 +132,14 @@ static VKAPI_ATTR void VKAPI_CALL queues(VkPhysicalDevice pd, uint32_t *count, V
 }
 static VkRequireResult check(uint32_t cap) {
     selected_api = actual_api < cap ? actual_api : cap;
-    feature_queries = 0;
-    VkRequireProcs procs = {properties, extensions, features, queues};
+    feature_queries = property_queries = 0;
+    VkRequireProcs procs = {properties, extensions, features, queues, properties2};
     VkRequireResult r;
     vk_require_check_api(&procs, VK_NULL_HANDLE, cap, &r);
     assert(r.api_version == selected_api && r.extension_path == (selected_api < VK_API_VERSION_1_3));
     assert(r.host_import);
     assert(feature_queries == (selected_api >= VK_API_VERSION_1_2));
+    assert(property_queries == (selected_api >= VK_API_VERSION_1_2));
     return r;
 }
 static void expect_missing(VkRequireResult r, const char *name) {
@@ -167,6 +187,9 @@ int main(void) {
             expect_missing(check(VK_API_VERSION_1_3), feature_names[i]);
         }
         missing_feature = -1;
+        for (missing_subgroup = 0; missing_subgroup < 3; missing_subgroup++)
+            expect_missing(check(VK_API_VERSION_1_3), subgroup_names[missing_subgroup]);
+        missing_subgroup = -1;
     }
     // Promoted commands need no extension names on the core 1.3 path.
     hide_path_extensions = 1;
@@ -182,10 +205,14 @@ int main(void) {
     have_queue = 0;
     expect_missing(check(VK_API_VERSION_1_3), "a graphics and compute queue family");
     have_queue = 1;
-    VkRequireProcs procs = {properties, extensions, NULL, queues};
+    VkRequireProcs procs = {properties, extensions, NULL, queues, properties2};
     VkRequireResult r;
     vk_require_check(&procs, VK_NULL_HANDLE, &r);
     expect_missing(r, "vkGetPhysicalDeviceFeatures2");
+    procs.features2 = features;
+    procs.props2 = NULL;
+    vk_require_check(&procs, VK_NULL_HANDLE, &r);
+    expect_missing(r, "vkGetPhysicalDeviceProperties2");
     VkRequireFeatureChain chain;
     vk_require_chain_init(&chain, VK_API_VERSION_1_1, 31);
     assert(chain.f2.pNext == NULL);

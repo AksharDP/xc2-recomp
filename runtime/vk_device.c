@@ -157,7 +157,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL dev_exts(VkPhysicalDevice pd, const char *
 }
 
 static const VkRequireProcs k_require_procs = {vkGetPhysicalDeviceProperties, dev_exts, vkGetPhysicalDeviceFeatures2,
-                                               vkGetPhysicalDeviceQueueFamilyProperties};
+                                               vkGetPhysicalDeviceQueueFamilyProperties, vkGetPhysicalDeviceProperties2};
 
 // Graphics+compute family that can present to the window.
 static uint32_t find_gfx_family(VkPhysicalDevice pd, const VkQueueFamilyProperties *qp, uint32_t nq) {

@@ -3,8 +3,8 @@
 // installer refuses exactly the GPUs the game would skip and names what each one lacks.
 //
 // Required: Vulkan 1.2 with rendering/synchronization/dynamic-state extensions, or Vulkan 1.3 core;
-// the extensions in vk_require_ext; the features vk_require_features_missing lists; a queue family
-// with graphics and compute. Presenting to the game's window is checked by the game alone (it needs the window).
+// the extensions in vk_require_ext; the features vk_require_features_missing lists; subgroup ballot, shuffle and vote;
+// a queue family with graphics and compute. Presenting to the game's window is checked by the game alone.
 // VK_EXT_external_memory_host is optional: with it the CPU-visible pools are imported guest memory, without it they are
 // host-visible copies kept in step with guest memory (shadow storage, runtime/vk_memory.c), as on Linux.
 //
@@ -134,6 +134,7 @@ typedef struct {
     PFN_vkEnumerateDeviceExtensionProperties exts;
     PFN_vkGetPhysicalDeviceFeatures2 features2;
     PFN_vkGetPhysicalDeviceQueueFamilyProperties queues;
+    PFN_vkGetPhysicalDeviceProperties2 props2;
 } VkRequireProcs;
 
 typedef struct {
@@ -197,6 +198,22 @@ static inline void vk_require_check_api(const VkRequireProcs *p, VkPhysicalDevic
                 vk_require_note(r, names[i]);
         }
     } else if (api_ok) vk_require_note(r, "vkGetPhysicalDeviceFeatures2");
+    // Ryujinx, CodeGen/Spirv/SpirvGenerator.cs Generate, declares these capabilities
+    // in every translated module. They require advertised operations even if a particular
+    // shader has no corresponding instruction; subgroup size alone is insufficient.
+    if (api_ok && p->props2) {
+        VkPhysicalDeviceSubgroupProperties subgroup = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
+        VkPhysicalDeviceProperties2 properties = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+                                                    .pNext = &subgroup};
+        p->props2(pd, &properties);
+        const struct { VkSubgroupFeatureFlags bit; const char *name; } required[] = {
+            {VK_SUBGROUP_FEATURE_BALLOT_BIT, "subgroup BALLOT operations"},
+            {VK_SUBGROUP_FEATURE_SHUFFLE_BIT, "subgroup SHUFFLE operations"},
+            {VK_SUBGROUP_FEATURE_VOTE_BIT, "subgroup VOTE operations"},
+        };
+        for (size_t i = 0; i < sizeof required / sizeof *required; i++)
+            if (!(subgroup.supportedOperations & required[i].bit)) vk_require_note(r, required[i].name);
+    } else if (api_ok) vk_require_note(r, "vkGetPhysicalDeviceProperties2");
     uint32_t nq = 0;
     p->queues(pd, &nq, NULL);
     VkQueueFamilyProperties *q = (VkQueueFamilyProperties *)calloc(nq ? nq : 1, sizeof *q);
