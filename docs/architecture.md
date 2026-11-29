@@ -57,7 +57,8 @@ MacNativeGames cannot run on x86-64 as is: its CPU path executes ARM64 code nati
   `XC2_ZLIB_NATIVE`; `XC2_ZLIB_CHECK=1` runs both and compares); the lifted function took 2.8 times as long.
 - Settings and menu: every key with its default is in one table (`cfg.c`), read from `xc2.ini` and `XC2_*`
   variables and written back when the in-game menu changes it. The menu and the performance overlay are Dear ImGui,
-  drawn into the swapchain image (`runtime/ui/`); their text is in `ui_text.c` (English).
+  drawn into the swapchain image (`runtime/ui/`); their text is in `ui_text.c` (English, Simplified and
+  Traditional Chinese; a string without a translation shows the English).
 - OS calls the host makes go through `runtime/platform/` (`platform.h`, `win32.c`), so a Linux or macOS host adds one file instead of touching the rest. The split is not finished: `tools/check_platform.py` lists the Win32 uses left in the other files.
 
 #### Threads and cores
@@ -98,12 +99,31 @@ Every guest thread is a host thread. XCX assumes Horizon's scheduler: three appl
 - Resolution. Patch sets make the game read its output, swapchain and scene sizes from the patch page
   (MacNativeGames' sites); `resolution.c` sets them from `output_res` and `render_scale` and grows the texture heap
   and the application pool to match. When the window is larger than the output, `vk_fsr.c` runs AMD FSR 1 (EASU,
-  RCAS) on the present. With `XC2_FSR3`, `vk_fsr3.c` runs AMD FSR (3.1.6, or FSR Upscaling 4.1.2 on Radeon RX 6000 and
+  RCAS) on the present. `game_taa = 0` in the INI's `[display]` section (or `XC2_GAME_TAA=0`) is a
+  restart-only choice: `vk_fsr3_jitter_init` centers every camera sample, and `vk_fsr3_resolve` copies the raw scene
+  over the displayed temporal result after the game's five-target draw. Its history and auxiliary targets remain
+  intact. The option requires the active `xc2jit` game-code patch; otherwise TAA remains on and the log explains why.
+  Temporal AMD FSR and frame generation are unavailable while game TAA is off. Window scaling remains independent:
+  `upscaler = bilinear` avoids FSR 1, while `sharpness = 0` disables only its RCAS sharpening. The game's separate
+  sharpening pass has its own option, below.
+  For XC2 updates using the shared 3.0.1 patch table, `no_game_sharpen = 1` in the INI's `[display]` section
+  (or `XC2_NO_GAME_SHARPEN=1`) disables the game's separate final scene sharpening after a restart. Patch set
+  `xc2nosh` zeros its strength before `main+0x7f6c20` selects the `ENABLE_SHARPEN` shader variant and uploads the
+  coefficients, preserving the rest of that pass. This leaves game temporal AA and FSR settings independent:
+  `sharpness = 0` disables FSR 1's RCAS only, and `upscaler = bilinear` avoids its window scaling. Western 3.0.1 and Japanese 3.0.0 share this patch table (`tools/xc2_titles.py`,
+  `PATCH_TABLES`); native validation so far covers Western 3.0.1 only. This component addresses the game sharpening part of issue #182.
+  With `XC2_FSR3`, `vk_fsr3.c` runs AMD FSR (3.1.6, or FSR Upscaling 4.1.2 on Radeon RX 6000 and
   newer with a recent driver) through the AMD FSR SDK 2.4 loader on the game's own jitter, depth and motion: the raw scene
   goes through bloom and the tone map at the render scale, and FSR takes the tone-mapped picture to the output size in
-  place of the stretch at the start of the HUD pass. With `XC2_FRAME_GEN`, `vk_fg.c` hands the swapchain to the same
+  place of the stretch at the start of the HUD pass. While it runs the materials' samplers take AMD's mip bias,
+  log2(render size / output size) - 1 (`vk_sampler_scene_bias`), and the game's camera jitter gets the number of positions
+  the output needs, 32 at half the size in place of the game's 8 (patch set `xc2jit`). With `XC2_FRAME_GEN`, `vk_fg.c` hands the swapchain to the same
   SDK's frame generation swapchain, which interpolates a frame between two drawn ones from those same inputs and the
-  HUD-less picture (off by default).
+  HUD-less picture (off by default). Without AMD's libraries (Linux has none) or where they cannot run, `vk_ffx.cpp` does
+  both with the FidelityFX SDK 1.1.4's FSR 3.1.4 from source (fetched by `tools/ffx_sdk.py`): the upscaler in the same place,
+  and the interpolation recorded by the present (`gfx_present.c`), which then presents twice a frame on its own
+  swapchain, paced by `vk_backend.c`. `XC2_FSR_BUILTIN=1` takes these although the libraries are there, and
+  `XC2_FRAME_GEN_TEST=1` shows the built-in generated picture over the left half of the game's.
 - Occlusion queries never block the CPU; a result that is not ready counts as visible.
 - ASTC textures are uploaded as they are where the device reports `textureCompressionASTC_LDR`, and decoded by a compute shader everywhere else (`vk_astc.c`, `XC2_ASTC`). The CPU decoder (`tex_astc*.c`) is the fallback and the test oracle.
 - Draw state. A draw whose program, bound state and textures repeat reuses the previous draw's shaders and skips rebuilding its descriptor sets; descriptor sets are written through update templates (`vk_exec_draw.c`, `vk_pipeline.c`).
