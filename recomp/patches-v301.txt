@@ -591,6 +591,32 @@ site xc2uitimer main 68b638 sha:ca065147cb0a1b53 1f030802 1e2e3006 2e621cc5 1e25
 site xc2uitimer main 68b63c sha:19ba4149405ab3ca 1e27d003 1e231820
 site xc2uitimer main 68b644 sha:01ebedd55fb7947f 9e380088 9b087c00 f9400668
 
+# xc2qtedraw (XC2_QTE_RING_CLOCK, on): the shrinking ring of each Blade Special challenge entry is drawn from the
+# challenge's clock, so at every frame rate and step it shows what the console shows at that clock time. Each entry has
+# an interface animation at challenge+0x3b8+0x48*i: from (1.0) at +0x3b8, to at +0x3bc, the drawn size at +0x3c0, the
+# position in seconds at +0x3d0, its end at +0x3d4 (the entry's end minus start, in 1/30 s), and +0x3dd, which holds the
+# ring until the entry's delayed start message clears it. Every frame the challenge task (main+0x3b8188) first adds the
+# frame's time to the clock (+0x494, seconds), then sends each unfinished entry's drawn size to the layout
+# (main+0x3b9bc4); the animation tick (main+0x3bb7ac) runs after it and adds the frame step to the position. The size
+# sent is thus the one from before this frame's step: the console's 1/30 s steps show the position clock - (start - 1)
+# / 30 (start in 1/30 s at entry+0xc), and a shorter step shows the ring ahead of that by up to two thirds of a 1/30 s
+# frame (half at 60 fps). The entry also ends when the position reaches the end, which the task checks before the send.
+#
+# main+0x3b8244 to main+0x3b8254: the position becomes (clock * 30 - start + 1) / 30, clamped to 0..end, and is stored
+# before the end check. main+0x3b8260 and main+0x3b8264: the drawn size is remade from it the way the tick does
+# (from + (to - from) * position / end; the entry's easing is the linear one, main+0x697e0c with 0) and stored. The game's
+# own values stay (an and/bic mask) while the ring is held, for mash entries (type at entry+1 is not 1) and once the
+# position is at the end, which is how a hit stops the ring. At an exact 1/30 s step the results are the game's, to the
+# last bit or so. x10 to x13 and s2 to s7 are free in the loop; the only flag write is the original fcmp.
+set xc2qtedraw XC2_QTE_RING_CLOCK 1
+site xc2qtedraw main 3b8244 sha:df6948c19aedc519 9b194d09 9b1a4d0a 7940794b 1e230162 bd449663 1e27d004 1e240863 1e223863
+site xc2qtedraw main 3b8248 sha:bed8a975f85cb78e 1e2e1005 1e252863 1e241863 bd43d521 1e2703e6 1e266863 1e217863 bd43d120
+site xc2qtedraw main 3b824c sha:e525b04646dcf3f1 5e21e407 1e2600ec 394f752b 3940c54d 520001ad 2a0d016b 4b0b03ed 2a0d016b
+site xc2qtedraw main 3b8250 sha:ce6b254bb64bcac2 131f7d6b 2a0c016b 1e26000c 1e26006d 0a0b018c 0a2b01ad 2a0d018c 1e270180
+site xc2qtedraw main 3b8254 sha:36893494cbc67d7b 51000681 bd03d120 1e212000
+site xc2qtedraw main 3b8260 sha:72ee607321ad158d 1e211802 bd43b904 bd43bd05 1e2438a5 1e250842 1e222882 bd43c100 1e26000c
+site xc2qtedraw main 3b8264 sha:301b47b1e3bbb8fd 1e26004d 0a0b018c 0a2b01ad 2a0d018c 1e270180 bd03c100 aa1303e0
+
 # xc2qtering (XC2_QTE_GRADE_BY_RING, off): grade a Blade Special press by the ring as drawn instead of by the
 # challenge's clock. It is not a frame-rate fix: the offset described below is the same at 30 fps, so the console
 # grades by the lagging clock as well, and those 2 to 3 ticks (67 to 100 ms) absorb the console's display and input
