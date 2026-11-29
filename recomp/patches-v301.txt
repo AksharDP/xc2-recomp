@@ -607,7 +607,9 @@ site xc2uitimer main 68b644 sha:01ebedd55fb7947f 9e380088 9b087c00 f9400668
 # (from + (to - from) * position / end; the entry's easing is the linear one, main+0x697e0c with 0) and stored. The game's
 # own values stay (an and/bic mask) while the ring is held, for mash entries (type at entry+1 is not 1) and once the
 # position is at the end, which is how a hit stops the ring. At an exact 1/30 s step the results are the game's, to the
-# last bit or so. x10 to x13 and s2 to s7 are free in the loop; the only flag write is the original fcmp.
+# last bit or so. The tick's speed at +0x3d8 (main+0x3b8f20 can lower it) and the clock's rate at the challenge's +0x9c
+# were 1 in every challenge frame measured, so the position kept the clock's pace there too; a lower ring speed would be
+# overridden here. x10 to x13 and s2 to s7 are free in the loop; the only flag write is the original fcmp.
 set xc2qtedraw XC2_QTE_RING_CLOCK 1
 site xc2qtedraw main 3b8244 sha:df6948c19aedc519 9b194d09 9b1a4d0a 7940794b 1e230162 bd449663 1e27d004 1e240863 1e223863
 site xc2qtedraw main 3b8248 sha:bed8a975f85cb78e 1e2e1005 1e252863 1e241863 bd43d521 1e2703e6 1e266863 1e217863 bd43d120
