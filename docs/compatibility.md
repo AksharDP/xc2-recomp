@@ -5,8 +5,9 @@ Vulkan renderer; no emulator is involved. The setup builds the game on the playe
 PC's processor, and its PC check (`installer/hostcheck.c`) applies the game's own rules, so it refuses what the game
 would refuse and names what is missing.
 
-**One PC has been tested** (below). "Accepted" in this file means the PC check lets a PC through; it does not mean such
-a PC was tried.
+**Two PCs have been tested** (below), with different coverage. "Accepted" in this file means the PC check lets a PC
+through; it does not mean such a PC was tried. The requirements below describe current main at `30d199c`; the pending
+Vulkan 1.2 path and its limits are recorded separately below.
 
 ## Evidence levels
 
@@ -18,22 +19,27 @@ a PC was tried.
 | **Check only** | The PC check's verdict in unit tests (`tests/installer_test.py` `HostVerdictTest`); nothing ran on such hardware. |
 | **Unsupported** | Refused by design; the reason is given. |
 
-## The tested PC
+## The tested PCs
 
-Intel Core i5-1240P (x86-64-v3), Intel Iris Xe (Vulkan 1.4.323, driver 32.0.101.7092), 16 GB RAM, Windows 11 Home
-build 26300. No AMD or NVIDIA GPU, no AMD CPU, no CPU without AVX2 and no Windows 10 PC was available.
+- Intel Core i5-1240P (x86-64-v3), Intel Iris Xe (Vulkan 1.4.323, driver 32.0.101.7092), 16 GB RAM, Windows 11 Home
+  build 26300. The initial CPU, memory and census-probe measurements below came from this laptop.
+- AMD Ryzen 7 7700X (x86-64-v3), NVIDIA RTX 5060 Ti (Vulkan 1.4, driver 621.24), Windows 11 build 26300.
+  Its dated renderer checks below cover forced paths and short opening/tutorial runs. They do not repeat the
+  laptop's whole compatibility matrix.
+
+No physical CPU without AVX2, AMD GPU or Windows 10 PC was tested.
 
 ## Requirements
 
 | | Requirement | Level |
 | --- | --- | --- |
-| Architecture | 64-bit x86 (Intel or AMD). Windows on Arm would require x64 emulation; setup refuses it because this release has no native ARM64 target. | Check only (Arm) |
-| Windows | 10 or 11. `xc2.exe` imports nothing newer than Windows 10 version 1507: `SetThreadDescription` (1607) is looked up at run time. Vulkan 1.3 drivers and the setup's Python ship for nothing older than Windows 10. | Tested on 11 (26300); Check only for 10 |
+| Architecture | 64-bit x86 (Intel or AMD). Windows on Arm requires x64 emulation; setup warns and checks the emulated CPU level. This release has no native ARM64 target. | Check only (Arm) |
+| Windows | 10 or 11. `xc2.exe` imports nothing newer than Windows 10 version 1507: `SetThreadDescription` (1607) is looked up at run time. The bundled setup runtime targets Windows 10 or later; earlier Windows versions are refused. | Tested on 11 (26300); Check only for 10 |
 | Processor | x86-64-v3 (AVX2, FMA, BMI2: Intel Haswell 2013+, AMD Excavator 2015+ / Zen) gets the default build. x86-64-v2 (SSE4.2, POPCNT, CMPXCHG16B: Intel Nehalem 2008+, AMD Bulldozer 2011+, and Pentium and Celeron models up to 2020, which have no AVX) gets a build for that level. Older processors are refused. | v3 Tested; v2 Emulated |
-| GPU API | Vulkan 1.3. | Tested |
+| GPU API | Current main requires Vulkan 1.3. PR #257 adds a complete conditional 1.2 path; its path tests do not establish physical 1.2-only hardware support. | 1.3 Tested; 1.2 Path tested |
 | GPU extensions | `VK_KHR_swapchain`, `VK_KHR_push_descriptor`, `VK_EXT_depth_clip_control` (`runtime/vk_require.h`). `VK_EXT_external_memory_host` is optional: without it the game keeps host-visible copies of the GPU-shared memory (shadow storage, as on Linux), at about 1 GiB more committed memory in the opening on the tested PC (7.7 against 6.6 to 6.8 GiB). | Tested (with); Path tested (without) |
 | GPU features | `timelineSemaphore`, `dynamicRendering`, `synchronization2`, `shaderStorageImageWriteWithoutFormat`, `depthClipControl`, `shaderInt64`, `samplerAnisotropy`, `independentBlend`, `geometryShader`, `textureCompressionBC`. A GPU lacking one is skipped, so a laptop whose discrete GPU lacks one plays on its integrated GPU. | Tested (all present) |
-| Driver | The GPU maker's or PC maker's normal driver. No Vulkan SDK. | Tested (Intel) |
+| Driver | The GPU maker's or PC maker's normal driver. No Vulkan SDK is needed to play. Validation-layer tests use an additional diagnostic layer. | Tested (Intel and NVIDIA, coverage below) |
 | RAM | 16 GB tested. The game alone held 3.1 to 5.8 GiB resident and 6.1 to 7.7 GiB private commit in the opening, depending on the build and path (below). Less RAM is untested; the game's own memory mode switches to import below 12 GB on an integrated GPU (`xc2.ini` `memory`). | Tested (16 GB only) |
 | Disk | About 25 GiB free during setup, 20 GiB after. | Tested |
 
@@ -53,9 +59,8 @@ build 26300. No AMD or NVIDIA GPU, no AMD CPU, no CPU without AVX2 and no Window
      and `build_game.py --cpu v2` reads every runtime object with `tools/check_isa.py` before linking or archiving,
      stopping on any instruction above x86-64-v2.
 2. **GPUs without `VK_EXT_external_memory_host`.** It was required; now a device without it gets shadow storage
-   (`runtime/vk_memory.c` `mirror_mode`). Windows drivers of NVIDIA, AMD and Intel have it, so this mostly matters for
-   layers and translation drivers that hide it (RenderDoc, Mesa's Vulkan-on-Direct3D 12 "Dozen"). Untested on any of
-   them.
+   (`runtime/vk_memory.c` `mirror_mode`). The tested Intel and NVIDIA drivers expose it. Hiding it exercises the fallback, but does not prove
+   compatibility with drivers or layers that lack it, including RenderDoc or Mesa's Vulkan-on-Direct3D 12 "Dozen".
 3. **One list of GPU requirements.** `runtime/vk_require.h` holds the version, extensions and features; the game's
    device choice and device creation use it, and so does the setup's PC check. Before, the setup checked only
    "Vulkan 1.3", accepting GPUs the game would then refuse at start, and the game checked features only after choosing
@@ -80,9 +85,12 @@ build 26300. No AMD or NVIDIA GPU, no AMD CPU, no CPU without AVX2 and no Window
 | v2 game under SDE, Nehalem | As is, SDE stops about 20 s in with its own error "OSXSAVE bit is not set in CPUID", raised by code outside the three checked images (also with the null graphics back end and SDL's dummy audio driver), before the window opens; reaZelda's TotK runs stopped the same way. With `-xsave_by_host 1` (code outside the images may use the host's XSAVE; the images stay checked against Nehalem, and the AVX2 test program is still stopped): 8.5 minutes, title screen, New Game, the opening cutscene with sound, 464 preemptions of game code through the SSE stub, 0 invalid instructions. Then the Vulkan device was lost (exit 70), which no native or Sandy Bridge run showed; the Intel driver runs under the emulated Nehalem CPUID too. Not isolated | Emulated |
 | Shader translator (`xc2_xlate.exe`, .NET NativeAOT) under SDE, Nehalem and Sandy Bridge, its own image checked | `tools/xlate_smoke.py` passed: the test shader translated to valid SPIR-V, 0 SDE errors. Inside the SDE game runs the game's translation requests failed ("translator unavailable", 3 and 7 times; SDE instruments that child process too); the prepared shader cache covered the opening | Emulated |
 | Setup PC check (`installer/hostcheck.c`) on the tested PC | `cpu_level` 3, Windows 10.0.26300, x64; both Iris Xe entries usable with host import | Tested |
-| PC check verdicts (`tests/installer_test.py`, 13 cases) | v3 and v2 processors, v2 without the v2 library, below v2, Windows 7 / 8.1 refused and 10 1507 accepted, Arm refused even with a v2/v3 CPU report, no loader or device, Vulkan 1.2 only, missing extensions and features named per GPU, a laptop with an unusable discrete GPU, host import judged on the GPU the game picks, software renderer, an older host check's output | Check only |
+| Original PC check verdicts (`tests/installer_test.py`, 13 historical cases) | v3 and v2 processors, v2 without the v2 library, below v2, Windows 7 / 8.1 refused and 10 1507 accepted, Arm refused even with a v2/v3 CPU report, no loader or device, Vulkan 1.2 only, missing extensions and features named per GPU, a laptop with an unusable discrete GPU, host import judged on the GPU the game picks, software renderer, an older host check's output | Check only |
 
 ### Baseline x86-64 experiment (not released)
+
+This section records the experimental source path in [PR #200](https://github.com/AksharDP/xc2-recomp/pull/200).
+Its `--cpu v1` commands require that implementation branch; current main and setup do not offer a baseline installer.
 
 A local experiment compiled the existing generated v301 C and a copy of the runtime with `-march=x86-64`, using the
 SSE preemption stub and a level-1 runtime marker. No SIMD lowering changes were needed. The executable passed
@@ -168,7 +176,7 @@ The SDE runs check `xc2.exe`, `SDL3.dll` and `libopus-0.dll` (`-chip_check_image
 driver, which choose their instructions by processor themselves. Evidence files are in `build/compat/` of the
 maintainer's checkout (game-derived, not in the repository).
 
-## Extension command path toward Vulkan 1.2
+## Extension command path and pending Vulkan 1.2 implementation
 
 The renderer can resolve 19 command entry points either by their Vulkan 1.3 core names (default) or by their
 KHR/EXT names (`XC2_VK_KHR_DISPATCH=1`). The latter requires and enables `VK_KHR_dynamic_rendering`,
@@ -181,19 +189,21 @@ The actual recorder translation unit is also compiled and its unresolved symbols
 that bypass the table, including calls produced by its direct and replay macros. Both tests passed on Windows and
 in Ubuntu CI. This coverage was extended in [PR #201](https://github.com/AksharDP/xc2-recomp/pull/201).
 
-This is a tested part of a prospective lower-version renderer, not Vulkan 1.2 support. Khronos describes these
-commands' promotion and aliasing in its [version guide](https://docs.vulkan.org/guide/latest/versions.html).
-The instance/device checks still require 1.3. Before lowering that requirement, these remaining dependencies must
-be handled:
+Current main and the command-only [PR #201](https://github.com/AksharDP/xc2-recomp/pull/201) still require Vulkan 1.3.
+Khronos describes the commands' promotion and aliasing in its
+[version guide](https://docs.vulkan.org/guide/latest/versions.html). The following table records the dependencies
+identified before the complete path in [PR #257](https://github.com/AksharDP/xc2-recomp/pull/257). That PR includes #201
+and [PR #255](https://github.com/AksharDP/xc2-recomp/pull/255); these are pending implementation changes, not a claim
+that current main accepts 1.2 or that a physical older GPU was tested:
 
-| Current dependency | Needed lower-version work |
+| Dependency identified | Pending implementation/evidence |
 | --- | --- |
-| Instance requests 1.3; setup checks the same minimum | Negotiate a supported version and apply the same extension/feature checks in setup |
-| Device, capability and pipeline queries use Vulkan13 feature/property structures | Query and enable the individual extension structures on 1.2; preserve optional feature fallbacks |
-| Physical pools call `vkGetDeviceImageMemoryRequirements` | Use maintenance4 when available or create a temporary image and query its requirements |
-| VMA is configured for 1.3 | Pass the actual negotiated version and enable any required allocation extensions |
-| ImGui is configured for 1.3 | Pass the negotiated API so its backend selects the matching rendering entry points |
-| Translator, shader caches and pipeline providers assume the present environment | Validate generated SPIR-V and provider requirements against the lower-version environment |
+| Instance requests 1.3; setup checks the same minimum | #257 negotiates loader, instance and effective device API and shares version-dependent checks with setup |
+| Device, capability and pipeline queries use Vulkan13 feature/property structures | #257 uses individual promoted feature structures on 1.2, omits Vulkan13 structures and disables subgroup pinning on that path |
+| Physical pools call `vkGetDeviceImageMemoryRequirements` | #255 queries a temporary unbound image with core 1.0 calls; it does not lower the API requirement by itself |
+| VMA is configured for 1.3 | #257 passes the negotiated effective device version |
+| ImGui is configured for 1.3 | #257 passes the negotiated API so its backend selects the matching rendering entry points |
+| Translator, shader caches and pipeline providers assume the present environment | #257 checks the translator's declared subgroup ballot/shuffle/vote operations; 9,378 cached SPIR-V files passed 1.2 validation, while all shaders/providers and physical older drivers remain unverified |
 
 On November 28, the complete 19-command implementation was tested on Windows 11, Ryzen 7 7700X and RTX 5060 Ti.
 Core commands with the recorder, extension commands with the recorder, and extension commands with the recorder
@@ -224,6 +234,11 @@ These tests resolve the earlier VUID 06479 failures on the tested Iris Xe; they 
 remaining Vulkan 1.2 negotiation barriers. Evidence is in `build/compat/shadow-dummy-core-validation.log`,
 `build/compat/shadow-dummy-khr-validation.log`, and `build/compat/shadow-dummy-khr-sync-validation.log`.
 
+That depth stand-in implementation in [PR #195](https://github.com/AksharDP/xc2-recomp/pull/195) queries
+`VkFormatProperties3` and the depth-comparison feature bit from core 1.3 or `VK_KHR_format_feature_flags2`.
+PR #257 does not include #195. Combining them for a true 1.2 device still needs a version-aware query or the
+extension enabled; the separate modern-driver tests do not establish that combined path.
+
 Local evidence: `build/logs/build-v301-khr-dispatch.log`, `build/compat/vk-dispatch-cfg.log`,
 `build/compat/vk-core-window-validation.log`, `build/compat/vk-khr-window-validation.log`,
 `build/compat/vk-khr-astc-validation.log`, `build/compat/vk-khr-missing-extension.log`, and
@@ -252,13 +267,50 @@ The logged write-back samples are not whole-run traffic totals or proof that con
 in every case. Current main already contains differential shadow write-back; these runs do not independently close
 issue #115 or establish long-session support. Local private evidence: `build/xc2-shadow-path-results/checked-results.json`.
 
+## November 28, 2026: Vulkan 1.2 path and validation-layer follow-up
+
+[PR #257](https://github.com/AksharDP/xc2-recomp/pull/257) implements the complete extension path rather than merely
+resolving aliases. `XC2_VK_API=1.2` caps both the requested instance and effective device API on a newer driver.
+Shared CPU tests cover loader versions, every required extension/feature, the actual device-creation chains,
+19 command names, VMA's negotiated version and safe rejection of missing subgroup ballot, shuffle or vote support.
+The latter are current translator requirements, not proof that a different shader implementation could not avoid them.
+
+Four initial RTX runs completed naturally: core 1.3, forced 1.2 recorder, forced 1.2 direct commands with host import
+hidden, and forced 1.2 across seven settings tabs. Each used a 30-second first-present clock and a copied profile;
+opening runs reached the King Crustip tutorial. The build compiled 130 runtime/SDK objects and reused 108 retained
+3.0.1 guest objects. This was renderer-fixture validation, not a fresh full recompilation or long combat test.
+All 9,378 retained shader-cache SPIR-V files passed `spirv-val --target-env vulkan1.2`; no terminate/demote/integer-dot
+operations appeared in that corpus. The corpus is not proof of all game shaders or all external FSR providers.
+
+A subsequent build of the exact published runtime at `475d403` loaded portable Khronos validation layer 1.4.363
+inside both core 1.3 and forced 1.2 processes; loaded-module paths were recorded. Both reported the same
+`VUID-vkCmdDrawIndexed-format-07753`: a FLOAT sampler bound to `VK_FORMAT_R8_UINT`, ten messages before the duplicate
+limit. Both produced their final screenshot but stalled at process exit with one thread remaining. The core case
+reached its timeout; both needed explicit final-thread cleanup. The 1.2 case's raw rc0 after cleanup is not a
+successful natural exit. Original profile hashes remained unchanged. Neither path passed layer-enabled rendering
+validation. The later subgroup-check update at `8d0956d` was CPU-tested, not part of that native build.
+
+[PR #260](https://github.com/AksharDP/xc2-recomp/pull/260) addresses the separate Windows immediate-exit hang.
+Its full-production platform test reproduces a DLL-detach lock wait before the fix and passes afterward, with
+explicit PGO writing, buffered stdout/stderr and the requested exit code preserved. The synthetic test establishes
+the failure mechanism; it does not identify which DLL caused a specific native hang.
+
+For native A/B validation, only the platform object and module glue were rebuilt; 128 runtime/SDK object hashes
+and the 108 retained guest objects stayed unchanged. With the layer confirmed loaded, core 1.3 exited naturally
+in 36.44 wall seconds (954 frames) and forced 1.2 in 32.78 seconds (977 frames), both rc0. Profiles and source overlays
+were preserved and the owned task was removed. Both still reported the sampler-format errors, so this is exit-fix
+evidence, not layer-clean rendering. No physical 1.2-only GPU, all-provider matrix or long-session result follows.
+
+Private local evidence: `build/vulkan12-native-results/`, `build/vulkan12-layer-evidence/`,
+`build/vulkan12-exitfix-results/`, `build/vulkan12-shader-audit.json` and `build/vulkan12-shader-capabilities.json`.
+
 ## Limits that remain
 
 | Barrier | Why | What it would take |
 | --- | --- | --- |
 | 32-bit Windows | The current guest layout reserves addresses beyond a 32-bit process's address space. | Cannot run this executable or preserve its direct-address layout. A redesigned memory model would be required; no such implementation exists. |
 | No Vulkan driver (Microsoft Basic Display Adapter; Intel before Skylake; NVIDIA Fermi and older; AMD TeraScale) | The renderer is Vulkan only. | A Direct3D 12 back end, or Mesa's Vulkan-on-Direct3D 12 driver (smaller feature set, untried). |
-| Vulkan below 1.3 (NVIDIA Kepler, GTX 600/700, on its last 470-series driver; AMD GCN 1 to 3 on the legacy driver) | Dynamic rendering, synchronization2 and the 1.3 feature structures are used throughout. | Extension command dispatch is implemented and path-tested on the Iris Xe. Version/feature negotiation, image memory queries, allocation configuration and shader validation still need a 1.2 path; older devices remain refused. |
+| Vulkan below 1.3, or missing required extension/features | Current main requires 1.3; a lower API version does not imply the extensions and shader capabilities exist. | #257 implements a conditional 1.2 path, requiring dynamic rendering, synchronization2, both extended dynamic state extensions/features and the translator's subgroup operations. Physical older drivers remain unverified; below 1.2 or missing requirements still cannot use this path. |
 | Processors below x86-64-v2 (Core 2, AMD K10) | Refused by the current installer and build options. Performance on these processors has not been measured. | An experimental baseline build compiled and passed self-tests; complete dependency and gameplay validation remain open. The experimental Windows source option is `--cpu v1`; no installer option is shipped. |
 | Windows on Arm | x64 code runs only under emulation there; the runtime's platform layer is x64 specific. | A native ARM64 Windows build. |
 | Windows 7, 8, 8.1 | The shipped setup Python and .NET toolchain target newer Windows. No end-to-end validation exists on these OS versions. | Unsupported by this distribution; an older setup runtime and an audit of game and dependency imports would be needed. |
@@ -281,7 +333,7 @@ No performance threshold or complete hardware impossibility has been demonstrate
 ## What cannot be claimed
 
 - That the whole earlier compatibility matrix is validated on GPUs beyond the Iris Xe. The dated RTX 5060 Ti
-  checks above cover two shadow synchronization paths only; AMD and other Intel generations remain untested here.
+  checks cover the named shadow, command/API and exit paths only; AMD and other Intel generations remain untested here.
 - That a v2 build runs on a physical processor without AVX2. Emulation is strong evidence for the code it ran, but it
   covered a self-test and minutes of the opening, not the game, and the Nehalem run needed `-xsave_by_host` and ended
   in a lost device (above).

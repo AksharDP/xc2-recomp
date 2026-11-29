@@ -100,6 +100,6 @@ The stick direction bits (`StickLLeft` to `StickRDown`) are derived from the sti
 
 `XC2_INPUT_RECORD=<file>` (`input_record` in `xc2.ini`, or Input recording in the menu) writes the merged input in the same format, one line per button press and per stick segment: events before the world clock starts by tick, the rest timed; a button or stick held when the world clock starts is cut there and goes on as a timed event. The file replays as a script, which makes it the repro to attach to a bug report.
 
-## RenderDoc capture (blocked)
+## RenderDoc capture (unverified)
 
 `XC2_RDOC=<frame>[,...]` (`runtime/rdoc_win.c`; `XC2_RDOC_DIR`, `XC2_RDOC_DLL`) loads RenderDoc before `vkCreateInstance`. RenderDoc hides `VK_EXT_external_memory_host`, which the back end uses for guest pool imports (`runtime/vk_memory.c`); without it the device choice now falls back to shadow storage (host-visible copies of the pools, `vk_require.h`), which should let a capture start. Not yet tried under RenderDoc.
