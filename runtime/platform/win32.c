@@ -708,12 +708,18 @@ int __llvm_profile_write_file(void);
 
 void plat_exit(int code) {
 #ifdef XC2_PGO_GENERATE
-    // build_game.py --pgo-generate: ExitProcess skips the profile runtime's atexit hook, so the counters are written here
+    // build_game.py --pgo-generate: immediate termination skips the profile runtime's atexit hook, so write counters here
     __llvm_profile_write_file();
 #endif
     fflush(stdout);
     fflush(stderr);
-    ExitProcess((UINT)code);
+    // Guest threads can still hold DLL-internal locks. ExitProcess stops those
+    // threads before invoking DLL detach callbacks, which can deadlock on them
+    // (Microsoft, ExitProcess documentation). Immediate exit must skip detach.
+    TerminateProcess(GetCurrentProcess(), (UINT)code);
+    // Self-termination does not return on success. If it fails, bypass our crash
+    // handlers as well rather than returning from this _Noreturn function.
+    __fastfail(FAST_FAIL_FATAL_APP_EXIT);
 }
 
 // _putenv_s, not SetEnvironmentVariableA: getenv reads the C runtime's copy of the environment, which only the CRT's
