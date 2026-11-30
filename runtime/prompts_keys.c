@@ -725,6 +725,17 @@ static uint8_t *redraw_file(const char *path, int (*redraw)(Tex *, int), uint64_
     return blob;
 }
 
+// Writes blob to out_dir/rel, creating its folder. 1 when written.
+static int write_layout(const char *out_dir, const char *rel, const uint8_t *blob, uint64_t size) {
+    char path[1400], dir[1400];
+    snprintf(path, sizeof path, "%s/%s", out_dir, rel);
+    snprintf(dir, sizeof dir, "%s", path);
+    char *sep = plat_last_sep(dir);
+    if (sep) *sep = 0;
+    plat_file_mkdir_p(dir);
+    return plat_file_write(path, blob, (size_t)size);
+}
+
 int prompts_keys_draw(const char *prompts_dir, const char *out_dir) {
     InputMap *m = malloc(sizeof *m);
     if (!m) rt_fatal("prompts_keys: out of memory");
@@ -759,16 +770,197 @@ int prompts_keys_draw(const char *prompts_dir, const char *out_dir) {
             ok = 0;
             break;
         }
-        snprintf(path, sizeof path, "%s/%s", out_dir, layouts[l].path);
-        char dir[1400];
-        snprintf(dir, sizeof dir, "%s", path);
-        char *sep = plat_last_sep(dir);
-        if (sep) *sep = 0;
-        plat_file_mkdir_p(dir);
-        ok = plat_file_write(path, blob, (size_t)size);
+        ok = write_layout(out_dir, layouts[l].path, blob, size);
         free(blob);
-        if (!ok) rt_log("prompts: cannot write %s; the default keys' prompts", path);
+        if (!ok) rt_log("prompts: cannot write %s/%s; the default keys' prompts", out_dir, layouts[l].path);
     }
     bank_free();
+    return ok;
+}
+
+// ---- the gamepad sets for the controller buttons bound (prompts_keys.h prompts_pad_draw)
+//
+// xc2_prompts.py draws every icon of a gamepad set from the icon's name and size alone, and encodes each block of a
+// replaced cell from that cell's own pixels. The Xbox-layout set (prompts/<kit>/) therefore already holds, block for
+// block, the icon of every gamepad input in the cell of the Switch button that input has by default; a button bound to
+// another input gets that input's cell copied over its own, which gives the bytes the tool would have written.
+
+// The Switch button (BT_*) whose cell the Xbox-layout set draws with the icon of gamepad input pad: the default Xbox
+// table read backwards. -1 for an input no button has by default (the paddles).
+static int plain_button_of(int pad) {
+    const InputMap *d = input_map_defaults();
+    for (int i = 0; i < d->npads[PAD_LAYOUT_XBOX]; i++)
+        if (d->pads[PAD_LAYOUT_XBOX][i].pad == pad)
+            for (int b = 0; b <= BT_RIGHT; b++)
+                if (single_actions[b] == d->pads[PAD_LAYOUT_XBOX][i].action) return b;
+    return -1;
+}
+
+// src[b] for every single button b (BT_A to BT_RIGHT): the Xbox-layout set's button whose cell shows the first gamepad
+// input m binds to b in layout; -1 when b has no such input (unbound, or only a paddle), so b keeps the layout set's.
+static void pad_sources(const InputMap *m, int layout, int src[BT_RIGHT + 1]) {
+    for (int b = 0; b <= BT_RIGHT; b++) {
+        uint8_t pads[INPUT_PAD_BINDING_MAX];
+        int n = input_map_pads_of(m, single_actions[b], layout, pads, INPUT_PAD_BINDING_MAX);
+        src[b] = n > 0 ? plain_button_of(pads[0]) : -1;
+    }
+}
+
+typedef struct { uint8_t *blob; uint64_t size; Tex t[MAX_TEX]; int n; } Wilay;   // a layout file and its textures
+
+static int wilay_read(Wilay *w, const char *path) {
+    memset(w, 0, sizeof *w);
+    w->blob = plat_file_read(path, &w->size);
+    if (!w->blob) return 0;
+    w->n = textures(w->blob, (size_t)w->size, w->t, MAX_TEX);
+    return w->n > 0;
+}
+
+// Whether two sets' copies of a layout have the same textures in the same places (the tool redraws pixels only).
+static int wilay_same(const Wilay *a, const Wilay *b) {
+    if (a->n != b->n || a->size != b->size) return 0;
+    for (int i = 0; i < a->n; i++)
+        if (a->t[i].w != b->t[i].w || a->t[i].h != b->t[i].h || a->t[i].fmt != b->t[i].fmt ||
+            a->t[i].size != b->t[i].size || a->t[i].start != b->t[i].start)
+            return 0;
+    return 1;
+}
+
+// Copies the w x h pixels at (sx, sy) of texture sti of src to (dx, dy) of texture dti of dst, as encoded elements (BC
+// blocks or RGBA8 pixels). The two textures have the same size and format. 0 when a rectangle is not whole elements
+// inside its texture.
+static int copy_rect(Wilay *dst, int dti, const Wilay *src, int sti, int sx, int sy, int dx, int dy, int w, int h) {
+    const Tex *td = &dst->t[dti], *ts = &src->t[sti];
+    if (td->w != ts->w || td->h != ts->h || td->fmt != ts->fmt || td->size != ts->size) return 0;
+    int k = td->blk;
+    if (sx < 0 || sy < 0 || dx < 0 || dy < 0 || w <= 0 || h <= 0 || sx % k || sy % k || dx % k || dy % k || w % k ||
+        h % k || sx + w > td->wb * k || dx + w > td->wb * k || sy + h > td->hb * k || dy + h > td->hb * k)
+        return 0;
+    for (int y = 0; y < h / k; y++)
+        for (int x = 0; x < w / k; x++) {
+            uint64_t os = tex_offset(ts, sx / k + x, sy / k + y), od = tex_offset(td, dx / k + x, dy / k + y);
+            if (os + ts->bpe > ts->size || od + td->bpe > td->size || (uint64_t)ts->start + os + ts->bpe > src->size ||
+                (uint64_t)td->start + od + td->bpe > dst->size)
+                return 0;
+            memcpy(dst->blob + td->start + od, src->blob + ts->start + os, (size_t)td->bpe);
+        }
+    return 1;
+}
+
+// The first atlas cell of button b; -1 for none.
+static int cell_of(int b) {
+    for (size_t c = 0; c < sizeof cells / sizeof cells[0]; c++)
+        if (button_id(cells[c].button) == b) return (int)c;
+    return -1;
+}
+
+// button.wilay and font_icon.wilay: every cell of a single button (ZL and ZR twice) from its source's cell.
+static int pad_atlas(Wilay *dst, const Wilay *plain, const Wilay *nin, const int src[]) {
+    (void)nin;
+    int ti = dst->n - 1;
+    const Tex *t = &dst->t[ti];
+    int size = (int)t->w / 8;
+    if (size < 8 || t->w % 8 || (int)t->h < 4 * size) return 0;   // not an 8x4 atlas
+    for (size_t c = 0; c < sizeof cells / sizeof cells[0]; c++) {
+        int b = button_id(cells[c].button);
+        if (b < 0 || b > BT_RIGHT || src[b] < 0) continue;
+        int from = cell_of(src[b]);
+        if (from < 0 || !copy_rect(dst, ti, plain, ti, cells[from].col * size, cells[from].row * size,
+                                   cells[c].col * size, cells[c].row * size, size, size))
+            return 0;
+    }
+    return 1;
+}
+
+// mnu032_button_icon(_new).wilay: the battle palette's A B X Y, 72-pixel cells in a row. It has only the face
+// buttons' icons, so a face button bound elsewhere keeps the layout set's.
+static int pad_palette(Wilay *dst, const Wilay *plain, const Wilay *nin, const int src[]) {
+    (void)nin;
+    int ti = dst->n - 1;
+    if (dst->t[ti].w < 4 * 72 || dst->t[ti].h < 72) return 0;
+    for (int k = 0; k < 4; k++) {
+        int s = src[face_buttons[k]];
+        if (s < BT_A || s > BT_Y) continue;
+        if (!copy_rect(dst, ti, plain, ti, s * 72, 0, k * 72, 0, 72, 72)) return 0;
+    }
+    return 1;
+}
+
+// mnu032_button_push_main.wilay: textures 2 to 9 are A A B B X X Y Y, each pair copied whole from its source's pair.
+static int pad_push(Wilay *dst, const Wilay *plain, const Wilay *nin, const int src[]) {
+    (void)nin;
+    if (dst->n < 10) return 0;
+    for (int k = 0; k < 4; k++) {
+        int s = src[face_buttons[k]];
+        if (s < BT_A || s > BT_Y) continue;
+        for (int j = 0; j < 2; j++) {
+            const Tex *t = &dst->t[2 + 2 * k + j];
+            if (!copy_rect(dst, 2 + 2 * k + j, plain, 2 + 2 * s + j, 0, 0, 0, 0, t->wb * t->blk, t->hb * t->blk))
+                return 0;
+        }
+    }
+    return 1;
+}
+
+// mnu032_btn_circle.wilay: one B button drawn over a ring. Only the two layout sets have it, with the right (Xbox
+// layout) or the bottom input's icon; B bound to another input keeps the layout set's.
+static int pad_circle(Wilay *dst, const Wilay *plain, const Wilay *nin, const int src[]) {
+    const Wilay *from = src[BT_B] == BT_B ? plain : src[BT_B] == BT_A ? nin : NULL;
+    if (from) memcpy(dst->blob, from->blob, (size_t)dst->size);
+    else rt_log("prompts: B is on an input the circle prompt has no icon for; it keeps the layout's");
+    return 1;
+}
+
+// mnu001_btn.wilay: the plus button alone, the same in both layout sets; it stays.
+static int pad_plus(Wilay *dst, const Wilay *plain, const Wilay *nin, const int src[]) {
+    (void)dst, (void)plain, (void)nin, (void)src;
+    return 1;
+}
+
+static const struct { const char *path; int (*draw)(Wilay *, const Wilay *, const Wilay *, const int *); }
+    pad_layouts[] = {
+        {"menu/image/button.wilay", pad_atlas},
+        {"menu/image/font_icon.wilay", pad_atlas},
+        {"menu/image/mnu032_button_icon.wilay", pad_palette},
+        {"menu/image/mnu032_button_icon_new.wilay", pad_palette},
+        {"menu/image/mnu032_button_push_main.wilay", pad_push},
+        {"menu/image/mnu032_btn_circle.wilay", pad_circle},
+        {"menu/image/mnu001_btn.wilay", pad_plus},
+};
+_Static_assert(sizeof pad_layouts / sizeof pad_layouts[0] == sizeof layouts / sizeof layouts[0], "every layout");
+
+int prompts_pad_draw(const char *prompts_dir, const char *kit, int layout, const char *out_dir) {
+    InputMap *m = malloc(sizeof *m);
+    if (!m) rt_fatal("prompts_keys: out of memory");
+    input_map_load(m);
+    int src[BT_RIGHT + 1], defaults[BT_RIGHT + 1];
+    pad_sources(input_map_defaults(), layout, defaults);
+    pad_sources(m, layout, src);
+    free(m);
+    if (!memcmp(src, defaults, sizeof src)) return 0;
+    char base[64], nintendo[64], path[1400];
+    snprintf(nintendo, sizeof nintendo, "%s_nintendo", kit);
+    snprintf(base, sizeof base, "%s", layout == PAD_LAYOUT_NINTENDO ? nintendo : kit);
+    int ok = 1;
+    for (size_t l = 0; ok && l < sizeof pad_layouts / sizeof pad_layouts[0]; l++) {
+        const char *rel = pad_layouts[l].path;
+        Wilay w[3];   // the layout set's (the result), the Xbox layout's, the Nintendo layout's
+        const char *sets[3] = {base, kit, nintendo};
+        for (int i = 0; i < 3; i++) {
+            snprintf(path, sizeof path, "%s/%s/%s", prompts_dir, sets[i], rel);
+            if (ok && !wilay_read(&w[i], path)) {
+                rt_log("prompts: %s missing or not the expected layout; the %s prompts", path, base);
+                ok = 0;
+            } else if (!ok)
+                memset(&w[i], 0, sizeof w[i]);
+        }
+        if (ok && !(wilay_same(&w[0], &w[1]) && wilay_same(&w[0], &w[2]) && pad_layouts[l].draw(w, &w[1], &w[2], src))) {
+            rt_log("prompts: %s/%s not the expected layout; the %s prompts", prompts_dir, rel, base);
+            ok = 0;
+        }
+        if (ok && !(ok = write_layout(out_dir, rel, w[0].blob, w[0].size)))
+            rt_log("prompts: cannot write %s/%s; the %s prompts", out_dir, rel, base);
+        for (int i = 0; i < 3; i++) free(w[i].blob);
+    }
     return ok;
 }
