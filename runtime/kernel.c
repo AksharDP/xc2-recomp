@@ -393,10 +393,11 @@ void kern_ap_stub(void);
 // runtime's (the profile orders hot and cold code), so the span from the first lifted function to the last holds host
 // code too, and that span alone switched the interruption off: a game thread in a loop without an SVC or indirect call
 // (the job workers' poll in main+0x6b5d94 at boot) then kept its core while the main thread waited for one, which hung
-// the start now and then. On Windows each lifted function's [begin, end) comes from the executable's unwind table
-// (.pdata) instead: a range is kept when its begin is a lifted function's start, so the runtime between them never
-// counts. The lookup reads only that table, never a loader lock the stopped owner might hold. A lifted function without
-// an unwind entry (a leaf that needs no frame) is not interrupted; it returns to one that is.
+// the start now and then. Each lifted function's [begin, end) comes from the executable's unwind table instead
+// (plat_exe_functions: .pdata on Windows, .eh_frame_hdr on Linux): a range is kept when its begin is a lifted function's
+// start, so the runtime between them never counts. The lookup reads only that copy, never a loader lock the stopped
+// owner might hold. A lifted function without an unwind entry (a leaf that needs no frame) is not interrupted; it
+// returns to one that is. Without a table the one span is used as before.
 static struct GenFn { uint32_t lo, hi; } *g_gen_fn;   // exe RVAs, ascending
 static size_t g_gen_nfn;
 
@@ -405,35 +406,49 @@ static int u32_cmp(const void *a, const void *b) {
     return x < y ? -1 : x > y;
 }
 
+typedef struct {
+    const uint32_t *starts;   // the lifted functions' RVAs, sorted
+    size_t nstarts, cap;
+} GenScan;
+
+static void gen_fn_add(void *ctx, uint32_t lo, uint32_t hi) {
+    GenScan *s = ctx;
+    if (g_gen_nfn == s->cap) {
+        size_t cap = s->cap ? s->cap * 2 : 65536;
+        struct GenFn *r = realloc(g_gen_fn, cap * sizeof *r);
+        if (!r) return;
+        g_gen_fn = r;
+        s->cap = cap;
+    }
+    if (bsearch(&lo, s->starts, s->nstarts, sizeof *s->starts, u32_cmp))
+        g_gen_fn[g_gen_nfn++] = (struct GenFn){lo, hi};
+}
+
 // Fills g_gen_fn from the modules' function tables; returns how many lifted functions have an unwind entry (0 when the
 // platform has no such table).
 static uint64_t gen_fn_init(const RtModule *m, int n, uint64_t total) {
-#ifdef _WIN32
     uintptr_t exe = plat_exe_base();
-    const IMAGE_NT_HEADERS64 *nt = (const IMAGE_NT_HEADERS64 *)(exe + ((const IMAGE_DOS_HEADER *)exe)->e_lfanew);
-    IMAGE_DATA_DIRECTORY dd = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
-    const RUNTIME_FUNCTION *rf = (const RUNTIME_FUNCTION *)(exe + dd.VirtualAddress);
-    size_t nrf = dd.Size / sizeof *rf, ns = 0;
-    uint32_t *s = malloc(total * sizeof *s);
-    if (!s || !nrf || !(g_gen_fn = malloc(nrf * sizeof *g_gen_fn))) {
+    uint32_t *s = malloc((total ? total : 1) * sizeof *s);
+    if (!s || !exe) {
         free(s);
         return 0;
     }
+    size_t ns = 0;
     for (int i = 0; i < n; i++)
         for (uint64_t k = 0; k < m[i].count; k++) {
             uintptr_t f = (uintptr_t)m[i].fns[k];
             if (f > exe && f - exe < UINT32_MAX) s[ns++] = (uint32_t)(f - exe);
         }
     qsort(s, ns, sizeof *s, u32_cmp);
-    for (size_t i = 0; i < nrf; i++)   // .pdata is sorted by BeginAddress
-        if (bsearch(&rf[i].BeginAddress, s, ns, sizeof *s, u32_cmp))
-            g_gen_fn[g_gen_nfn++] = (struct GenFn){rf[i].BeginAddress, rf[i].EndAddress};
+    GenScan scan = {s, ns, 0};
+    plat_exe_functions(gen_fn_add, &scan);
     free(s);
+    for (size_t i = 1; i < g_gen_nfn; i++)   // the lookup needs them ascending and apart
+        if (g_gen_fn[i].lo < g_gen_fn[i - 1].hi) {
+            g_gen_nfn = 0;
+            break;
+        }
     return g_gen_nfn;
-#else
-    (void)m, (void)n, (void)total;
-    return 0;
-#endif
 }
 
 // Whether host rip is inside lifted game code (holding G, with the owner stopped: no allocation, no lock).

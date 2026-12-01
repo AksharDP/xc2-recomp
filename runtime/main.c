@@ -509,6 +509,29 @@ static void check_memory(void) {
     printf("memory: heap, physical memory, stack move, QueryMemory, GetInfo: %s\n", failures > before ? "FAIL" : "ok");
 }
 
+// The executable's unwind table (plat_exe_functions, which kernel.c's preemption check reads): ascending, apart, and one
+// range holds this function.
+typedef struct { uint32_t at, last; uint64_t n, holding, bad; } FnScan;
+
+static void fn_scan(void *ctx, uint32_t lo, uint32_t hi) {
+    FnScan *s = ctx;
+    s->bad += hi <= lo || (s->n && lo < s->last);
+    s->holding += lo <= s->at && s->at < hi;
+    s->last = hi;
+    s->n++;
+}
+
+static int selftest(void);
+
+static void check_unwind_table(void) {
+    FnScan s = {.at = (uint32_t)((uintptr_t)selftest - plat_exe_base())};
+    size_t n = plat_exe_functions(fn_scan, &s);
+    CHECK(n > 1000 && n == s.n && !s.bad && s.holding == 1,
+          "unwind table: %zu functions, %llu out of order, %llu hold selftest", n, (unsigned long long)s.bad,
+          (unsigned long long)s.holding);
+    printf("unwind table: %zu functions\n", n);
+}
+
 static int selftest(void) {
     static RtModule mods[MAX_MODULES];
     int n = rt_linked_modules(mods, MAX_MODULES);
@@ -553,6 +576,7 @@ static int selftest(void) {
     mem_kernel_free(k1, 0x200);
     CHECK(mem_kernel_alloc(0x200, 16) == k1, "a freed kernel-region block is not reused");
     check_memory();
+    check_unwind_table();
 
     float used, total, proc;
     plat_mem_info(&used, &total, &proc);

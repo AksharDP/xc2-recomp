@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <link.h>
 #include <linux/fs.h>
 #include <linux/futex.h>
 #include <linux/userfaultfd.h>
@@ -1174,6 +1175,28 @@ int plat_temp_dir(char *out, size_t cap) {
 uintptr_t plat_exe_base(void) {
     Dl_info d;
     return dladdr((void *)plat_exe_base, &d) ? (uintptr_t)d.dli_fbase : 0;
+}
+
+// The executable is the object whose load address is plat_exe_base; its PT_GNU_EH_FRAME segment is .eh_frame_hdr.
+static int eh_hdr_of(struct dl_phdr_info *info, size_t size, void *data) {
+    (void)size;
+    const uint8_t **hdr = data;
+    uintptr_t base = plat_exe_base();
+    for (int i = 0; i < info->dlpi_phnum; i++)
+        if (info->dlpi_phdr[i].p_type == PT_LOAD && info->dlpi_phdr[i].p_offset == 0 &&
+            info->dlpi_addr + info->dlpi_phdr[i].p_vaddr == base) {
+            for (int k = 0; k < info->dlpi_phnum; k++)
+                if (info->dlpi_phdr[k].p_type == PT_GNU_EH_FRAME)
+                    *hdr = (const uint8_t *)(info->dlpi_addr + info->dlpi_phdr[k].p_vaddr);
+            return 1;
+        }
+    return 0;
+}
+
+size_t plat_exe_functions(void (*fn)(void *ctx, uint32_t lo, uint32_t hi), void *ctx) {
+    const uint8_t *hdr = NULL;
+    dl_iterate_phdr(eh_hdr_of, &hdr);
+    return hdr ? plat_eh_frame_functions(hdr, plat_exe_base(), fn, ctx) : 0;
 }
 
 int plat_module_of(uintptr_t addr, char *name, size_t cap, uintptr_t *base) {
