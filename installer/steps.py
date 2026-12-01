@@ -45,7 +45,7 @@ REBUILD_NEED = 1 * GiB    # what a rebuild writes beside the generated C and obj
 OBJECT_CACHE = 2 * GiB    # build-cache/objects in the install folder: the generated objects kept for the next build
 KIT_NEED = 1 * GiB        # the build kit (tools/make_release.py's folder without XC2-Setup.exe)
 HOSTCHECK = Path(__file__).resolve().parent / 'hostcheck.c'
-# Windows 10: the Vulkan 1.3 drivers the game needs and the bundled Python ship for nothing older. xc2.exe itself imports
+# Windows 10: the Vulkan drivers the game needs and the bundled Python ship for nothing older. xc2.exe itself imports
 # nothing newer than Windows 10 version 1507 (runtime/platform/win32.c looks SetThreadDescription up).
 WINDOWS_NEEDED = (10, 0)
 # The game's GPU choice among usable devices (runtime/vk_device.c pick_device): the first discrete GPU, else the first
@@ -295,7 +295,7 @@ def judge_host(host, v2_runtime):
     devices = host.get('devices') or []
     if not devices:
         raise InstallError('check.vulkan_no_device')
-    if not any(tuple(d['api'][:2]) >= (1, 3) for d in devices):
+    if not any(tuple(d['api'][:2]) >= (1, 2) for d in devices):
         raise InstallError('check.vulkan_too_old',
                            devices=', '.join(f'{d["name"]} ({d["api"][0]}.{d["api"][1]})' for d in devices))
     usable = [d for d in devices if d.get('usable', True)]

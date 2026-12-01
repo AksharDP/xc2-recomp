@@ -236,7 +236,7 @@ static int vk_up(const MenuTarget *t) {
         vk_down();
     }
     ImGui_ImplVulkan_InitInfo ii = {};
-    ii.ApiVersion = VK_API_VERSION_1_3;
+    ii.ApiVersion = t->api_version;
     ii.Instance = t->instance;
     ii.PhysicalDevice = t->phys;
     ii.Device = t->device;

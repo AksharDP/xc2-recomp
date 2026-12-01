@@ -57,6 +57,26 @@ static void mesa_cache_beside_exe(void) {
 
 static int create_instance(void) {
     mesa_cache_beside_exe();
+    PFN_vkEnumerateInstanceVersion enumerate_version =
+        (PFN_vkEnumerateInstanceVersion)vkGetInstanceProcAddr(NULL, "vkEnumerateInstanceVersion");
+    VkResult version_result = vk_require_instance_api(enumerate_version, &g_vk.instance_api_version);
+    if (version_result != VK_SUCCESS) {
+        rt_log("vk: Vulkan 1.2 or newer loader required (version query %d)", (int)version_result);
+        return 0;
+    }
+    const char *api_cap = cfg_get("XC2_VK_API");
+    if (api_cap && *api_cap) {
+        if (strcmp(api_cap, "1.2") && strcmp(api_cap, "1.3")) {
+            rt_log("vk: XC2_VK_API must be 1.2 or 1.3");
+            return 0;
+        }
+        if (!strcmp(api_cap, "1.2") && g_vk.instance_api_version > VK_API_VERSION_1_2)
+            g_vk.instance_api_version = VK_API_VERSION_1_2;
+    }
+    if (g_vk.instance_api_version < VK_REQUIRE_API) {
+        rt_log("vk: Vulkan 1.2 or newer loader required");
+        return 0;
+    }
     const char *ext[10];
     uint32_t n_ext = (uint32_t)gfx_window_vk_extensions(ext, 7);
     const char *layers[] = {"VK_LAYER_KHRONOS_validation"};
@@ -76,14 +96,14 @@ static int create_instance(void) {
                                               .pEnabledValidationFeatures = sync_enable};
     if (sync_val) rt_log("vk: synchronization validation on (XC2_VK_VALIDATION=sync)");
     VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .pApplicationName = "XC2 Recomp",
-                             .pEngineName = "XC2 Recomp", .apiVersion = VK_API_VERSION_1_3};
+                             .pEngineName = "XC2 Recomp", .apiVersion = g_vk.instance_api_version};
     VkInstanceCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app,
                                .enabledExtensionCount = n_ext, .ppEnabledExtensionNames = ext,
                                .enabledLayerCount = validate ? 1 : 0, .ppEnabledLayerNames = layers,
                                .pNext = sync_val ? &features : NULL};
     rdoc_init();
     VkResult r = vkCreateInstance(&ci, NULL, &g_vk.instance);
-    if (r != VK_SUCCESS) { rt_log("vk: vkCreateInstance failed (%d); is a Vulkan 1.3 driver installed?", (int)r); return 0; }
+    if (r != VK_SUCCESS) { rt_log("vk: vkCreateInstance failed (%d); is a Vulkan 1.2 or newer driver installed?", (int)r); return 0; }
     g_vk.validation = validate;
     if (validate) {
         PFN_vkCreateDebugUtilsMessengerEXT f =
@@ -137,7 +157,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL dev_exts(VkPhysicalDevice pd, const char *
 }
 
 static const VkRequireProcs k_require_procs = {vkGetPhysicalDeviceProperties, dev_exts, vkGetPhysicalDeviceFeatures2,
-                                               vkGetPhysicalDeviceQueueFamilyProperties};
+                                               vkGetPhysicalDeviceQueueFamilyProperties, vkGetPhysicalDeviceProperties2};
 
 // Graphics+compute family that can present to the window.
 static uint32_t find_gfx_family(VkPhysicalDevice pd, const VkQueueFamilyProperties *qp, uint32_t nq) {
@@ -154,7 +174,7 @@ static int name_has(const char *s, const char *sub) {
     return 0;
 }
 
-// First discrete GPU that meets vk_require.h (Vulkan 1.3, the required extensions and features) and has a
+// First discrete GPU that meets vk_require.h (the required Vulkan API, extensions and features) and has a
 // graphics+present queue; XC2_GPU_INDEX (index) or XC2_GPU_NAME (case-insensitive part of the name) overrides. The
 // features are checked here too, not only at device creation, so a laptop whose discrete GPU lacks one plays on its
 // integrated GPU instead of stopping.
@@ -176,7 +196,7 @@ static int pick_device(void) {
         if (want >= 0 && (int)i != want) continue;
         if (name && *name && !name_has(p.deviceName, name)) continue;
         VkRequireResult req;
-        vk_require_check(&k_require_procs, pd[i], &req);
+        vk_require_check_api(&k_require_procs, pd[i], g_vk.instance_api_version, &req);
         if (!req.usable) {
             char why[512];
             size_t k = 0;
@@ -201,7 +221,7 @@ static int pick_device(void) {
     if (best < 0) {
         if (want >= 0) rt_log("vk: XC2_GPU_INDEX=%d is not usable (see above)", want);
         else if (name && *name) rt_log("vk: no usable gpu matches XC2_GPU_NAME=%s (see above)", name);
-        else rt_log("vk: no device with Vulkan 1.3 and the required extensions and features (see above)");
+        else rt_log("vk: no device with Vulkan 1.2 or newer and the required extensions and features (see above)");
         free(pd);
         return 0;
     }
@@ -209,6 +229,7 @@ static int pick_device(void) {
     g_vk.device_index = best;
     free(pd);
     vkGetPhysicalDeviceProperties(g_vk.phys, &g_vk.props);
+    g_vk.api_version = g_vk.props.apiVersion < g_vk.instance_api_version ? g_vk.props.apiVersion : g_vk.instance_api_version;
     vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &g_vk.mem_props);
     uint32_t nq = 0;
     vkGetPhysicalDeviceQueueFamilyProperties(g_vk.phys, &nq, NULL);
@@ -242,6 +263,8 @@ typedef struct {
     VkPhysicalDeviceVulkan11Features f11;
     VkPhysicalDeviceVulkan12Features f12;
     VkPhysicalDeviceVulkan13Features f13;
+    VkPhysicalDeviceDynamicRenderingFeaturesKHR dr;
+    VkPhysicalDeviceSynchronization2FeaturesKHR sync;
     VkPhysicalDeviceDepthClipControlFeaturesEXT clip;
     VkPhysicalDeviceCustomBorderColorFeaturesEXT cbc;
     VkPhysicalDeviceExtendedDynamicStateFeaturesEXT eds;
@@ -312,6 +335,20 @@ static int create_device(void) {
     const char *ext[40];   // the required ones and every optional one below
     uint32_t n_ext = 0;
     for (int i = 0; i < VK_REQUIRE_EXT_COUNT; i++) ext[n_ext++] = vk_require_ext[i];
+    int extension_path = g_vk.api_version < VK_API_VERSION_1_3;
+    int extension_dispatch = extension_path || cfg_bool("XC2_VK_KHR_DISPATCH");
+    if (extension_dispatch) {
+        const char *needed[] = {VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME, VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME,
+                                VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME, VK_EXT_EXTENDED_DYNAMIC_STATE_2_EXTENSION_NAME};
+        for (size_t i = 0; i < sizeof needed / sizeof needed[0]; i++) {
+            if (!has_ext(ep, ne, needed[i])) {
+                rt_log("vk: extension command dispatch needs %s", needed[i]);
+                free(ep);
+                return 0;
+            }
+            if (i < 2) ext[n_ext++] = needed[i];   // both dynamic-state extensions are enabled by OPTIONAL_EXT below
+        }
+    }
     // Optional (vk_require.h): without it the CPU-visible pools get shadow storage (vk_memory.c mirror_mode)
     g_vk.has_host_import = has_ext(ep, ne, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
     if (g_vk.has_host_import) ext[n_ext++] = VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME;
@@ -326,7 +363,12 @@ static int create_device(void) {
     c->f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
     CHAIN(f11, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES);
     CHAIN(f12, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES);
-    CHAIN(f13, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES);
+    if (extension_path) {
+        CHAIN(dr, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR);
+        CHAIN(sync, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR);
+    } else {
+        CHAIN(f13, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES);
+    }
     CHAIN(clip, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_CONTROL_FEATURES_EXT);
 #define OPTIONAL_EXT(flag, name, member, stype) do { \
         if (has_ext(ep, ne, name)) { g_vk.flag = 1; ext[n_ext++] = name; CHAIN(member, stype); } } while (0)
@@ -405,8 +447,17 @@ static int create_device(void) {
     }
     const VkPhysicalDeviceFeatures *h = &c->f2.features;
     const char *miss = NULL;   // pick_device checked the same list; vk_caps_features may have cleared one since
-    if (vk_require_features_missing(h, &c->f12, &c->f13, &c->clip, &miss, 1)) {
+    if (vk_require_features_missing(h, &c->f12,
+            extension_path ? c->dr.dynamicRendering : c->f13.dynamicRendering,
+            extension_path ? c->sync.synchronization2 : c->f13.synchronization2, &c->clip,
+            extension_path ? &c->eds : NULL, extension_path ? &c->eds2 : NULL, &miss, 1)) {
         rt_log("vk: required feature missing on %s: %s", g_vk.props.deviceName, miss);
+        free(c);
+        return 0;
+    }
+    // The EXT entry points require their enabled feature bits even on a core 1.3 device.
+    if (extension_dispatch && (!c->eds.extendedDynamicState || !c->eds2.extendedDynamicState2)) {
+        rt_log("vk: extension command dispatch needs extendedDynamicState and extendedDynamicState2 features");
         free(c);
         return 0;
     }
@@ -448,6 +499,15 @@ static int create_device(void) {
     VkResult r = vkCreateDevice(g_vk.phys, &di, NULL, &g_vk.device);
     free(c);
     if (r != VK_SUCCESS) { rt_log("vk: vkCreateDevice failed (%d)", (int)r); return 0; }
+    if (!vk_api_load(&vk_api, g_vk.device, vkGetDeviceProcAddr, extension_dispatch)) {
+        rt_log("vk: required %s command entry point missing", extension_dispatch ? "KHR/EXT" : "core");
+        return 0;
+    }
+    rt_log("vk: renderer command dispatch: %s", extension_dispatch ? "KHR/EXT aliases" : "Vulkan 1.3 core");
+    rt_log("vk: negotiated instance API %u.%u, device API %u.%u (reported %u.%u)",
+           VK_API_VERSION_MAJOR(g_vk.instance_api_version), VK_API_VERSION_MINOR(g_vk.instance_api_version),
+           VK_API_VERSION_MAJOR(g_vk.api_version), VK_API_VERSION_MINOR(g_vk.api_version),
+           VK_API_VERSION_MAJOR(g_vk.props.apiVersion), VK_API_VERSION_MINOR(g_vk.props.apiVersion));
     vkGetDeviceQueue(g_vk.device, g_vk.gfx_family, 0, &g_vk.gfx_queue);
     if (g_vk.xfer_family != g_vk.gfx_family) vkGetDeviceQueue(g_vk.device, g_vk.xfer_family, 0, &g_vk.xfer_queue);
     else { g_vk.xfer_queue = g_vk.gfx_queue; g_vk.xfer_shared = 1; }
@@ -461,7 +521,7 @@ static int create_device(void) {
     vk_caps_init(&g_vk);
 
     VmaAllocatorCreateInfo ai = {.physicalDevice = g_vk.phys, .device = g_vk.device, .instance = g_vk.instance,
-                                 .vulkanApiVersion = VK_API_VERSION_1_3,
+                                 .vulkanApiVersion = g_vk.api_version,
                                  .flags = (g_vk.has_buffer_device_address ? VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT : 0) |
                                           (g_vk.has_memory_budget ? VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT : 0),
                                  .pDeviceMemoryCallbacks = vk_headroom_callbacks()};

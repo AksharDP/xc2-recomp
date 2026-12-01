@@ -664,9 +664,16 @@ class HostVerdictTest(unittest.TestCase):
         self.assertEqual(self.refused(host(loader=False, devices=[]))[0], 'check.vulkan_missing')
         self.assertEqual(self.refused(host(devices=[]))[0], 'check.vulkan_no_device')
 
-    def test_vulkan_1_2_only_is_refused_as_too_old(self):
-        h = host(devices=[gpu('GTX 760', api=(1, 2, 175), type_=2, usable=False, missing=['Vulkan 1.3'])])
-        self.assertEqual(self.refused(h), ('check.vulkan_too_old', {'devices': 'GTX 760 (1.2)'}))
+    def test_vulkan_1_1_only_is_refused_as_too_old(self):
+        h = host(devices=[gpu('Old GPU', api=(1, 1, 175), type_=2, usable=False, missing=['Vulkan 1.2'])])
+        self.assertEqual(self.refused(h), ('check.vulkan_too_old', {'devices': 'Old GPU (1.1)'}))
+
+    def test_vulkan_1_2_accepts_only_the_complete_extension_path(self):
+        self.assertEqual(self.judge(host(devices=[gpu('Complete 1.2', api=(1, 2, 175))])), ('v3', []))
+        h = host(devices=[gpu('Incomplete 1.2', api=(1, 2, 175), usable=False,
+                              missing=['VK_KHR_dynamic_rendering'])])
+        self.assertEqual(self.refused(h), ('check.vulkan_unusable',
+                         {'devices': 'Incomplete 1.2: VK_KHR_dynamic_rendering'}))
 
     def test_missing_requirements_are_named_per_gpu(self):
         h = host(devices=[gpu('Old iGPU', usable=False, missing=['VK_EXT_depth_clip_control', 'geometryShader'])])
