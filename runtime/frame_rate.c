@@ -371,7 +371,7 @@ static void world_clock(double dt, double step) {
 // The velocity the jiggle bones keep each step (patches-v301.txt, main+0x88d7a4): the patch page's table at +0x400 holds,
 // for a damping of (i + 0.5) / 256, what the step's share of 1/30 s adds to the 1 - damping the game keeps per step. A
 // damping of exactly 1, entry 256, keeps nothing at any rate, and the table's other entries stay 0: the index is masked to
-// 512 entries. Guest threads may read it during a store; an entry from the last frame's step does no harm.
+// 512 entries, so nothing else may live on the page from +0x400 to +0xbff (vk_fsr3.c keeps its jitter above). Guest threads may read it during a store; an entry from the last frame's step does no harm.
 #define RETENTION_TABLE_OFFSET 0x400
 #define RETENTION_ENTRIES 256
 static void xc2_retention_store(float share) {
