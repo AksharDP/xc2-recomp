@@ -7,8 +7,10 @@
 // main+0x16e6d4. When the bone a chain hangs from jumps (a pose that snaps during a Blade special), the chain is flung
 // out; it mostly settles, but now and then it grows by about 1.7 times a step until the floats overflow. The NaN that
 // follows reaches the helper, whose check (mm_math.h:546, fabs(r) < 1.001) fails, and the game stops on its own
-// assertion. The growth is per step, so at 90 or 120 steps a second it overflows in well under a second, before the game
-// clears the effect; at 30 it recovered in our runs.
+// assertion. Reported and reproduced above 60 fps only; at 30 fps the same chains were flung (up to about 10 units) and
+// settled. The
+// likely reason is that the growth is per step, so at 90 or 120 steps a second the overflow comes before the game clears
+// the effect.
 //
 // The guard observes the integrator's entry (x0 the system): a particle whose position is not finite or lies more than
 // RUNAWAY units from its animated target puts every particle of the system on its target, at rest. Legitimate motion
