@@ -2,6 +2,7 @@ name: Shadow capture lifetime tests
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
