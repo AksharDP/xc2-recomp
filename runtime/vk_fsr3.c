@@ -872,7 +872,11 @@ static float mip_bias(void) {
 // runs, as the patched code reads it with FSR off too.
 #define JITTER_MAX 72    // three times the size, more than a render scale gives
 #define JITTER_TABLE 80
-static uint64_t *jitter_word;   // the patch page's +0x8f8; NULL without the set
+// The page's +0xc00 holds the count word, +0xc08 the table. Below +0xc00 lies the jiggle bones' retention table
+// (frame_rate.c xc2_retention_store), whose patched read reaches +0xbff.
+#define JITTER_WORD_OFFSET 0xc00
+#define JITTER_TABLE_OFFSET 0xc08
+static uint64_t *jitter_word;   // the patch page's JITTER_WORD_OFFSET; NULL without the set
 
 static float halton(unsigned i, unsigned base) {
     float f = 1.0f, r = 0.0f;
@@ -896,8 +900,9 @@ void vk_fsr3_jitter_init(void) {
         t[i][1] = requested ? 0.5f : halton(i + 1, 3);
     }
     if (vk_scene_aa_off()) rt_log("vk: game temporal AA off; centered camera samples, AMD FSR temporal upscaling disabled");
-    memcpy(page + 0x900, t, sizeof t);
-    jitter_word = (uint64_t *)(page + 0x8f8);
+    _Static_assert(JITTER_TABLE_OFFSET + sizeof t <= 0xfd0, "the jitter table runs into ov_inflate.c's slot");
+    memcpy(page + JITTER_TABLE_OFFSET, t, sizeof t);
+    jitter_word = (uint64_t *)(page + JITTER_WORD_OFFSET);
 }
 
 // FSR upscales (or not): the game's jitter takes as many positions as it needs, or the game's own number.

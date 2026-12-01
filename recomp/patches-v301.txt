@@ -604,17 +604,18 @@ site xc2pulse main 670b04 sha:7c6b8017f90c7b39 a901ffff 2d4006a0 1e212802 4b0b03
 # +0x9b4), modulo the count in its settings (+0x14c of the pass settings, 8). Those 8 positions are made for the game's
 # own anti-aliasing at the rendered size. FSR builds a larger picture and needs 8 for each output pixel under a rendered
 # one, 32 at half the size: with 8 some output pixels never get a sample of their own, which shows as a fine comb along
-# hard shadow edges. The first site changes the count (w11) by the page's +0x8f8, a mask of the bits to clear and above
+# hard shadow edges. The first site changes the count (w11) by the page's +0xc00, a mask of the bits to clear and above
 # it the bits to set, one 64-bit word so that the game never reads half a change; 0 leaves the game's count, which is also
 # what keeps the jitter off where the count is below 2 (the branch before the site). The others read the entry from the
-# page's table (+0x900, the same sequence, 8 bytes an entry), which is long enough for every count and for an index left
-# from a longer one. vk_fsr3.c writes both (vk_fsr3_jitter_init, jitter_phases). x10, x9 and x12 are overwritten before
+# page's table (+0xc08, the same sequence, 8 bytes an entry), which is long enough for every count and for an index left
+# from a longer one. vk_fsr3.c writes both (vk_fsr3_jitter_init, jitter_phases). Both sit above +0xbff: the jiggle
+# bones' retention table (+0x400, site main+0x88d7a4) is read by an index masked to 512 entries, up to +0xbff. x10, x9 and x12 are overwritten before
 # they are read again, and no flag is written.
 set xc2jit XC2_FSR_JITTER 1
-site xc2jit main 7e459c sha:e1119b8bd8c8d6fa @page:x12 f9447d8c 0a2c016b d360fd8c 2a0c016b b949b66c
+site xc2jit main 7e459c sha:e1119b8bd8c8d6fa @page:x12 f946018c 0a2c016b d360fd8c 2a0c016b b949b66c
 site xc2jit main 7e45a0 sha:0c4ef1bf4730445a @page:x9 8b0c0d29
-site xc2jit main 7e45ac sha:894eb2555f6a9265 b949012a
-site xc2jit main 7e45b0 sha:2c5c87ebbcaa8bf9 b9490529
+site xc2jit main 7e45ac sha:894eb2555f6a9265 b94c092a
+site xc2jit main 7e45b0 sha:2c5c87ebbcaa8bf9 b94c0d29
 
 # xc2nosh (XC2_NO_GAME_SHARPEN, off): disable the game's sharpening stage in main+0x7f6c20.
 # Its configured strength (or a special-mode override) is in s8 at main+0x7f6df8.
