@@ -15,6 +15,7 @@
 #include <SDL3/SDL.h>
 
 #include "cfg.h"
+#include "dbgcon.h"
 #include "host.h"
 #include "input.h"
 #include "input_map.h"
@@ -116,6 +117,24 @@ static void script_log(const ScriptEv *event, uint64_t frame, uint64_t tick, int
                              world_us / 1000.0, event->text);
     else rt_log("input: script frame %llu tick %llu: %s", (unsigned long long)frame,
                 (unsigned long long)tick, event->text);
+}
+
+// The debug console's hold command (dbgcon.c): button names of the input script, LSTICK x y and RSTICK x y, pressed
+// on top of everything else until it ends.
+static void dbgcon_apply(uint64_t *b, int32_t sl[2], int32_t sr[2]) {
+    char buf[256], *save = NULL;
+    if (!dbgcon_hold(buf, sizeof buf)) return;
+    for (char *t = strtok_r(buf, " \r\n", &save); t; t = strtok_r(NULL, " \r\n", &save)) {
+        if (!strcmp(t, "LSTICK") || !strcmp(t, "RSTICK")) {
+            char *x = strtok_r(NULL, " \r\n", &save), *y = x ? strtok_r(NULL, " \r\n", &save) : NULL;
+            if (!y) break;
+            int32_t *s = t[0] == 'L' ? sl : sr;
+            s[0] = (int32_t)strtol(x, NULL, 10), s[1] = (int32_t)strtol(y, NULL, 10);
+            continue;
+        }
+        for (size_t i = 0; i < sizeof script_buttons / sizeof *script_buttons; i++)
+            if (!strcmp(t, script_buttons[i].name)) *b |= 1ull << script_buttons[i].bit;
+    }
 }
 
 // *capture is set while a CAPTURE event holds.
@@ -546,6 +565,7 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
         }
     }
     script_apply(&b, sl, sr, &capture);
+    dbgcon_apply(&b, sl, sr);
     rec_apply(b, sl, sr);
     // One screenshot per press of the Capture button. The game never sees the button, as on the Switch, where the
     // system takes the shot. Every poller (the game, the text entry) shares the latch, so a press counts once.
