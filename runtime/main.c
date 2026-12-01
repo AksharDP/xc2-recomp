@@ -163,13 +163,31 @@ const RtConfig *rt_config(void) { return &cfg; }
 // ---- runtime services the generated code calls (cpu.h)
 // g_fnprof and fnprof_hit: fnprof.c (XC2_FNPROF)
 
+// The guest's frame-pointer chain from x29: the return address of each frame, up to max of them. The lifted code keeps
+// x29 in a local and writes it back to c->x[29] before each call, so after a call the chain starts at the current
+// function's frame; otherwise c->x[29] may still be the caller's and the first frame is missed.
+static void log_guest_frames(const Cpu *c, int max) {
+    char d[160];
+    uint64_t fp = c->x[29];
+    for (int n = 0; n < max && fp && !(fp & 7) && plat_mem_readable(fp, 16); n++) {
+        uint64_t next = LD64(fp), lr = LD64(fp + 8);
+        rt_logf("  guest frame %2d: %s\n", n, ldr_describe(lr, d, sizeof d));
+        if (next <= fp || next - fp > (64u << 20)) break;
+        fp = next;
+    }
+}
+
+// brk and udf end the game's own assertion handlers (main+0x698428 prints "Failed assertion at" and stops on a udf).
+// Its lr is the handler's last print call, so only the frames name the code that failed the check.
 void rt_brk(Cpu *c, uint32_t imm, uint64_t pc) {
     char at[128], lr[128];
+    log_guest_frames(c, 32);
     rt_fatal("brk #%#x at %s (lr %s)", imm, ldr_describe(pc, at, sizeof at), ldr_describe(c->x[30], lr, sizeof lr));
 }
 
 void rt_udf(Cpu *c, uint64_t pc) {
     char at[128], lr[128];
+    log_guest_frames(c, 32);
     rt_fatal("undefined instruction at %s (lr %s)", ldr_describe(pc, at, sizeof at),
              ldr_describe(c->x[30], lr, sizeof lr));
 }
@@ -214,8 +232,6 @@ static uint64_t lifted_function(uintptr_t rip) {
     return lo ? fn_rev[lo - 1].guest : 0;
 }
 
-static int readable(uint64_t a, uint64_t n) { return plat_mem_readable(a, n); }
-
 #ifdef _WIN32
 // XC2_WATCH=<hex guest address>: a debugging write watchpoint. A thread makes the page read-only once it is committed;
 // the first writes to it are logged with the lifted function and guest call chain, the page is made writable for the
@@ -258,13 +274,7 @@ static int watch_hit(EXCEPTION_POINTERS *ep) {
     Cpu *c = kern_cpu();
     if (c) {
         rt_logf("  lr %s\n", ldr_describe(c->x[30], d, sizeof d));
-        uint64_t fp = c->x[29];
-        for (int n = 0; n < 12 && fp && !(fp & 7) && readable(fp, 16); n++) {
-            uint64_t next = LD64(fp), lr = LD64(fp + 8);
-            rt_logf("  guest frame %2d: %s\n", n, ldr_describe(lr, d, sizeof d));
-            if (next <= fp || next - fp > (64u << 20)) break;
-            fp = next;
-        }
+        log_guest_frames(c, 12);
     }
     fflush(stderr);
     InterlockedIncrement(&watch_hits);
@@ -357,13 +367,7 @@ static void crash_handler(const PlatCrash *x) {
         const char *hf = hostfn_name(c->pc);   // a crash inside a host function: c->pc is its synthetic address
         rt_logf("  sp  %016llx\n  pc  %016llx%s%s  lr %s\n", (unsigned long long)c->sp, (unsigned long long)c->pc,
                 hf ? " host function " : "", hf ? hf : "", ldr_describe(c->x[30], d, sizeof d));
-        uint64_t fp = c->x[29];
-        for (int n = 0; n < 32 && fp && !(fp & 7) && readable(fp, 16); n++) {
-            uint64_t next = LD64(fp), lr = LD64(fp + 8);
-            rt_logf("  guest frame %2d: %s\n", n, ldr_describe(lr, d, sizeof d));
-            if (next <= fp || next - fp > (64u << 20)) break;
-            fp = next;
-        }
+        log_guest_frames(c, 32);
     } else {
         rt_logf("  not on a guest thread\n");
     }
