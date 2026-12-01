@@ -911,10 +911,37 @@ static int pad_circle(Wilay *dst, const Wilay *plain, const Wilay *nin, const in
     return 1;
 }
 
-// mnu001_btn.wilay: the plus button alone, the same in both layout sets; it stays.
+static char pad_plain_atlas[1400];   // prompts_pad_draw: the Xbox-layout set's button.wilay, for pad_plus
+
+// mnu001_btn.wilay: the plus button alone, 32x32, the same in both layout sets. No other layout has 32-pixel icons, so
+// Plus bound to another input gets that input's 64-pixel cell of the Xbox-layout set's button.wilay, resampled (as the
+// tool resamples) and encoded again: the bound input's icon, though not the bytes the tool would draw at 32 pixels.
 static int pad_plus(Wilay *dst, const Wilay *plain, const Wilay *nin, const int src[]) {
-    (void)dst, (void)plain, (void)nin, (void)src;
-    return 1;
+    (void)plain, (void)nin;
+    if (src[BT_PLUS] < 0 || src[BT_PLUS] == BT_PLUS) return 1;
+    Tex *t = &dst->t[dst->n - 1];
+    int from = cell_of(src[BT_PLUS]);
+    if (t->w != 32 || t->h != 32 || from < 0) return 0;
+    Wilay atlas;
+    int ok = wilay_read(&atlas, pad_plain_atlas);
+    Tex *a = ok ? &atlas.t[atlas.n - 1] : NULL;
+    ok = ok && a->w == 512 && a->h == 256 && tex_decode(a, atlas.blob, (size_t)atlas.size) &&
+         tex_decode(t, dst->blob, (size_t)dst->size);
+    if (ok) {
+        Pix cell = blank(64, 64);
+        for (int y = 0; y < 64; y++)
+            memcpy(&cell.p[y * 64], &a->px.p[(cells[from].row * 64 + y) * a->px.w + cells[from].col * 64],
+                   64 * sizeof(Rgba));
+        Pix icon = resample(&cell, 32, 32);
+        paste(t, 0, 0, &icon);
+        tex_encode(t, dst->blob);
+        pix_free(&cell);
+        pix_free(&icon);
+    }
+    if (a) pix_free(&a->px), free(a->dirty);
+    pix_free(&t->px), free(t->dirty), t->dirty = NULL;
+    free(atlas.blob);
+    return ok;
 }
 
 static const struct { const char *path; int (*draw)(Wilay *, const Wilay *, const Wilay *, const int *); }
@@ -941,6 +968,7 @@ int prompts_pad_draw(const char *prompts_dir, const char *kit, int layout, const
     char base[64], nintendo[64], path[1400];
     snprintf(nintendo, sizeof nintendo, "%s_nintendo", kit);
     snprintf(base, sizeof base, "%s", layout == PAD_LAYOUT_NINTENDO ? nintendo : kit);
+    snprintf(pad_plain_atlas, sizeof pad_plain_atlas, "%s/%s/menu/image/button.wilay", prompts_dir, kit);
     int ok = 1;
     for (size_t l = 0; ok && l < sizeof pad_layouts / sizeof pad_layouts[0]; l++) {
         const char *rel = pad_layouts[l].path;
