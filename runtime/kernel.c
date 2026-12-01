@@ -400,6 +400,7 @@ void kern_ap_stub(void);
 // returns to one that is. Without a table the one span is used as before.
 static struct GenFn { uint32_t lo, hi; } *g_gen_fn;   // exe RVAs, ascending
 static size_t g_gen_nfn;
+static uintptr_t g_gen_exe;   // plat_exe_base, read once here: on Linux it calls dladdr, which takes the loader lock
 
 static int u32_cmp(const void *a, const void *b) {
     uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
@@ -427,7 +428,7 @@ static void gen_fn_add(void *ctx, uint32_t lo, uint32_t hi) {
 // Fills g_gen_fn from the modules' function tables; returns how many lifted functions have an unwind entry (0 when the
 // platform has no such table).
 static uint64_t gen_fn_init(const RtModule *m, int n, uint64_t total) {
-    uintptr_t exe = plat_exe_base();
+    uintptr_t exe = g_gen_exe = plat_exe_base();
     uint32_t *s = malloc((total ? total : 1) * sizeof *s);
     if (!s || !exe) {
         free(s);
@@ -454,7 +455,7 @@ static uint64_t gen_fn_init(const RtModule *m, int n, uint64_t total) {
 // Whether host rip is inside lifted game code (holding G, with the owner stopped: no allocation, no lock).
 static int gen_code(uintptr_t rip) {
     if (!g_gen_nfn) return rip >= g_gen_lo && rip <= g_gen_hi;
-    uintptr_t exe = plat_exe_base();
+    uintptr_t exe = g_gen_exe;   // not plat_exe_base: the stopped owner may hold the loader lock
     if (rip <= exe || rip - exe >= UINT32_MAX) return 0;
     uint32_t r = (uint32_t)(rip - exe);
     size_t lo = 0, hi = g_gen_nfn;   // the last range starting at or below r

@@ -65,8 +65,8 @@ static int cie_enc(const uint8_t *cie, uint8_t *enc) {
     uint32_t len32;
     memcpy(&len32, p, 4);
     p += 4;
-    if (len32 == 0xffffffffu) p += 8 + 8;   // 64-bit length, then a 64-bit CIE id
-    else p += 4;                            // the CIE id
+    if (len32 == 0xffffffffu) p += 8;       // a 64-bit length; in .eh_frame the CIE id stays four bytes
+    p += 4;                                 // the CIE id
     uint8_t version = *p++;
     const char *aug = (const char *)p;
     p += strlen(aug) + 1;
@@ -112,23 +112,16 @@ size_t plat_eh_frame_functions(const uint8_t *hdr, uintptr_t base, void (*fn)(vo
         uint32_t len32;
         memcpy(&len32, q, 4);
         q += 4;
-        uint64_t cie_off;
-        const uint8_t *id_at;
-        if (len32 == 0xffffffffu) {
-            q += 8;
-            id_at = q;
-            memcpy(&cie_off, q, 8);
-            q += 8;
-        } else {
-            uint32_t c;
-            id_at = q;
-            memcpy(&c, q, 4);
-            cie_off = c;
-            q += 4;
-        }
+        if (len32 == 0xffffffffu) q += 8;   // a 64-bit length; in .eh_frame the CIE pointer stays four bytes
+        const uint8_t *id_at = q;
+        uint32_t cie_off;
+        memcpy(&cie_off, q, 4);
+        q += 4;
         const uint8_t *cie = id_at - cie_off;   // an FDE's CIE pointer counts back from the field itself
         if (cie != last_cie) {
-            if (!cie_enc(cie, &enc)) continue;
+            uint8_t e;   // a CIE that fails leaves the encoding of the one before intact
+            if (!cie_enc(cie, &e)) continue;
+            enc = e;
             last_cie = cie;
         }
         uint64_t begin, range;
