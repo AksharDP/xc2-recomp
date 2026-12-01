@@ -5,6 +5,7 @@ name: Python tests
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:

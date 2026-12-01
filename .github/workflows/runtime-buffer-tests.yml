@@ -2,6 +2,7 @@ name: Native draw buffer tests
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
