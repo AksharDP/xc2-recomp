@@ -116,6 +116,14 @@ static void xc2_interval_store(int n) {
 
 int frame_rate_paced(void) { return xc2_words != NULL; }
 
+// XC2: the title screen is up while its object's screen pointer is set (main+0xc232e8, then +0x1a0): it is set from the
+// title's load until a game starts, as resolution.c res_hud_frame reads it.
+static int xc2_title_up(void) {
+    uint64_t title = 0, screen = 0;
+    return plat_mem_read(RT_MAIN_BASE + 0xc232e8, &title, sizeof title) && title &&
+           plat_mem_read(title + 0x1a0, &screen, sizeof screen) && screen;
+}
+
 // Cutscenes and pre-rendered movies run at 30 fps, as the console runs them: their text and animation advance per frame (a movie's subtitles ran
 // ahead of the picture at 120 fps). A movie is a live host decoder (ov_movie.c movie_playing). The game's event state, a 32-bit field at
 // main+0x1fefaf4 (+0xcc of the object at main+0x1fefa28, getter main+0xcc5a0), is 0 in normal play and 2 or more
@@ -133,9 +141,15 @@ static int xc2_cutscene(void) {
     if (xc2_game) {   // XC2: a byte at main+0xbd8f40, 1 while a cutscene plays (Xenoblade2DynFPS's 2.1.0 0xbd7f40, + 0x1000)
         uint8_t on = 0;
         plat_mem_read(RT_MAIN_BASE + 0xbd8f40, &on, 1);
+        // The title screen is an event scene and sets the byte too, but it has no lip sync: its animation follows the
+        // game's step (the idle loop repeats after the same game seconds at 30 and at 120 fps), so it runs at the limit.
+        int title = on && xc2_title_up();
         static uint8_t was;
-        if (on != was) rt_log("frame rate: cutscene %s", on ? "starts" : "ends"), was = on;
-        return on != 0;
+        static int was_title;
+        if (on != was || title != was_title)
+            rt_log("frame rate: %s", !on ? "cutscene ends" : title ? "title screen (event scene), at the limit" : "cutscene starts"),
+                was = on, was_title = title;
+        return on && !title;
     }
     uint32_t state;
     if (!plat_mem_read(RT_MAIN_BASE + 0x1fefaf4, &state, 4)) return 0;
@@ -145,15 +159,11 @@ static int xc2_cutscene(void) {
 }
 
 // What is on screen, for the frametime summary (perf.c ft_frame): -1 not the XC2 build (no signal), 0 play, 1 the title
-// screen, 2 a cutscene or movie. The title is up while its object's screen pointer is set (main+0xc232e8, then +0x1a0):
-// it is set from the title's load until a game starts, as resolution.c res_hud_frame reads it. The title, a movie and a
-// cutscene run at 30 fps whatever the limit, so their presents are not play.
+// screen (xc2_title_up), 2 a cutscene or movie. A movie and a cutscene run at 30 fps whatever the limit and the title is
+// a menu, so their presents are not play.
 int frame_menu_kind(void) {
     if (!xc2_game) return -1;
-    uint64_t title = 0, screen = 0;
-    if (plat_mem_read(RT_MAIN_BASE + 0xc232e8, &title, sizeof title) && title &&
-        plat_mem_read(title + 0x1a0, &screen, sizeof screen) && screen)
-        return 1;
+    if (xc2_title_up()) return 1;
     uint8_t on = 0;
     if (plat_mem_read(RT_MAIN_BASE + 0xbd8f40, &on, 1) && on) return 2;   // the cutscene byte xc2_cutscene reads
     return movie_playing() ? 2 : 0;
