@@ -13,6 +13,9 @@
 # Cutscenes and movies at 30 fps, as on the console (1), or at the limit (0). Read at start.
 # cutscene_30 = 1
 # realtime, cloth_realtime and highfps_fix are Xenoblade X settings and do nothing in XC2.
+# Put hair, cloth and jiggle bones that have run away back on their animated pose before they overflow, which otherwise
+# stops the game with a failed assertion (mm_math.h:546) at high frame rates. 0 turns it off. Read at start.
+# jiggle_guard = 1
 
 [performance]
 # The keys of this section and of [diagnostics] are for testing and troubleshooting, and take effect at the next start.

@@ -341,6 +341,7 @@ void rt_boot(void) {
     mods_exefs_switch();   // after the patch sets' settings: an enabled mod's ExeFS patches on
     cheats_init();         // a cheat's set follows its setting
     modcode_hook();
+    jiggle_guard_init();
     int sites = fnhook_install();   // every hook is named; no guest thread runs yet
     if (sites) rt_log("fnhook: %d sites written", sites);
     frame_step_init();
