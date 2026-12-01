@@ -16,6 +16,9 @@ enum { MAX_FILES = 32 };
 // The folder under prompts/ of the keyboard set drawn for the keys bound (prompts_keys.c), outside the manifest: it
 // takes the keyboard set's place for the same paths.
 #define BOUND_SET "keyboard_bound"
+// The same for the gamepad sets (prompts_keys.c prompts_pad_draw): prompts/<kit>_bound/ for the controller buttons
+// bound takes the place of prompts/<kit>/ or prompts/<kit>_nintendo/.
+#define BOUND_SUFFIX "_bound"
 
 static PlatOnce once = PLAT_ONCE_INIT;
 static char dir[1200];               // prompts/<set> of the chosen set, "" for the game's own prompts
@@ -23,12 +26,15 @@ static char text_dir[1200];          // prompts/text, the text every redrawn set
 static struct { char *path; const char *dir; } files[MAX_FILES];   // the paths from the manifest and their folder
 static int nfiles;
 
-// The set XC2_PROMPTS and the gamepad pick: a folder of tools/xc2_prompts.py, NULL for the game's own prompts.
-static const char *pick(const char **why) {
+// The set XC2_PROMPTS and the gamepad pick: a folder of tools/xc2_prompts.py, NULL for the game's own prompts. *kit is
+// "xbox" or "playstation" for a gamepad set (NULL otherwise) and *layout the gamepad layout in effect.
+static const char *pick(const char **why, const char **kit, int *layout_out) {
     const char *v = cfg_value("XC2_PROMPTS");
     int south = PAD_LABEL_NONE, layout = PAD_LAYOUT_XBOX;
     int pad = input_pad_identity(&south, &layout);
     if (!pad) layout = input_pad_layout_pick(cfg_value("XC2_PAD_LAYOUT"), 0);
+    *layout_out = layout;
+    *kit = NULL;
     const char *kind = v;
     *why = "prompts = ";
     if (!strcmp(v, "auto")) {
@@ -38,6 +44,7 @@ static const char *pick(const char **why) {
     }
     if (!strcmp(kind, "switch")) return NULL;
     if (!strcmp(kind, "keyboard")) return "keyboard";
+    if (!strcmp(kind, "xbox") || !strcmp(kind, "playstation")) *kit = kind;
     if (layout != PAD_LAYOUT_NINTENDO) return kind;
     return !strcmp(kind, "playstation") ? "playstation_nintendo" : "xbox_nintendo";
 }
@@ -53,7 +60,9 @@ static int exe_dir(char *base, size_t cap) {
 
 static void init(void *arg) {
     (void)arg;
-    const char *why = NULL, *set = pick(&why);
+    const char *why = NULL, *kit = NULL;
+    int layout = PAD_LAYOUT_XBOX;
+    const char *set = pick(&why, &kit, &layout);
     const char *v = cfg_value("XC2_PROMPTS");
     if (!set) {
         rt_log("prompts: the game's own (%s%s)", why, !strcmp(why, "prompts = ") ? v : "");
@@ -84,6 +93,14 @@ static void init(void *arg) {
         if (prompts_keys_draw(prompts_dir, bound)) {
             snprintf(dir, sizeof dir, "%s", bound);
             rt_log("prompts: keyboard drawn for the keys bound");
+        }
+    } else if (kit) {   // the setup drew each layout's default buttons: other bind_ lines draw the set again
+        char prompts_dir[1200], bound[1200];
+        snprintf(prompts_dir, sizeof prompts_dir, "%sprompts", base);
+        snprintf(bound, sizeof bound, "%sprompts/%s%s", base, kit, BOUND_SUFFIX);
+        if (prompts_pad_draw(prompts_dir, kit, layout, bound)) {
+            snprintf(dir, sizeof dir, "%s", bound);
+            rt_log("prompts: %s drawn for the controller buttons bound", kit);
         }
     }
     for (char *line = text, *next; *line && nfiles < MAX_FILES; line = next) {

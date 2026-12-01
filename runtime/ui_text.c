@@ -156,8 +156,9 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox (A bottom)", [UI_MENU_PAD_LAYOUT_IN_USE] = "in use: %s",
     [UI_MENU_PROMPTS] = "Button prompts",
     [UI_MENU_PROMPTS_DESC] = "Which buttons the game shows in its text and menus. Automatic follows the connected "
-                             "controller (the keyboard without one). Xbox and PlayStation follow the button layout; "
-                             "Keyboard shows the keys you bound. Applies at the next start, a remapped key too.",
+                             "controller (the keyboard without one). Xbox and PlayStation follow the button layout "
+                             "and the controller buttons you bound; Keyboard shows the keys you bound. Applies at the "
+                             "next start, a remapped key or button too.",
     [UI_MENU_PROMPTS_AUTO] = "Automatic", [UI_MENU_PROMPTS_SWITCH] = "Switch (the game's own)",
     [UI_MENU_PROMPTS_XBOX] = "Xbox", [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation", [UI_MENU_PROMPTS_KEYBOARD] = "Keyboard",
     [UI_MENU_LSTICK_DEADZONE] = "Left stick dead zone", [UI_MENU_RSTICK_DEADZONE] = "Right stick dead zone",
@@ -477,7 +478,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_PAD_LAYOUT_AUTO] = "自动", [UI_MENU_PAD_LAYOUT_NINTENDO] = "任天堂（右侧为 A）",
     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox（下方为 A）", [UI_MENU_PAD_LAYOUT_IN_USE] = "当前使用：%s",
     [UI_MENU_PROMPTS] = "按键图标提示",
-    [UI_MENU_PROMPTS_DESC] = "游戏内界面与教程显示的按键图标样式。“自动”会跟随已连接的手柄（未连接时显示键盘图标）。Xbox 与 PlayStation 样式会遵循上方按键布局。“键盘”显示您绑定的按键。下次启动时生效，重新绑定的按键也是如此。",
+    [UI_MENU_PROMPTS_DESC] = "游戏内界面与教程显示的按键图标样式。“自动”会跟随已连接的手柄（未连接时显示键盘图标）。Xbox 与 PlayStation 样式会遵循上方按键布局及您绑定的手柄按键。“键盘”显示您绑定的按键。下次启动时生效，重新绑定的按键也是如此。",
     [UI_MENU_PROMPTS_AUTO] = "自动", [UI_MENU_PROMPTS_SWITCH] = "Switch（游戏原版）",
     [UI_MENU_PROMPTS_XBOX] = "Xbox", [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation", [UI_MENU_PROMPTS_KEYBOARD] = "键盘",
     [UI_MENU_LSTICK_DEADZONE] = "左摇杆死区", [UI_MENU_RSTICK_DEADZONE] = "右摇杆死区",
@@ -780,7 +781,7 @@ static const char *const text_zh_hant[UI_TEXT_COUNT] = {
     [UI_MENU_PAD_LAYOUT_AUTO] = "自動", [UI_MENU_PAD_LAYOUT_NINTENDO] = "任天堂（右側為 A）",
     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox（下方為 A）", [UI_MENU_PAD_LAYOUT_IN_USE] = "目前使用：%s",
     [UI_MENU_PROMPTS] = "按鍵圖示提示",
-    [UI_MENU_PROMPTS_DESC] = "遊戲在文字與介面中顯示的按鍵圖示樣式。「自動」會跟隨已連接的手把（無手把時顯示鍵盤）。Xbox 與 PlayStation 會遵循上方按鍵配置。「鍵盤」顯示您綁定的按鍵。下次啟動時生效，重新綁定的按鍵也是如此。",
+    [UI_MENU_PROMPTS_DESC] = "遊戲在文字與介面中顯示的按鍵圖示樣式。「自動」會跟隨已連接的手把（無手把時顯示鍵盤）。Xbox 與 PlayStation 會遵循上方按鍵配置及您綁定的手把按鍵。「鍵盤」顯示您綁定的按鍵。下次啟動時生效，重新綁定的按鍵也是如此。",
     [UI_MENU_PROMPTS_AUTO] = "自動", [UI_MENU_PROMPTS_SWITCH] = "Switch（遊戲原版）",
     [UI_MENU_PROMPTS_XBOX] = "Xbox", [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation", [UI_MENU_PROMPTS_KEYBOARD] = "鍵盤",
     [UI_MENU_LSTICK_DEADZONE] = "左類比搖桿死區", [UI_MENU_RSTICK_DEADZONE] = "右類比搖桿死區",
