@@ -605,6 +605,9 @@ int vk_mem_vram(uint64_t *used, uint64_t *budget, int *exact) {
 #define GEN_PER_CHUNK (1u << (GEN_CHUNK_SHIFT - GEN_PAGE_SHIFT))
 static uint32_t *gen_chunk[GEN_CHUNKS];
 static uint32_t gen_now;                 // last generation handed out
+// gen_lock held exclusively: hands out the next generation. The store is atomic because vk_mem_gpu_pending reads
+// gen_now without the lock; the lock still keeps each generation one caller's.
+static uint32_t gen_next(void) { return __atomic_add_fetch(&gen_now, 1, __ATOMIC_RELEASE); }
 static PlatMutex gen_lock = PLAT_MUTEX_INIT;
 // The written pages one query returns (gen_lock held): 64K pages, 256 MiB of them, so one call answers the ranges the
 // capture and the texture checks query.
@@ -714,7 +717,7 @@ void vk_guest_written(uint64_t addr, uint64_t size) {
     if (!size || nvn_gpu_only(addr)) return;
     uint64_t lo = addr & ~0xfffull, hi = (addr + size + 0xfff) & ~0xfffull;
     plat_mutex_lock(&gen_lock);
-    stamp_range(lo, hi, ++gen_now);
+    stamp_range(lo, hi, gen_next());
     plat_mutex_unlock(&gen_lock);
 }
 
@@ -722,7 +725,7 @@ int vk_mem_changed(uint64_t addr, uint64_t size, uint32_t since, uint32_t *now) 
     if (!size) { *now = since; return 0; }
     uint64_t lo = addr & ~0xfffull, hi = (addr + size + 0xfff) & ~0xfffull;
     plat_mutex_lock(&gen_lock);
-    uint32_t g = ++gen_now;
+    uint32_t g = gen_next();
     int tracked = 1, frozen = 1;
     for (uint64_t a = lo & ~((1ull << REG_SHIFT) - 1); a < hi && frozen; a += 1ull << REG_SHIFT) frozen = mem_frozen(a);
     if (!frozen) tracked = query_stamp(lo, hi, g);
@@ -749,7 +752,7 @@ uint32_t vk_mem_record_pages(uint32_t since, uint64_t lo, uint64_t hi, void (*pa
     plat_mutex_lock(&gen_lock);
     if (!buf) buf = malloc(buf_n * sizeof *buf);
     if (!buf) rt_fatal("vk: out of memory for the page query of a replay record");
-    uint32_t g = ++gen_now;
+    uint32_t g = gen_next();
     uint64_t n;
     do {
         n = mem_written_pages(lo, hi - lo, buf, buf_n);
@@ -834,7 +837,7 @@ static uint64_t snap_regions(uint64_t r0, uint64_t r1, uint32_t epoch) {
             while (k + 1 <= r1 && !mem_frozen((k + 1) << SNAP_SHIFT)) k++;
         }
         uint64_t a = r << SNAP_SHIFT, b = (k + 1) << SNAP_SHIFT;
-        if (!g) g = ++gen_now;
+        if (!g) g = gen_next();
         int tracked = query_stamp(a, b, g);
         calls++;
         for (uint64_t j = r; j <= k; j++) {
@@ -1113,7 +1116,7 @@ static void shadow_fresh(PoolRec *r, const VkBufferCopy *m, int k) {
 // shadow_lock and gen_lock held: stamps the pool's written pages and copies those newer than its shadow.
 static void shadow_sync_pool(PoolRec *r) {
     uint64_t lo = r->import_lo, hi = r->import_hi;
-    uint32_t g = ++gen_now;
+    uint32_t g = gen_next();
     int tracked = 1;
     for (uint64_t a = lo; a < hi;) {   // one query per run of regions that are not frozen
         uint64_t b = (a | ((1ull << REG_SHIFT) - 1)) + 1;
@@ -1180,7 +1183,7 @@ static void shadow_wb_checked(PoolRec *r, uint64_t addr, uint64_t size) {
     uint64_t lo = addr & ~0xfffull, hi = (addr + size + 0xfff) & ~0xfffull, clob = 0;
     plat_mutex_lock(&gen_lock);
     if (since != UINT32_MAX) {
-        uint32_t g = ++gen_now;
+        uint32_t g = gen_next();
         for (uint64_t a = lo; a < hi;) {
             uint64_t b = (a | ((1ull << REG_SHIFT) - 1)) + 1;
             if (b > hi) b = hi;
@@ -1368,7 +1371,7 @@ void vk_mem_dirty_submit(void) {
         if (r->kind == POOL_IMPORT && r->bufbound) dlist[n++] = r;
     }
     plat_mutex_lock(&gen_lock);
-    uint32_t g = ++gen_now, since = dirty_gen;
+    uint32_t g = gen_next(), since = dirty_gen;
     dirty_gen = g;
     for (int i = 0; i < n;) {   // one query per run of pools (sorted by address)
         uint64_t lo = page_lo(dlist[i]), hi = page_hi(dlist[i]);
@@ -2062,7 +2065,7 @@ void *vk_mem_capture(void) {
         for (int i = 0; i < nm; i++) pools += (uint64_t)capture_pool(mlist[i]);
         // A generation of its own, also when nothing was queried: a region stamped by an earlier capture and not covered
         // by this one (its pool refused since) must not pass the replay's snap_capgen test for this submission.
-        cap->gen = ++gen_now;
+        cap->gen = gen_next();
         // The regions just queried (frozen ones count: nothing wrote them), as the shadow captures mark theirs: the
         // replay's texture checks of this submission take their stamps instead of querying them again on its thread.
         for (int i = 0; i < nruns; i++)
@@ -2089,7 +2092,7 @@ void *vk_mem_capture(void) {
             PoolRec *r = pool_index.e[i].buf;
             if (r->kind == POOL_IMPORT && r->smap && r->import_hi > r->import_lo) pools += (uint64_t)shadow_capture_pool(r);
         }
-        cap->gen = ++gen_now;   // a generation of its own, as above
+        cap->gen = gen_next();   // a generation of its own, as above
         for (int i = 0; i < pool_index.n; i++) {   // the regions just queried (frozen ones count: nothing wrote them)
             const PoolRec *r = pool_index.e[i].buf;
             if (r->kind != POOL_IMPORT || !r->smap || r->import_hi <= r->import_lo) continue;
@@ -2239,7 +2242,7 @@ static void freeze_pass(void) {
         if (ww_ep - reg_last[j] < (uint32_t)freeze_idle || mem_frozen(a)) continue;
         done++;
         if (!mem_freeze(a)) { n_frz_refused++; continue; }
-        query_stamp(a, a + (1ull << REG_SHIFT), ++gen_now);
+        query_stamp(a, a + (1ull << REG_SHIFT), gen_next());
     }
 }
 
