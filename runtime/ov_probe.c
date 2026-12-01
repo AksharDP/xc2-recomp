@@ -357,13 +357,11 @@ static void probe_oe(void) {
     CHECK(ov_language_shipped("ko") && ov_language_shipped("en-GB") && !ov_language_shipped("ja") &&
               !ov_language_shipped("en") && !ov_language_shipped("zh-CN"),
           "ov_language_shipped does not match whole codes of XC2_GAME_LANGS");
-    // the codes the game is offered (its list is built from them): the game's own table narrowed to the installed text,
-    // in the console's order, so nl, pt and ru never appear, and the count agrees with the list
-    static const struct { const char *shipped, *want; } offers[] = {
-        {NULL, "ja en-US fr de it es zh-CN ko zh-TW en-GB fr-CA es-419"},
-        {US, "en-US fr de it es ko en-GB fr-CA es-419"},
-        {JP, "ja zh-CN zh-TW"},
-    };
+    // the codes the game is offered (its list is built from them): the game's own table in the console's order, so nl,
+    // pt and ru never appear, and the count agrees with the list. The installed text does not narrow it: the game reads
+    // ja there before it plays the Japanese voice pack on the US release (GitHub issue 235).
+    static const char ALL[] = "ja en-US fr de it es zh-CN ko zh-TW en-GB fr-CA es-419";
+    static const struct { const char *shipped, *want; } offers[] = {{NULL, ALL}, {US, ALL}, {JP, ALL}};
     for (size_t i = 0; i < sizeof offers / sizeof *offers; i++) {
         set_env("XC2_GAME_LANGS", offers[i].shipped);
         char got[128];

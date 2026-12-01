@@ -1067,12 +1067,14 @@ static const char languages[][8] = {"ja", "en-US", "fr", "de", "it", "es", "zh-C
 #define NLANG ((int)(sizeof languages / sizeof *languages))
 
 // Whether this install offers code to the game: the game's own table has it, spelled the same way (game_codes, so
-// zh-Hans, zh-Hant and pt-BR are out, and so are nl, pt and ru, which no release has), and the installed files have
-// its text. The game builds its list of languages from the codes it is offered and matches each one against its own
-// table, so a code whose folder is missing would leave the game on a black screen (GitHub issue 107).
+// zh-Hans, zh-Hant and pt-BR are out, and so are nl, pt and ru, which no release has). The installed text does not
+// narrow the list, as it does not on a console: the game also reads this list for its voice language, and the
+// Japanese voices of add-on content 99 on the Americas and Europe release, which has no Japanese text, play only when
+// ja is in it (GitHub issue 235). The language the game runs its text in is GetDesiredLanguage (ov_language), which
+// keeps to the installed text, so a missing text folder is never chosen (GitHub issue 107).
 static int offered(const char *code) {
     const char *g = game_code(code);
-    return g && !strcmp(g, code) && ov_language_shipped(code);
+    return g && !strcmp(g, code);
 }
 
 // The codes this install offers, in languages order. When out is not NULL, up to max of them are written there, 8 bytes
