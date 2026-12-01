@@ -1,7 +1,8 @@
 // Hooks at the start of lifted functions (cpu.h FN_ENTER): the sites of a hooked function become jumps to their cold
 // paths, which come here. Three users: the function-entry profiler (fnprof.c) counts a call and lets the function run,
-// the code of the player's mods (modcode.c) runs another function in its place, and an observer (fnhook_observe; the
-// jiggle-bone guard, jiggle_guard.c) runs at a function's entry before the function runs as usual.
+// the code of the player's mods (modcode.c) runs another function in its place, and an observer (fnhook_observe: the
+// jiggle-bone guard, jiggle_guard.c, and the debug console, dbgcon.c, which runs its queued guest calls there) runs at
+// a function's entry before the function runs as usual.
 //
 // Sites are written by fnhook_install at start, before any guest thread runs: a site is five bytes of code that another
 // thread may be executing.

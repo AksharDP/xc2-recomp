@@ -285,6 +285,40 @@ alternate rounds and compares the median per kind, so a change to one of these f
 data in seconds. Copies are replayed on cold buffers of the captured size and alignment (the bytes are not recorded),
 and write-watch queries on a region of the captured size with the same pages written.
 
+### Debug console
+
+`XC2_DEBUG_CONSOLE=<folder>` (or `debug_console = <folder>` under `[diagnostics]` in `xc2.ini`) lets a test run take commands while the
+game runs: at most every 200 ms a present runs the lines of `<folder>/cmd.txt`, appends their output to
+`<folder>/out.txt` and deletes the command file. `python tools\debug_console.py <folder> "near 200" ...` writes the
+file, waits and prints the answer. It is meant for reaching a place quickly in a reproduction, for example an enemy
+a bug report names:
+
+```
+> near 300
+  player -4.71 14.11 -183.81
+  slot  406 <enemy name>             Lv  91  en020401     arrange  659   127.3 away  pos -111.08 3.94 -253.08
+> tpto 406 10
+  to -101.08 5.94 -253.08
+```
+
+| Command | What it does |
+|---|---|
+| `near [R]` | enemies within R (default 300) of the player, nearest first: object slot, name, level, model, `CHR_EnArrange` row, distance, position |
+| `objs` | every object with a position: slot, handle, model name, position |
+| `tp X Y Z`, `tpto SLOT [D]` | moves the player (the party follows) to a position, or D (default 8) units beside an object |
+| `hold MS BUTTONS` | holds buttons (the names of `XC2_INPUT_SCRIPT`, [controls.md](controls.md)), `LSTICK x y`, `RSTICK x y` for MS milliseconds |
+| `shot` | saves the next present at full size as `<folder>/fNNNNN.png` |
+| `bdat TABLE ID`, `bdat TABLE FIELD = VALUE` | a row of a game data table loaded in memory, or the rows whose field has a value |
+| `bchars` | the battle manager's characters |
+| `peek A N`, `pokef A F ...`, `poke64 A V` | reads or writes guest memory (addresses in hex) |
+| `findf X Z TOL`, `findq V`, `findp A BACK`, `finds TEXT` | searches the guest heap for a position, a word, pointers into an object, text |
+| `gcall OFF [A0 [A1]]` | calls `main+OFF` on a game thread and prints its result |
+
+The commands from `near` to `gcall` know the structures of XC2 3.0.1's main module; on any other build the console
+logs that and answers only the memory commands. Moving the player into the air or over a cliff makes the game warp
+the party back. Writes are not checked: a wrong address or value can crash the game. The output holds game text, so
+keep the folder under `build/`.
+
 ## Reverse engineering (optional)
 
 - Ghidra 12.1.2 with Adubbz's Ghidra-Switch-Loader in `toolchain\ghidra\` (JDK 21) opens the game modules (NSO).

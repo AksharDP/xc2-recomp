@@ -15,6 +15,7 @@
 
 #include "cfg.h"
 #include "cheats.h"
+#include "dbgcon.h"
 #include "fnhook.h"
 #include "modcode.h"
 #include "fs.h"
@@ -284,6 +285,14 @@ void rt_frame_presented(const tex_t *t, uint64_t n) {
     const RtConfig *cfg = rt_config();
     hang_note_present();
     series_shot(t, n);
+    char shot[PLAT_PATH_MAX];
+    if (dbgcon_frame(n, shot, sizeof shot)) {   // the debug console's shot command; save_shot stops on other formats
+        int fmt = t->d.format;
+        if (fmt == NVN_FORMAT_BGRA8 || fmt == NVN_FORMAT_BGRA8_SRGB || fmt == NVN_FORMAT_RGBA8 || fmt == NVN_FORMAT_RGBA8_SRGB)
+            save_shot(t, shot);
+        else
+            rt_log("debug console: no shot, the presented texture has NVN format %#x", fmt);
+    }
     int64_t w = cfg->seconds ? frame_step_world_us() : -1;
     if (w < 0 || (double)w < cfg->seconds * 1e6) return;
     if (cfg->shot) save_shot(t, cfg->shot);
@@ -341,6 +350,7 @@ void rt_boot(void) {
     mods_exefs_switch();   // after the patch sets' settings: an enabled mod's ExeFS patches on
     cheats_init();         // a cheat's set follows its setting
     modcode_hook();
+    dbgcon_init();   // XC2_DEBUG_CONSOLE: its hook
     jiggle_guard_init();
     int sites = fnhook_install();   // every hook is named; no guest thread runs yet
     if (sites) rt_log("fnhook: %d sites written", sites);
