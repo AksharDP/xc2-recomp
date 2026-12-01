@@ -323,6 +323,13 @@ int plat_file_fsync(PlatFile *f);                         // the file's data to 
 int plat_temp_dir(char *out, size_t cap);                 // the user's temporary directory, no trailing separator
 int plat_exe_path(char *out, size_t cap);                 // path of the running executable; 0 on failure
 uintptr_t plat_exe_base(void);                            // where the executable is loaded
+// The executable's functions from its unwind table (Windows .pdata, Linux .eh_frame_hdr): fn gets each one's
+// [lo, hi) as offsets from plat_exe_base, in ascending order. Returns how many; 0 without a table. A function without an
+// unwind entry (a leaf that needs no frame) is not listed.
+size_t plat_exe_functions(void (*fn)(void *ctx, uint32_t lo, uint32_t hi), void *ctx);
+// The same from an .eh_frame_hdr section mapped at hdr in an image loaded at base (platform/eh_frame.c; any OS).
+size_t plat_eh_frame_functions(const uint8_t *hdr, uintptr_t base, void (*fn)(void *ctx, uint32_t lo, uint32_t hi),
+                               void *ctx);
 // The module (executable or library) holding code address addr: its file name without directories into name, its load
 // address into *base. 0 when none.
 int plat_module_of(uintptr_t addr, char *name, size_t cap, uintptr_t *base);

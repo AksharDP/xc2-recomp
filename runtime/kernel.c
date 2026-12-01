@@ -366,7 +366,7 @@ static int core_allowed(const RtThread *t, int c) { return (int)((t->mask >> c) 
 // stretch of game code with neither keeps it (XC2_CORE_DIAG: 0.5-1.1 ms of thread-time per frame, waits to 16 ms and
 // more). With it on, three parts, all of which MacNativeGames found necessary:
 // - The waiter interrupts the owner (plat_intr_stop) when it has waited AP_FIRST_NS, then every
-//   millisecond: if the owner's host rip is in the lifted modules' code (g_gen_lo..g_gen_hi) and its host depth is 0
+//   millisecond: if the owner's host rip is in the lifted modules' code (gen_code) and its host depth is 0
 //   (not in a host call or SVC, nor in game code a host call made), it holds no host lock, so its rip is moved to
 //   kern_ap_stub, which saves every volatile register, gives the core up like a checkpoint (kern_ap_yield) and jumps
 //   back. Otherwise it is only marked, as before.
@@ -389,11 +389,90 @@ static uintptr_t g_gen_lo, g_gen_hi;   // host code of the lifted modules: first
 static uint64_t g_ap_sent, g_ap_taken, g_ap_host, g_ap_pc, g_ap_deferred, g_ap_fail, g_ap_spin_ok;
 void kern_ap_stub(void);
 
+// Which host code is lifted game code. A ThinLTO build with a PGO profile lays the lifted functions out among the
+// runtime's (the profile orders hot and cold code), so the span from the first lifted function to the last holds host
+// code too, and that span alone switched the interruption off: a game thread in a loop without an SVC or indirect call
+// (the job workers' poll in main+0x6b5d94 at boot) then kept its core while the main thread waited for one, which hung
+// the start now and then. Each lifted function's [begin, end) comes from the executable's unwind table instead
+// (plat_exe_functions: .pdata on Windows, .eh_frame_hdr on Linux): a range is kept when its begin is a lifted function's
+// start, so the runtime between them never counts. The lookup reads only that copy, never a loader lock the stopped
+// owner might hold. A lifted function without an unwind entry (a leaf that needs no frame) is not interrupted; it
+// returns to one that is. Without a table the one span is used as before.
+static struct GenFn { uint32_t lo, hi; } *g_gen_fn;   // exe RVAs, ascending
+static size_t g_gen_nfn;
+static uintptr_t g_gen_exe;   // plat_exe_base, read once here: on Linux it calls dladdr, which takes the loader lock
+
+static int u32_cmp(const void *a, const void *b) {
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return x < y ? -1 : x > y;
+}
+
+typedef struct {
+    const uint32_t *starts;   // the lifted functions' RVAs, sorted
+    size_t nstarts, cap;
+} GenScan;
+
+static void gen_fn_add(void *ctx, uint32_t lo, uint32_t hi) {
+    GenScan *s = ctx;
+    if (g_gen_nfn == s->cap) {
+        size_t cap = s->cap ? s->cap * 2 : 65536;
+        struct GenFn *r = realloc(g_gen_fn, cap * sizeof *r);
+        if (!r) return;
+        g_gen_fn = r;
+        s->cap = cap;
+    }
+    if (bsearch(&lo, s->starts, s->nstarts, sizeof *s->starts, u32_cmp))
+        g_gen_fn[g_gen_nfn++] = (struct GenFn){lo, hi};
+}
+
+// Fills g_gen_fn from the modules' function tables; returns how many lifted functions have an unwind entry (0 when the
+// platform has no such table).
+static uint64_t gen_fn_init(const RtModule *m, int n, uint64_t total) {
+    uintptr_t exe = g_gen_exe = plat_exe_base();
+    uint32_t *s = malloc((total ? total : 1) * sizeof *s);
+    if (!s || !exe) {
+        free(s);
+        return 0;
+    }
+    size_t ns = 0;
+    for (int i = 0; i < n; i++)
+        for (uint64_t k = 0; k < m[i].count; k++) {
+            uintptr_t f = (uintptr_t)m[i].fns[k];
+            if (f > exe && f - exe < UINT32_MAX) s[ns++] = (uint32_t)(f - exe);
+        }
+    qsort(s, ns, sizeof *s, u32_cmp);
+    GenScan scan = {s, ns, 0};
+    plat_exe_functions(gen_fn_add, &scan);
+    free(s);
+    for (size_t i = 1; i < g_gen_nfn; i++)   // the lookup needs them ascending and apart
+        if (g_gen_fn[i].lo < g_gen_fn[i - 1].hi) {
+            g_gen_nfn = 0;
+            break;
+        }
+    return g_gen_nfn;
+}
+
+// Whether host rip is inside lifted game code (holding G, with the owner stopped: no allocation, no lock).
+static int gen_code(uintptr_t rip) {
+    if (!g_gen_nfn) return rip >= g_gen_lo && rip <= g_gen_hi;
+    uintptr_t exe = g_gen_exe;   // not plat_exe_base: the stopped owner may hold the loader lock
+    if (rip <= exe || rip - exe >= UINT32_MAX) return 0;
+    uint32_t r = (uint32_t)(rip - exe);
+    size_t lo = 0, hi = g_gen_nfn;   // the last range starting at or below r
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if (g_gen_fn[mid].lo <= r) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo && r < g_gen_fn[lo - 1].hi;
+}
+
 static void ap_init(void) {
     if (g_ap >= 0) return;
     const char *e = cfg_value("XC2_ASYNC_PREEMPT");
     g_ap = strcmp(e, "0") != 0;
     g_ap_int = g_ap && strcmp(e, "2") != 0;
+    uint64_t total = 0, framed = 0;
     if (g_ap) {
         RtModule m[16];
         int n = rt_linked_modules(m, 16);
@@ -404,24 +483,32 @@ static void ap_init(void) {
                 if (f < lo) lo = f;
                 if (f > hi) hi = f;
             }
+        for (int i = 0; i < n; i++) total += m[i].count;
+        g_gen_lo = lo;
+        g_gen_hi = hi;
+        framed = n ? gen_fn_init(m, n, total) : 0;
         const uintptr_t host[] = {(uintptr_t)kern_ap_stub, (uintptr_t)kern_checkpoint, (uintptr_t)rt_svc,
                                   (uintptr_t)rt_dispatch, (uintptr_t)rt_call};
         int bad = !n || lo >= hi;
-        for (unsigned i = 0; i < sizeof host / sizeof *host; i++) bad |= host[i] >= lo && host[i] <= hi;
+        for (unsigned i = 0; i < sizeof host / sizeof *host; i++) bad |= gen_code(host[i]);
         if (bad) {
-            rt_log("kernel: asynchronous preemption off: the lifted code range %#llx-%#llx holds host code",
-                   (unsigned long long)lo, (unsigned long long)hi);
-            g_ap = 0;
+            rt_log("kernel: asynchronous preemption off: the lifted code %s holds host code",
+                   framed ? "(unwind table)" : "range");
+            g_ap = g_ap_int = 0;
+            g_gen_lo = g_gen_hi = 0;
+            g_gen_nfn = 0;
         } else {
-            g_gen_lo = lo;
-            g_gen_hi = hi;
             kern_host_track = 1;
         }
     }
     rt_log("kernel: asynchronous preemption of virtual cores %s, priority inheritance and preemption disable %s; lifted "
-           "code exe+%#llx-exe+%#llx", g_ap_int ? "on" : "off", g_ap ? "on (XC2_ASYNC_PREEMPT=0 turns all off)" : "off",
+           "code exe+%#llx-exe+%#llx, %s", g_ap_int ? "on" : "off", g_ap ? "on (XC2_ASYNC_PREEMPT=0 turns all off)" : "off",
            (unsigned long long)(g_gen_lo ? g_gen_lo - plat_exe_base() : 0),
-           (unsigned long long)(g_gen_hi ? g_gen_hi - plat_exe_base() : 0));
+           (unsigned long long)(g_gen_hi ? g_gen_hi - plat_exe_base() : 0),
+           g_gen_nfn ? "by the unwind table" : "as one range");
+    if (g_gen_nfn)
+        rt_log("kernel: %llu of %llu lifted functions have an unwind entry (the rest are leaves, never interrupted)",
+               (unsigned long long)framed, (unsigned long long)total);
 }
 
 // Horizon's priority inheritance: o counts at the priority of the best thread blocked on a guest mutex it owns (the
@@ -659,7 +746,7 @@ static int ap_try(RtThread *w) {
     }
     int r = AP_RETRY;
     uint64_t to = 0;
-    if (rip < g_gen_lo || rip > g_gen_hi)
+    if (!gen_code(rip))
         g_ap_pc++;
     else if (__atomic_load_n(&o->host_depth, __ATOMIC_RELAXED) > 0)
         g_ap_host++;

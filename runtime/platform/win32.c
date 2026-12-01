@@ -1085,6 +1085,17 @@ int plat_temp_dir(char *out, size_t cap) {
 
 uintptr_t plat_exe_base(void) { return (uintptr_t)GetModuleHandleW(NULL); }
 
+// The exception directory (.pdata) is sorted by BeginAddress, as the x64 unwinder requires.
+size_t plat_exe_functions(void (*fn)(void *ctx, uint32_t lo, uint32_t hi), void *ctx) {
+    uintptr_t exe = plat_exe_base();
+    const IMAGE_NT_HEADERS64 *nt = (const IMAGE_NT_HEADERS64 *)(exe + ((const IMAGE_DOS_HEADER *)exe)->e_lfanew);
+    IMAGE_DATA_DIRECTORY dd = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+    const RUNTIME_FUNCTION *rf = (const RUNTIME_FUNCTION *)(exe + dd.VirtualAddress);
+    size_t n = dd.VirtualAddress ? dd.Size / sizeof *rf : 0;
+    for (size_t i = 0; i < n; i++) fn(ctx, rf[i].BeginAddress, rf[i].EndAddress);
+    return n;
+}
+
 int plat_module_of(uintptr_t addr, char *name, size_t cap, uintptr_t *base) {
     HMODULE m = NULL;
     wchar_t w[WPATH];
