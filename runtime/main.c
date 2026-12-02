@@ -677,7 +677,11 @@ int main(int argc, char **argv) {
     // XC2_POWER_THROTTLING=1 leaves Windows free to put the game in EcoQoS while its window is behind another, as test
     // runs (XC2_BACKGROUND_WINDOW) and a game left running behind a browser are.
     if (!cfg_bool("XC2_POWER_THROTTLING") && !plat_no_power_throttling()) rt_log("cpu: power throttling opt-out refused");
-    cfg = (RtConfig){.exefs = rt_default_exefs, .romfs = rt_default_romfs, .profile = rt_default_profile,
+    // The level the game was built for (cpu_level.h): a frame-rate report from a v2 build is one without hardware
+    // FMA, whose fused multiply-adds run in software (runtime/fma.c).
+    rt_log("cpu: build x86-64-v%d, processor x86-64-v%d%s", XC2_CPU_LEVEL, cpu_level_host(),
+           XC2_CPU_LEVEL < 3 ? " (no FMA instructions: fused multiply-adds run in software)" : "");
+    cfg =(RtConfig){.exefs = rt_default_exefs, .romfs = rt_default_romfs, .profile = rt_default_profile,
                      .gpu = cfg_get("XC2_GPU")};
     portable_paths(&cfg);   // command-line paths below still win
     if (cfg.gpu && strcmp(cfg.gpu, "null") && strcmp(cfg.gpu, "vulkan")) {
