@@ -1,0 +1,18 @@
+// Sets the alpha of AMD FSR's output to 1 (runtime/vk_fsr3.c record_upscale) before it is copied over the game's picture.
+// FSR 4.1.2 writes 0 there, FSR 3.1 writes 1. The Blade binding and resonance screens blend the 3D picture onto black
+// with source alpha, so with an alpha of 0 the character and the core crystal disappear (issue 228).
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 2, rgba16f) uniform image2D picture;
+
+layout(push_constant) uniform Params {
+    ivec2 size;   // the output size
+} pc;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= pc.size.x || p.y >= pc.size.y) return;
+    imageStore(picture, p, vec4(imageLoad(picture, p).rgb, 1.0));
+}

@@ -15,7 +15,8 @@
 //    other targets are untouched.
 // 2. The tone map, the single-target draw that reads target 4. Its target is noted.
 // 3. The stretch, the draw that reads that target. Once it is recorded the pass ends, FSR replaces what it drew, and the
-//    next draw begins the pass again (it loads its targets): the HUD goes on top at full size.
+//    next draw begins the pass again (it loads its targets): the HUD goes on top at full size. FSR's output gets an
+//    alpha of 1 first, as FSR 3.1 writes it and FSR 4 does not (fsr3_alpha.comp).
 //
 // If FSR is unavailable step 1 is skipped and the game's own path runs. If the steps stop completing, the raw jittered
 // picture would stay on screen, so after MAX_MISSES resolves without a stretch FSR turns itself off.
@@ -49,6 +50,7 @@
 #include <wchar.h>
 
 #include "cfg.h"
+#include "fsr3_alpha_spv.h"
 #include "fsr3_prep_spv.h"
 #include "host.h"
 #include "platform/platform.h"
@@ -103,6 +105,7 @@ static struct {
     VkDescriptorSetLayout dsl;
     VkPipelineLayout layout;
     VkPipeline prep;
+    VkPipeline alpha;              // sets the output's alpha to 1 (fsr3_alpha.comp)
     VkSampler sampler;
     // IMG_COLOUR and the two images of a frame: only the depth, the motion and the output differ between the parities
     VkImage img[IMG_N][2];
@@ -256,6 +259,22 @@ static int device_ok(VkCtx *c) {
            vkGetDeviceProcAddr(c->device, "vkCmdPushDescriptorSetKHR");
 }
 
+// A compute pipeline of F.layout from SPIR-V; 0 and *out VK_NULL_HANDLE on failure
+static int make_pipeline(VkCtx *c, const uint32_t *code, size_t size, VkPipeline *out) {
+    VkShaderModuleCreateInfo mi = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = size, .pCode = code};
+    VkShaderModule m = VK_NULL_HANDLE;
+    *out = VK_NULL_HANDLE;
+    if (vkCreateShaderModule(c->device, &mi, NULL, &m) != VK_SUCCESS) return 0;
+    VkComputePipelineCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+                                      .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                                                .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = m, .pName = "main"},
+                                      .layout = F.layout};
+    VkResult r = vkCreateComputePipelines(c->device, VK_NULL_HANDLE, 1, &ci, NULL, out);
+    vkDestroyShaderModule(c->device, m, NULL);
+    if (r != VK_SUCCESS) *out = VK_NULL_HANDLE;
+    return r == VK_SUCCESS;
+}
+
 static int init(VkCtx *c) {
     F.tried = 1;
     plat_mutex_lock(&ffx_lock);
@@ -293,25 +312,16 @@ static int init(VkCtx *c) {
                               .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
                               .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
                               .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE};
-    VkShaderModuleCreateInfo mi = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof fsr3_prep_spv,
-                                   .pCode = fsr3_prep_spv};
-    VkShaderModule m = VK_NULL_HANDLE;
     if (vkCreateDescriptorSetLayout(c->device, &dci, NULL, &F.dsl) != VK_SUCCESS ||
         vkCreatePipelineLayout(c->device, &li, NULL, &F.layout) != VK_SUCCESS ||
-        vkCreateSampler(c->device, &si, NULL, &F.sampler) != VK_SUCCESS ||
-        vkCreateShaderModule(c->device, &mi, NULL, &m) != VK_SUCCESS) {
+        vkCreateSampler(c->device, &si, NULL, &F.sampler) != VK_SUCCESS) {
         rt_log("vk: FSR off: its pipeline objects could not be created");
         return 0;
     }
-    VkComputePipelineCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
-                                      .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-                                                .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = m, .pName = "main"},
-                                      .layout = F.layout};
-    VkResult r = vkCreateComputePipelines(c->device, VK_NULL_HANDLE, 1, &ci, NULL, &F.prep);
-    vkDestroyShaderModule(c->device, m, NULL);
-    if (r != VK_SUCCESS) {
-        F.prep = VK_NULL_HANDLE;
-        rt_log("vk: FSR off: its pipeline could not be created");
+    // Both shaders share the layout: the alpha pass uses only binding 2
+    if (!make_pipeline(c, fsr3_prep_spv, sizeof fsr3_prep_spv, &F.prep) ||
+        !make_pipeline(c, fsr3_alpha_spv, sizeof fsr3_alpha_spv, &F.alpha)) {
+        rt_log("vk: FSR off: its pipelines could not be created");
         return 0;
     }
     return F.ok = 1;
@@ -820,6 +830,17 @@ static void record_upscale(VkExec *ex) {
     status_ns = kern_now_ns();   // not now: the first dispatch can take long enough to make that old
     plat_mutex_unlock(&status_lock);
     memory_barrier(cb);
+    // FSR 4.1.2 leaves the output's alpha at 0 where FSR 3.1 writes 1, and the Blade binding and resonance screens blend
+    // the 3D picture onto black with its alpha: without this pass they show no character (issue 228).
+    VkDescriptorImageInfo oi = {VK_NULL_HANDLE, F.view[IMG_OUT][F.par], VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet ow = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 2, .descriptorCount = 1,
+                               .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &oi};
+    int32_t size[2] = {(int32_t)F.ow, (int32_t)F.oh};
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, F.alpha);
+    rec_push(F.push, cb, VK_PIPELINE_BIND_POINT_COMPUTE, F.layout, 0, 1, &ow);
+    vkCmdPushConstants(cb, F.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof size, size);
+    vkCmdDispatch(cb, (F.ow + 7) / 8, (F.oh + 7) / 8, 1);
+    memory_barrier(cb);
     VkImageBlit region = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
                           .srcOffsets = {{0, 0, 0}, {(int)F.ow, (int)F.oh, 1}},
                           .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, out->level, out->base_layer, 1},
@@ -946,6 +967,7 @@ void vk_fsr3_release(void) {
     if (!c || !F.tried) return;
     free_all(c);
     if (F.prep) vkDestroyPipeline(c->device, F.prep, NULL);
+    if (F.alpha) vkDestroyPipeline(c->device, F.alpha, NULL);
     if (F.sampler) vkDestroySampler(c->device, F.sampler, NULL);
     if (F.layout) vkDestroyPipelineLayout(c->device, F.layout, NULL);
     if (F.dsl) vkDestroyDescriptorSetLayout(c->device, F.dsl, NULL);
