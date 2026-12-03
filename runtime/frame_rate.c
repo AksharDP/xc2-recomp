@@ -124,6 +124,18 @@ static int xc2_title_up(void) {
            plat_mem_read(title + 0x1a0, &screen, sizeof screen) && screen;
 }
 
+// XC2: the title screen shows its own backdrop scene, not an event the Events Theater plays. The title object holds its
+// scene state at +0x2e0 (a state object) with the state's number at +0x2e8: 2 while the backdrop runs (the press-button
+// screen, the main menu, Options, the Events Theater lists) and 7 while the theater plays a scenario or Blade Quest
+// event (state object main+0xb40878), measured on 3.0.1. The theater's events keep the title up (xc2_title_up), so the
+// title test alone counted them as the title screen (issue 293).
+static int xc2_title_backdrop(void) {
+    uint64_t title = 0;
+    uint32_t state = 0;
+    return xc2_title_up() && plat_mem_read(RT_MAIN_BASE + 0xc232e8, &title, sizeof title) &&
+           plat_mem_read(title + 0x2e8, &state, sizeof state) && state == 2;
+}
+
 // Cutscenes and pre-rendered movies run at 30 fps, as the console runs them: their text and animation advance per frame (a movie's subtitles ran
 // ahead of the picture at 120 fps). A movie is a live host decoder (ov_movie.c movie_playing). The game's event state, a 32-bit field at
 // main+0x1fefaf4 (+0xcc of the object at main+0x1fefa28, getter main+0xcc5a0), is 0 in normal play and 2 or more
@@ -143,7 +155,8 @@ static int xc2_cutscene(void) {
         plat_mem_read(RT_MAIN_BASE + 0xbd8f40, &on, 1);
         // The title screen is an event scene and sets the byte too, but it has no lip sync: its animation follows the
         // game's step (the idle loop repeats after the same game seconds at 30 and at 120 fps), so it runs at the limit.
-        int title = on && xc2_title_up();
+        // An event the Events Theater plays is a cutscene, though the title stays up under it (xc2_title_backdrop).
+        int title = on && xc2_title_backdrop();
         static uint8_t was;
         static int was_title;
         if (on != was || title != was_title)
@@ -160,10 +173,10 @@ static int xc2_cutscene(void) {
 
 // What is on screen, for the frametime summary (perf.c ft_frame): -1 not the XC2 build (no signal), 0 play, 1 the title
 // screen (xc2_title_up), 2 a cutscene or movie. A movie and a cutscene run at 30 fps whatever the limit and the title is
-// a menu, so their presents are not play.
+// a menu, so their presents are not play. An Events Theater event counts as a cutscene (xc2_title_backdrop).
 int frame_menu_kind(void) {
     if (!xc2_game) return -1;
-    if (xc2_title_up()) return 1;
+    if (xc2_title_up()) return xc2_title_backdrop() ? 1 : 2;
     uint8_t on = 0;
     if (plat_mem_read(RT_MAIN_BASE + 0xbd8f40, &on, 1) && on) return 2;   // the cutscene byte xc2_cutscene reads
     return movie_playing() ? 2 : 0;
