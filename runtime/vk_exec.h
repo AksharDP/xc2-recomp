@@ -177,6 +177,9 @@ void vk_exec_targets_describe(VkExec *ex, char *buf, size_t cap);
 enum { VK_FSR3_RESOLVE = 1, VK_FSR3_UPSCALE, VK_FSR3_BYPASS, VK_FSR3_AA };
 void vk_fsr3_note(VkExec *ex);
 void vk_fsr3_resolve(VkExec *ex);
+// A draw prepare_draw skipped (its pipeline still building, ...). The anti-aliasing waits for the tone map after a resolve;
+// if the tone map itself is skipped, a later draw that reads the same picture must not be taken for it.
+void vk_fsr3_skipped(void);
 
 // Post-process anti-aliasing of the tone-mapped 3D picture (vk_aa.c). vk_aa_wanted: XC2_AA asks for it.
 // vk_aa_record: filters the drawn rectangle rw x rh of the pass's colour target 0; 0 when it was not recorded.

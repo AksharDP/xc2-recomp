@@ -736,6 +736,9 @@ static void note_aa_picture(VkExec *ex) {
     ex->fsr3_armed = VK_FSR3_AA;
 }
 
+// The frame loses its anti-aliasing rather than filter some other draw's target
+void vk_fsr3_skipped(void) { aa.armed = 0; }
+
 static void note_resolve(VkExec *ex, int unfinished);
 
 void vk_fsr3_note(VkExec *ex) {

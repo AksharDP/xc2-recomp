@@ -23,6 +23,18 @@
 
 #define FORMAT VK_FORMAT_R8G8B8A8_UNORM   // the tone map's target (vk_fsr3.c PICTURE_FORMAT)
 
+// The pass's two images: the copy of the picture and the filter's output, of the target's size (which the drawn rectangle
+// may not fill). fence: the last submission that recorded a use of them (vk_exec_recording_fence).
+typedef struct {
+    VkImage img[2];
+    VmaAllocation alloc[2];
+    VkImageView view[2];
+    uint32_t w, h;
+    uint64_t fence;
+} Images;
+
+#define RETIRED 4
+
 static struct {
     int tried, ok;
     PFN_vkCmdPushDescriptorSetKHR push;
@@ -30,10 +42,11 @@ static struct {
     VkPipelineLayout layout;
     VkPipeline fxaa;
     VkSampler sampler;
-    VkImage img[2];                // the copy of the picture, the filter's output
-    VmaAllocation alloc[2];
-    VkImageView view[2];
-    uint32_t w, h;                 // their size: the target's, which the drawn rectangle may not fill
+    Images cur;
+    // Sets replaced at a size change. The submission being recorded may already use one (two tone maps of different
+    // sizes in one submission), and it is not on the GPU yet, so no wait covers it: a set is destroyed only once its fence
+    // is done.
+    Images retired[RETIRED];
     int logged;
 } A;
 
@@ -90,50 +103,62 @@ static int init(VkCtx *c) {
     return A.ok = 1;
 }
 
-static void free_images(VkCtx *c) {
+static void free_set(VkCtx *c, Images *s) {
     for (int i = 0; i < 2; i++) {
-        if (A.view[i]) vkDestroyImageView(c->device, A.view[i], NULL);
-        if (A.img[i]) vmaDestroyImage(c->vma, A.img[i], A.alloc[i]);
-        A.view[i] = VK_NULL_HANDLE;
-        A.img[i] = VK_NULL_HANDLE;
+        if (s->view[i]) vkDestroyImageView(c->device, s->view[i], NULL);
+        if (s->img[i]) vmaDestroyImage(c->vma, s->img[i], s->alloc[i]);
     }
-    A.w = A.h = 0;
+    memset(s, 0, sizeof *s);
 }
 
-static int ensure_images(VkCtx *c, uint32_t w, uint32_t h) {
-    if (A.img[0] && A.w == w && A.h == h) return 1;
-    // A new output size: earlier frames may still use the old images. vkDeviceWaitIdle needs every queue externally
-    // synchronized, so it holds the queue lock like a submission (as vk_fsr.c ensure_images).
-    if (A.img[0]) {
-        vk_queue_lock();
-        vkDeviceWaitIdle(c->device);
-        vk_queue_unlock();
-    }
-    free_images(c);
+// Destroys the retired sets whose last submission is done
+static void collect(VkCtx *c) {
+    uint64_t done = vk_sync_fence_done();
+    for (int i = 0; i < RETIRED; i++)
+        if (A.retired[i].img[0] && A.retired[i].fence <= done) free_set(c, &A.retired[i]);
+}
+
+static int make_set(VkCtx *c, Images *s, uint32_t w, uint32_t h) {
     static const VkImageUsageFlags usage[2] = {VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                                                VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT};
+    memset(s, 0, sizeof *s);
     for (int i = 0; i < 2; i++) {
         VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
                                 .format = FORMAT, .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1,
                                 .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = usage[i]};
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
-        if (vmaCreateImage(c->vma, &ci, &ai, &A.img[i], &A.alloc[i], NULL) != VK_SUCCESS) {
-            A.img[i] = VK_NULL_HANDLE;
-            free_images(c);
+        if (vmaCreateImage(c->vma, &ci, &ai, &s->img[i], &s->alloc[i], NULL) != VK_SUCCESS) {
+            s->img[i] = VK_NULL_HANDLE;
+            free_set(c, s);
             return 0;
         }
-        VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = A.img[i],
+        VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = s->img[i],
                                     .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = FORMAT,
                                     .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
-        if (vkCreateImageView(c->device, &vi, NULL, &A.view[i]) != VK_SUCCESS) {
-            A.view[i] = VK_NULL_HANDLE;
-            free_images(c);
+        if (vkCreateImageView(c->device, &vi, NULL, &s->view[i]) != VK_SUCCESS) {
+            s->view[i] = VK_NULL_HANDLE;
+            free_set(c, s);
             return 0;
         }
     }
-    A.w = w;
-    A.h = h;
+    s->w = w;
+    s->h = h;
     return 1;
+}
+
+// A.cur of size w x h; 0 when it cannot be had now
+static int ensure_images(VkCtx *c, uint32_t w, uint32_t h) {
+    collect(c);
+    if (A.cur.img[0] && A.cur.w == w && A.cur.h == h) return 1;
+    if (A.cur.img[0]) {   // a new size: the old set goes to the retired ones, which wait for its last submission
+        int slot = -1;
+        for (int i = 0; i < RETIRED && slot < 0; i++)
+            if (!A.retired[i].img[0]) slot = i;
+        if (slot < 0) return 0;   // sizes changing faster than submissions finish: this pass is left out
+        A.retired[slot] = A.cur;
+        memset(&A.cur, 0, sizeof A.cur);
+    }
+    return make_set(c, &A.cur, w, h);
 }
 
 static void memory_barrier(VkCommandBuffer cb) {
@@ -168,12 +193,12 @@ int vk_aa_record(VkExec *ex, uint32_t rw, uint32_t rh) {
     VkCtx *c = vk_ctx();
     if (!A.tried) init(c);
     if (!A.ok) return 0;
-    if (!ensure_images(c, t->width, t->height)) {
-        if (!A.logged) rt_log("vk: anti-aliasing skipped: its images could not be created");
-        A.logged = 1;
-        return 0;
-    }
-    if (!A.logged) {
+    if (!ensure_images(c, t->width, t->height)) return 0;
+    // Its last user, for the retirement at a size change. A pass end is always recorded into a submission; should it not
+    // be, the set is never treated as done and goes only at vk_aa_release.
+    uint64_t f = vk_exec_recording_fence();
+    A.cur.fence = f ? f : UINT64_MAX;
+    const Images *s = &A.cur;    if (!A.logged) {
         A.logged = 1;
         rt_log("vk: FXAA on the 3D picture, %ux%u of %ux%u", rw, rh, t->width, t->height);
     }
@@ -192,24 +217,24 @@ int vk_aa_record(VkExec *ex, uint32_t rw, uint32_t rh) {
                         .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, t->level, t->base_layer, 1},
                         .extent = {rw, rh, 1}};
     memory_barrier(cb);
-    image_layout(cb, A.img[0], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    image_layout(cb, A.img[1], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
-    vkCmdCopyImage(cb, t->image, VK_IMAGE_LAYOUT_GENERAL, A.img[0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &in);
-    image_layout(cb, A.img[0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    VkDescriptorImageInfo ii = {A.sampler, A.view[0], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-                          oi = {VK_NULL_HANDLE, A.view[1], VK_IMAGE_LAYOUT_GENERAL};
+    image_layout(cb, s->img[0], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    image_layout(cb, s->img[1], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+    vkCmdCopyImage(cb, t->image, VK_IMAGE_LAYOUT_GENERAL, s->img[0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &in);
+    image_layout(cb, s->img[0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    VkDescriptorImageInfo ii = {A.sampler, s->view[0], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                          oi = {VK_NULL_HANDLE, s->view[1], VK_IMAGE_LAYOUT_GENERAL};
     VkWriteDescriptorSet w[2] = {
         {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1,
          .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii},
         {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 1, .descriptorCount = 1,
          .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &oi}};
-    struct { int32_t w, h; float tx, ty; } pc = {(int32_t)rw, (int32_t)rh, 1.0f / (float)A.w, 1.0f / (float)A.h};
+    struct { int32_t w, h; float tx, ty; } pc = {(int32_t)rw, (int32_t)rh, 1.0f / (float)s->w, 1.0f / (float)s->h};
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, A.fxaa);
     rec_push(A.push, cb, VK_PIPELINE_BIND_POINT_COMPUTE, A.layout, 0, 2, w);
     vkCmdPushConstants(cb, A.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
     vkCmdDispatch(cb, (rw + 7) / 8, (rh + 7) / 8, 1);
     memory_barrier(cb);
-    vkCmdCopyImage(cb, A.img[1], VK_IMAGE_LAYOUT_GENERAL, t->image, VK_IMAGE_LAYOUT_GENERAL, 1, &back);
+    vkCmdCopyImage(cb, s->img[1], VK_IMAGE_LAYOUT_GENERAL, t->image, VK_IMAGE_LAYOUT_GENERAL, 1, &back);
     if (in_fbl) image_layout(cb, t->image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT);
     else memory_barrier(cb);
     ex->recorded += 10;
@@ -219,7 +244,8 @@ int vk_aa_record(VkExec *ex, uint32_t rw, uint32_t rh) {
 void vk_aa_release(void) {
     VkCtx *c = vk_ctx();
     if (!c || !A.tried) return;
-    free_images(c);
+    free_set(c, &A.cur);   // the device is idle here (gfx_present.c), so every set can go
+    for (int i = 0; i < RETIRED; i++) free_set(c, &A.retired[i]);
     if (A.fxaa) vkDestroyPipeline(c->device, A.fxaa, NULL);
     if (A.sampler) vkDestroySampler(c->device, A.sampler, NULL);
     if (A.layout) vkDestroyPipelineLayout(c->device, A.layout, NULL);

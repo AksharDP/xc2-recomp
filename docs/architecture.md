@@ -115,7 +115,9 @@ Every guest thread is a host thread. XCX assumes Horizon's scheduler: three appl
   `aa = fxaa` (`XC2_AA`, applies at once) adds post-process anti-aliasing, mainly for `game_taa = 0`: `vk_fsr3_note`
   follows the resolve's target 4 to the tone map, and when the tone map's pass ends `vk_aa.c` copies the drawn
   rectangle out, filters it (`shaders/aa_fxaa.comp`, our own FXAA-style edge filter) and copies it back, before the
-  HUD pass stretches the picture, so the interface is never filtered. Frames AMD FSR upscales are left alone. For
+  HUD pass stretches the picture, so the interface is never filtered. Frames the temporal AMD FSR (`fsr3`) upscales
+  are left alone; FSR 1 window scaling at the present runs after it and is independent. A draw skipped while its
+  pipeline builds clears the wait for the tone map (`vk_fsr3_skipped`), so no other draw's target is taken for it. For
   supersampling, `output_res` above `window_size` already scales down at the present.
   With `XC2_FSR3`, `vk_fsr3.c` runs AMD FSR (3.1.6, or FSR Upscaling 4.1.2 on Radeon RX 6000 and
   newer with a recent driver) through the AMD FSR SDK 2.4 loader on the game's own jitter, depth and motion: the raw scene
