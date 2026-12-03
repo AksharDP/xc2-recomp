@@ -639,9 +639,10 @@ int vk_scene_size(unsigned out[2]) {
 // frame is read; the frame's resolve takes what it found.
 static struct {
     int seen;              // this frame's camera was read
-    float pos[3], fwd[3];  // in world units; fwd is the view's z axis (the camera looks along -fwd)
+    float pos[3];          // in world units
+    float rot[9];          // the view's rotation, rows (a roll moves no axis the camera looks along, so all three count)
     int have_last;
-    float last_pos[3], last_fwd[3];
+    float last_pos[3], last_rot[9];
     int have_step;
     float last_move, last_turn;   // the last frame's step, for the spike test in camera_cut
     int cut;               // the frame being recorded follows a cut: FSR's history goes
@@ -663,7 +664,7 @@ static void note_camera(VkExec *ex) {
     }
     for (int i = 0; i < 3; i++) {   // position = -R^T t
         cam.pos[i] = -(v[0 * 4 + i] * v[3] + v[1 * 4 + i] * v[7] + v[2 * 4 + i] * v[11]);
-        cam.fwd[i] = v[2 * 4 + i];
+        for (int r = 0; r < 3; r++) cam.rot[r * 3 + i] = v[r * 4 + i];
     }
     cam.seen = 1;
 }
@@ -682,13 +683,15 @@ static void camera_cut(void) {
     cam.cut = 0;
     int step = cam.seen && cam.have_last;
     if (step) {
-        float d2 = 0, dot = 0;
+        float d2 = 0, tr = 0;
         for (int i = 0; i < 3; i++) {
             float d = cam.pos[i] - cam.last_pos[i];
             d2 += d * d;
-            dot += cam.fwd[i] * cam.last_fwd[i];
         }
-        float move = sqrtf(d2), turn = acosf(dot > 1 ? 1 : dot < -1 ? -1 : dot) * 57.29578f;
+        // The angle of the rotation from the last view to this one: trace(R R_last^T) = 1 + 2 cos(angle)
+        for (int i = 0; i < 9; i++) tr += cam.rot[i] * cam.last_rot[i];
+        float c = (tr - 1.0f) * 0.5f;
+        float move = sqrtf(d2), turn = acosf(c > 1 ? 1 : c < -1 ? -1 : c) * 57.29578f;
         cam.cut = turn > CUT_DEG || move > CUT_DIST ||
                   (cam.have_step && ((turn > 8.0f && turn > 4.0f * cam.last_turn + 1.0f) ||
                                      (move > 1.0f && move > 4.0f * cam.last_move + 0.1f)));
@@ -697,7 +700,7 @@ static void camera_cut(void) {
     }
     cam.have_step = step && !cam.cut;   // after a cut the next frame's step is measured from the new shot only
     cam.have_last = cam.seen;
-    if (cam.seen) memcpy(cam.last_pos, cam.pos, sizeof cam.pos), memcpy(cam.last_fwd, cam.fwd, sizeof cam.fwd);
+    if (cam.seen) memcpy(cam.last_pos, cam.pos, sizeof cam.pos), memcpy(cam.last_rot, cam.rot, sizeof cam.rot);
     cam.seen = 0;
 }
 

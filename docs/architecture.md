@@ -121,9 +121,10 @@ Every guest thread is a host thread. XCX assumes Horizon's scheduler: three appl
   reactivity mask: the R8 target its half-size particles and smoke write their coverage into, which the game's resolve
   reads (texture slot 9) to favour the current frame there (`XC2_FSR_REACTIVE=0` leaves it out). The game's resolve has no
   camera-cut signal, so `vk_fsr3.c` reads the camera from the scene block of the G-buffer passes (vertex c3, 0x290
-  bytes) and drops FSR's history, and frame generation's, when it turns more than 30 degrees or moves more than 8 units
-  in one frame, or jumps more than four times as far as the frame before (`camera_cut`); a full-speed stick turn is
-  about 2 degrees a frame. `fsr_sharpness` (0..100, default 0) turns on FSR's
+  bytes) and drops FSR's history, and frame generation's, when it rotates (any axis, roll too) more than 30 degrees or
+  moves more than 8 units in one frame, or spikes after a frame that was not a cut: a rotation of more than 8 degrees
+  and more than four times the last frame's plus 1 degree, or a move of more than 1 unit and more than four times the
+  last frame's plus 0.1 unit (`camera_cut`); a full-speed stick turn is about 2 degrees a frame. `fsr_sharpness` (0..100, default 0) turns on FSR's
   own sharpening, and `XC2_FSR_DEBUG_VIEW=1` shows FSR's debug views. The depth is standard (0 near, 1 far, finite far
   plane), as the resolve's linearization shows. With `XC2_FRAME_GEN`, `vk_fg.c` hands the swapchain to the same
   SDK's frame generation swapchain, which interpolates a frame between two drawn ones from those same inputs and the
