@@ -123,13 +123,15 @@ typedef struct {
     int valid;
     int fresh;                   // 1: the frame the present belongs to, 0: its pictures are from an earlier one
     uint32_t gen;                // which set of images these are; a newer set means they are gone (vk_fsr3_frame_show)
-    VkImage depth, motion;       // render size, as FSR takes them
+    VkImage depth, motion;       // as FSR takes them: w x h images, the render size in their top left corner
     VkImage hudless;             // the upscaled scene, no HUD, at the game's output size
+    uint32_t w, h;               // size of the depth and motion images
     uint32_t rw, rh;             // render size
     uint32_t ow, oh;             // hudless size
     float jitter[2];
     float near_z, far_z, fov;
     float frame_ms;              // the frame's time, as the upscaler measured it
+    int reset;                   // the upscaler dropped its history (a camera cut): nothing to interpolate from
 } VkFsrFrame;
 // The replay thread, at a present: the frame it just recorded, which travels with the present job, as the next frame's
 // recording overwrites the state this reads while the present thread is still working.

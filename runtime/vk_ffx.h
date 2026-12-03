@@ -18,6 +18,7 @@ typedef struct {
     VkImage depth;               // R32_SFLOAT, w x h, SHADER_READ_ONLY_OPTIMAL
     VkImage motion;              // R16G16B16A16_SFLOAT in pixels, w x h, SHADER_READ_ONLY_OPTIMAL
     VkImage out;                 // R16G16B16A16_SFLOAT, ow x oh, GENERAL
+    VkImage reactive;            // R8_UNORM, w x h, SHADER_READ_ONLY_OPTIMAL; VK_NULL_HANDLE: none
     uint32_t w, h;               // size of the three input images
     uint32_t rw, rh;             // the rendered part of them
     uint32_t ow, oh;             // size of the output
@@ -25,6 +26,8 @@ typedef struct {
     float near_z, far_z, fov;
     float frame_ms;
     int reset;                   // the history does not belong to this picture
+    float sharpness;             // FSR's own sharpening, 0..1; 0 leaves the pass out
+    int debug_view;              // the output shows FSR's debug views (XC2_FSR_DEBUG_VIEW)
     uint64_t fence;              // the timeline value of the submission being recorded, 0 unknown
 } VkFfxUpscale;
 
