@@ -115,6 +115,7 @@ void vk_fsr_release(void);   // before the device goes away
 void vk_fsr3_lib_lock(void); // AMD's loader is entered by one thread at a time
 void vk_fsr3_lib_unlock(void);
 void vk_fsr3_release(void);  // FSR 3.1 / FSR Upscaling 4 (vk_fsr3.c, hooks in vk_exec.h): before the device goes away
+void vk_aa_release(void);    // the post-process anti-aliasing (vk_aa.c, XC2_AA): before the device goes away
 int vk_fsr3_libraries(void); // the FSR libraries next to the executable: bit 0 the 2.x loader, bit 1 the 1.1.4 library
 
 // What the upscaler's resolve gave frame generation (vk_fg.c) for one frame: the depth and motion it decodes from the

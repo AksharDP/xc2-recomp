@@ -1130,6 +1130,7 @@ void gfx_window_release_vk(void) {
         menu_vk_release();
         vk_fsr_release();
         vk_fsr3_release();
+        vk_aa_release();
         free_capture();
         free_shot();
         free_thumbs();

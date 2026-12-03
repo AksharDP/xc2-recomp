@@ -162,6 +162,10 @@
 # percentage from 25 to 100; a higher one counts as 100. For supersampling, set output_res above window_size. Read at
 # start.
 # render_scale = game
+# Post-process anti-aliasing of the 3D scene, before the interface is drawn: off or fxaa. Meant for game_taa = 0 (the
+# game's temporal anti-aliasing off), works on top of it too; not applied while AMD FSR (fsr3) upscales the frame.
+# Changes while the game runs take effect at once.
+# aa = off
 # Scaling to the window when it is larger than the game resolution: fsr (AMD FSR 1) or bilinear, and FSR's sharpening
 # from 0 (off) to 100. Changes while the game runs take effect at once.
 # upscaler = fsr

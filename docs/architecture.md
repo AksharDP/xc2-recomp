@@ -112,6 +112,11 @@ Every guest thread is a host thread. XCX assumes Horizon's scheduler: three appl
   coefficients, preserving the rest of that pass. This leaves game temporal AA and FSR settings independent:
   `sharpness = 0` disables FSR 1's RCAS only, and `upscaler = bilinear` avoids its window scaling. Western 3.0.1 and Japanese 3.0.0 share this patch table (`tools/xc2_titles.py`,
   `PATCH_TABLES`); native validation so far covers Western 3.0.1 only. This component addresses the game sharpening part of issue #182.
+  `aa = fxaa` (`XC2_AA`, applies at once) adds post-process anti-aliasing, mainly for `game_taa = 0`: `vk_fsr3_note`
+  follows the resolve's target 4 to the tone map, and when the tone map's pass ends `vk_aa.c` copies the drawn
+  rectangle out, filters it (`shaders/aa_fxaa.comp`, our own FXAA-style edge filter) and copies it back, before the
+  HUD pass stretches the picture, so the interface is never filtered. Frames AMD FSR upscales are left alone. For
+  supersampling, `output_res` above `window_size` already scales down at the present.
   With `XC2_FSR3`, `vk_fsr3.c` runs AMD FSR (3.1.6, or FSR Upscaling 4.1.2 on Radeon RX 6000 and
   newer with a recent driver) through the AMD FSR SDK 2.4 loader on the game's own jitter, depth and motion: the raw scene
   goes through bloom and the tone map at the render scale, and FSR takes the tone-mapped picture to the output size in
