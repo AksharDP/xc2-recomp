@@ -645,7 +645,8 @@ static struct {
     float last_pos[3], last_rot[9];
     int have_step;
     float last_move, last_turn;   // the last frame's step, for the spike test in camera_cut
-    int cut;               // the frame being recorded follows a cut: FSR's history goes
+    int cut;               // the frame being recorded follows a cut
+    int cut_pending;       // a cut no upscale has used yet: FSR's history goes at the next one (record_upscale)
 } cam;
 
 static void note_camera(VkExec *ex) {
@@ -697,6 +698,7 @@ static void camera_cut(void) {
                                      (move > 1.0f && move > 4.0f * cam.last_move + 0.1f)));
         cam.last_move = move;
         cam.last_turn = turn;
+        cam.cut_pending |= cam.cut;   // kept until an upscale runs: the next frame's may be skipped
     }
     cam.have_step = step && !cam.cut;   // after a cut the next frame's step is measured from the new shot only
     cam.have_last = cam.seen;
@@ -921,11 +923,12 @@ static void record_upscale(VkExec *ex) {
     // A gap means the setting was off or the game drew no scene for a while: the history would not match the picture
     int reset = !F.last_frame || frame > F.last_frame + 2;
     float ms = reset ? 16.7f : (float)(now - F.last_ns) / 1e6f;   // a cut below still has a measured frame time
-    if (cam.cut && !reset) {   // a camera cut: the history shows another place
+    if (cam.cut_pending && !reset) {   // a camera cut: the history shows another place
         reset = 1;
         static unsigned noted;
         if (noted++ < 8) rt_log("vk: FSR history reset at a camera cut (frame %llu)", (unsigned long long)frame);
     }
+    cam.cut_pending = 0;
     F.last_frame = frame;
     F.last_ns = now;
     if (!F.logged) {
