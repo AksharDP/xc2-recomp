@@ -152,7 +152,8 @@ static void image_layout(VkCommandBuffer cb, VkImage img, VkImageLayout from, Vk
                                .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
                                .oldLayout = from, .newLayout = to, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = img,
-                               .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+                               .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, VK_REMAINING_MIP_LEVELS, 0,
+                                                    VK_REMAINING_ARRAY_LAYERS}};   // whole images, as vk_exec.c moves them
     VkDependencyInfo d = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1,
                           .pImageMemoryBarriers = &b};
     vkCmdPipelineBarrier2(cb, &d);
@@ -177,11 +178,15 @@ int vk_aa_record(VkExec *ex, uint32_t rw, uint32_t rh) {
         rt_log("vk: FXAA on the 3D picture, %ux%u of %ux%u", rw, rh, t->width, t->height);
     }
     // In the field the tone map's target is an image the game also samples while it is attached (VkTexImage.fb_learned),
-    // so its pass attached it in the feedback-loop layout (vk_exec.c pass_learned), where a copy cannot take it. The full barrier with no pass open returns every image in
-    // that layout to GENERAL; the next pass that wants it there moves it back.
-    if (ex->fbl_mask & 1) vk_exec_barrier(ex);
+    // so it is in the feedback-loop layout (vk_exec.c pass_learned, ex->fbl_img), where a copy cannot take it. It leaves
+    // that layout for the copies and returns to it after them: vk_exec.c keeps track of which images are in it, and a pass
+    // end that resumes its pass (vk_exec_snap_copy) relies on that.
+    int in_fbl = 0;
+    for (int i = 0; i < ex->nfbl; i++) in_fbl |= ex->fbl_img[i] == t->image;
     VkCommandBuffer cb = ex->cb;
-    VkImageCopy in ={.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, t->level, t->base_layer, 1},
+    if (in_fbl)
+        image_layout(cb, t->image, VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT, VK_IMAGE_LAYOUT_GENERAL);
+    VkImageCopy in = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, t->level, t->base_layer, 1},
                       .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .extent = {rw, rh, 1}};
     VkImageCopy back = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
                         .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, t->level, t->base_layer, 1},
@@ -205,7 +210,8 @@ int vk_aa_record(VkExec *ex, uint32_t rw, uint32_t rh) {
     vkCmdDispatch(cb, (rw + 7) / 8, (rh + 7) / 8, 1);
     memory_barrier(cb);
     vkCmdCopyImage(cb, A.img[1], VK_IMAGE_LAYOUT_GENERAL, t->image, VK_IMAGE_LAYOUT_GENERAL, 1, &back);
-    memory_barrier(cb);
+    if (in_fbl) image_layout(cb, t->image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT);
+    else memory_barrier(cb);
     ex->recorded += 10;
     return 1;
 }
