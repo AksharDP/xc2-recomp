@@ -102,6 +102,9 @@ static const char *const text_en[UI_TEXT_COUNT] = {
                                   "3.1 runs on every graphics card. Auto is the newest version available. Changes "
                                   "take effect at once.",
     [UI_MENU_FSR_VERSION_AUTO] = "Auto", [UI_MENU_FSR_VERSION_4] = "FSR 4", [UI_MENU_FSR_VERSION_3] = "FSR 3.1",
+    [UI_MENU_FSR_SHARPNESS] = "AMD FSR sharpening",
+    [UI_MENU_FSR_SHARPNESS_DESC] = "Sharpening of AMD FSR's upscaled picture; 0 turns it off. The game sharpens its "
+                                   "picture too, so it starts off. Changes take effect at once.",
     [UI_MENU_FRAME_GEN] = "FSR Frame Generation",
     [UI_MENU_FRAME_GEN_DESC] = "AMD FSR Frame Generation shows an interpolated frame between two drawn ones, so the "
                                "display runs at about twice the frame rate. It needs AMD FSR on for depth, motion "
@@ -434,6 +437,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_FSR_VERSION] = "FSR 版本",
     [UI_MENU_FSR_VERSION_DESC] = "FSR 4 需要 Radeon RX 6000 或更新显卡及新版驱动，性能开销更大；FSR 3.1 可在所有显卡上运行。“自动”选用可用的最新版本。更改立即生效。",
     [UI_MENU_FSR_VERSION_AUTO] = "自动", [UI_MENU_FSR_VERSION_4] = "FSR 4", [UI_MENU_FSR_VERSION_3] = "FSR 3.1",
+    [UI_MENU_FSR_SHARPNESS] = "AMD FSR 锐化",
+    [UI_MENU_FSR_SHARPNESS_DESC] = "AMD FSR 放大后画面的锐化强度；设为 0 则关闭。游戏本身也会锐化画面，因此默认关闭。更改立即生效。",
     [UI_MENU_FRAME_GEN] = "FSR 帧生成",
     [UI_MENU_FRAME_GEN_DESC] = "AMD FSR 帧生成会在每两帧渲染画面之间插入一帧插值画面，使输出帧率接近翻倍。需同时开启 AMD FSR 以提供深度、运动矢量与无 HUD 画面；建议将帧率上限设为显示器刷新率的一半左右。默认关闭。",
     [UI_MENU_FRAME_GEN_NEEDS_FSR] = "请先开启 AMD FSR 超分。",
@@ -737,6 +742,8 @@ static const char *const text_zh_hant[UI_TEXT_COUNT] = {
     [UI_MENU_FSR_VERSION] = "FSR 版本",
     [UI_MENU_FSR_VERSION_DESC] = "FSR 4 需要 Radeon RX 6000 或更新顯示卡及新版驅動，效能負擔較高；FSR 3.1 可在所有顯示卡上執行。「自動」選用可用的最新版本。變更立即生效。",
     [UI_MENU_FSR_VERSION_AUTO] = "自動", [UI_MENU_FSR_VERSION_4] = "FSR 4", [UI_MENU_FSR_VERSION_3] = "FSR 3.1",
+    [UI_MENU_FSR_SHARPNESS] = "AMD FSR 銳化",
+    [UI_MENU_FSR_SHARPNESS_DESC] = "AMD FSR 放大後畫面的銳化程度；設為 0 表示關閉。遊戲本身也會銳化畫面，因此預設關閉。變更立即生效。",
     [UI_MENU_FRAME_GEN] = "FSR 影格生成",
     [UI_MENU_FRAME_GEN_DESC] = "AMD FSR 影格生成會在兩張實際算繪影格之間插入一張補插影格，使顯示幀率接近倍增。需開啟 AMD FSR 以取得深度、運動向量與無介面影像；建議將幀率上限設為螢幕更新率的一半左右。預設關閉。",
     [UI_MENU_FRAME_GEN_NEEDS_FSR] = "請先開啟 AMD FSR 升頻。",

@@ -589,6 +589,7 @@ static void rows_fsr(void) {
         static const UiTextId names[] = {UI_MENU_FSR_VERSION_AUTO, UI_MENU_FSR_VERSION_4, UI_MENU_FSR_VERSION_3};
         opt_choice("XC2_FSR_VERSION", UI_MENU_FSR_VERSION, names, 3, UI_MENU_FSR_VERSION_DESC);
     }
+    if (on) opt_slider("XC2_FSR_SHARPNESS", UI_MENU_FSR_SHARPNESS, 0, 100, UI_MENU_FSR_SHARPNESS_DESC, 5, "%.0f %%");
     if (!vk_fg_ready()) return;
     if (!on) {   // it takes its inputs from FSR: shown off, whatever the setting
         opt_disable_next(UI_MENU_FRAME_GEN_NEEDS_FSR);

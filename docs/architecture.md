@@ -117,7 +117,15 @@ Every guest thread is a host thread. XCX assumes Horizon's scheduler: three appl
   goes through bloom and the tone map at the render scale, and FSR takes the tone-mapped picture to the output size in
   place of the stretch at the start of the HUD pass. While it runs the materials' samplers take AMD's mip bias,
   log2(render size / output size) - 1 (`vk_sampler_scene_bias`), and the game's camera jitter gets the number of positions
-  the output needs, 32 at half the size in place of the game's 8 (patch set `xc2jit`). With `XC2_FRAME_GEN`, `vk_fg.c` hands the swapchain to the same
+  the output needs, 32 at half the size in place of the game's 8 (patch set `xc2jit`). FSR also gets the game's own
+  reactivity mask: the R8 target its half-size particles and smoke write their coverage into, which the game's resolve
+  reads (texture slot 9) to favour the current frame there (`XC2_FSR_REACTIVE=0` leaves it out). The game's resolve has no
+  camera-cut signal, so `vk_fsr3.c` reads the camera from the scene block of the G-buffer passes (vertex c3, 0x290
+  bytes) and drops FSR's history, and frame generation's, when it turns more than 30 degrees or moves more than 8 units
+  in one frame, or jumps more than four times as far as the frame before (`camera_cut`); a full-speed stick turn is
+  about 2 degrees a frame. `fsr_sharpness` (0..100, default 0) turns on FSR's
+  own sharpening, and `XC2_FSR_DEBUG_VIEW=1` shows FSR's debug views. The depth is standard (0 near, 1 far, finite far
+  plane), as the resolve's linearization shows. With `XC2_FRAME_GEN`, `vk_fg.c` hands the swapchain to the same
   SDK's frame generation swapchain, which interpolates a frame between two drawn ones from those same inputs and the
   HUD-less picture (off by default). Without AMD's libraries (Linux has none) or where they cannot run, `vk_ffx.cpp` does
   both with the FidelityFX SDK 1.1.4's FSR 3.1.4 from source (fetched by `tools/ffx_sdk.py`): the upscaler in the same place,

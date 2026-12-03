@@ -7,10 +7,11 @@
 // image to image (vk_fsr3_note):
 //
 // 1. The resolve, one full-screen draw with five colour targets. It reads the scene colour (texture slot 0), a motion
-//    target (slot 4), depth (slot 7), and in fragment block c4 the jitter ([2].xy, half the projection's offsets), the
-//    rendered size ([3].xy), the factor from motion units to pixels ([4].xy), and far - near, far * near and far
-//    ([5].xyz); vertex block c3 holds the tangent of half the vertical field of view at [2].y. After it depth and motion
-//    are saved, as the game reuses those targets, and target 4, the picture the frame goes on with, gets the scene colour
+//    target (slot 4), depth (slot 7; standard, 0 at near), the reactivity mask (slot 9), and in fragment block c4 the
+//    jitter ([2].xy, half the projection's offsets; [2].zw the last frame's), the rendered size ([3].xy), the factor from
+//    motion units to pixels ([4].xy), and far - near, far * near and far ([5].xyz); vertex block c3 holds the tangent of
+//    half the vertical field of view at [2].y. After it depth, motion and the mask are saved, as the game reuses those
+//    targets, and target 4, the picture the frame goes on with, gets the scene colour
 //    in place of the game's result: FSR needs the jittered frames. The draw itself stays, so the game's history and its
 //    other targets are untouched.
 // 2. The tone map, the single-target draw that reads target 4. Its target is noted.
@@ -74,14 +75,18 @@ enum { API_NONE, API_LOADER, API_LEGACY, API_BUILTIN };
 static int scene_aa_off;
 int vk_scene_aa_off(void) { return __atomic_load_n(&scene_aa_off, __ATOMIC_ACQUIRE); }
 static struct { VkImage image; uint32_t w, h; } unfiltered;
-enum { IMG_COLOUR, IMG_DEPTH, IMG_MOTION, IMG_OUT, IMG_N };
+// IMG_REACTIVE: the game's own reactivity mask, copied at the resolve (record_resolve). Read in the same frame's upscale,
+// which the GPU runs before the next frame's resolve copies over it, so one image does.
+enum { IMG_COLOUR, IMG_DEPTH, IMG_MOTION, IMG_OUT, IMG_REACTIVE, IMG_N };
 enum { STAGE_NONE, STAGE_RESOLVED, STAGE_TONED };
 
 static const VkFormat image_format[IMG_N] = {PICTURE_FORMAT, VK_FORMAT_R32_SFLOAT, VK_FORMAT_R16G16B16A16_SFLOAT,
-                                             VK_FORMAT_R16G16B16A16_SFLOAT};
+                                             VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R8_UNORM};
 static const uint32_t surface_format[IMG_N] = {FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM, FFX_API_SURFACE_FORMAT_R32_FLOAT,
                                                FFX_API_SURFACE_FORMAT_R16G16B16A16_FLOAT,
-                                               FFX_API_SURFACE_FORMAT_R16G16B16A16_FLOAT};
+                                               FFX_API_SURFACE_FORMAT_R16G16B16A16_FLOAT, FFX_API_SURFACE_FORMAT_R8_UNORM};
+// Parities of each image: the colour and the mask are used within one frame's recording, the rest by frame generation too
+static int parities(int i) { return i == IMG_COLOUR || i == IMG_REACTIVE ? 1 : 2; }
 
 // AMD's library as loaded, or the built-in effect
 typedef struct {
@@ -120,6 +125,8 @@ static struct {
     // the frame being recorded
     int stage, misses;
     VkImageView in[2];             // the resolve's depth and motion
+    VkImage mask;                  // the resolve's reactivity mask (texture slot 9), VK_NULL_HANDLE without one
+    int have_mask;                 // IMG_REACTIVE holds this frame's mask
     VkImage scene;                 // the resolve's scene colour
     uint64_t scene_addr;           // address of its target 4, which the tone map reads
     VkImage tone;                  // the tone map's target
@@ -368,8 +375,12 @@ static ffxReturnCode_t create_upscaler(Lib *l, uint32_t w, uint32_t h, uint32_t 
     struct ffxCreateBackendVKDesc_DEPRECATED backend_old = {
         .header = {.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK_DEPRECATED},
         .vkDevice = l->dev.vkDevice, .vkPhysicalDevice = l->dev.vkPhysicalDevice, .vkDeviceProcAddr = l->dev.vkDeviceProcAddr};
+    // The game picks its render size per frame (dynamic resolution), as the built-in context is told too (vk_ffx.cpp
+    // up_create). The debug views need memory of their own, so they are asked for only with XC2_FSR_DEBUG_VIEW.
+    uint32_t flags = FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE | FFX_UPSCALE_ENABLE_DYNAMIC_RESOLUTION;
+    if (cfg_bool("XC2_FSR_DEBUG_VIEW")) flags |= FFX_UPSCALE_ENABLE_DEBUG_VISUALIZATION;
     struct ffxCreateContextDescUpscale desc = {.header = {.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE},
-                                               .flags = FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE,
+                                               .flags = flags,
                                                .maxRenderSize = {w, h}, .maxUpscaleSize = {ow, oh},
                                                .fpMessage = on_message};
     struct ffxCreateContextDescUpscaleVersion ver = {
@@ -432,7 +443,8 @@ static int make_image(VkCtx *c, int i, int p, uint32_t w, uint32_t h) {
     VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
                             .format = image_format[i], .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1,
                             .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
-                            .usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                            // the mask is only copied into and read: R8 storage images are optional in Vulkan
+                            .usage = (i == IMG_REACTIVE ? 0 : VK_IMAGE_USAGE_STORAGE_BIT) | VK_IMAGE_USAGE_SAMPLED_BIT |
                                      VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
     if (vmaCreateImage(c->vma, &ci, &ai, &F.img[i][p], &F.alloc[i][p], NULL) != VK_SUCCESS) {
@@ -455,13 +467,17 @@ static void wait_idle(VkCtx *c) {   // earlier frames may still read the old ima
     vk_queue_unlock();
 }
 
-// The input images for w x h. The game's sizes are fixed for the run, so this and ensure_output make them once.
+// The input images for targets of w x h. The game reallocates its targets at each step of its dynamic resolution, so the
+// images only grow: a smaller frame uses their top left corner (renderSize), and FSR keeps its history and context. A new
+// set waits for the GPU and makes a new context.
 static int ensure_input(VkCtx *c, uint32_t w, uint32_t h) {
-    if (F.img[IMG_COLOUR][0] && F.w == w && F.h == h) return 1;
+    if (F.img[IMG_COLOUR][0] && w <= F.w && h <= F.h) return 1;
     if (F.img[IMG_COLOUR][0]) wait_idle(c);
+    if (w < F.w) w = F.w;
+    if (h < F.h) h = F.h;
     free_all(c);
-    for (int i = 0; i < IMG_OUT; i++)   // ensure_output makes the output at its own size
-        for (int p = 0; p < (i == IMG_COLOUR ? 1 : 2); p++)
+    for (int i = 0; i < IMG_N; i++)
+        for (int p = 0; i != IMG_OUT && p < parities(i); p++)   // ensure_output makes the output at its own size
             if (!make_image(c, i, p, w, h)) {
                 free_all(c);
                 return 0;
@@ -617,11 +633,80 @@ int vk_scene_size(unsigned out[2]) {
     return s != 0;
 }
 
+// The camera of the frame being recorded, for camera_cut. The game's G-buffer passes (six or more targets: two RGBA8, two
+// RGB10A2, ...) bind its per-frame scene block as vertex block c3, 0x290 bytes: [0..2] the view matrix (world to view,
+// rows of rotation and translation), [3..6] the jittered projection, [11..13] its inverse. Only the first such draw of a
+// frame is read; the frame's resolve takes what it found.
+static struct {
+    int seen;              // this frame's camera was read
+    float pos[3], fwd[3];  // in world units; fwd is the view's z axis (the camera looks along -fwd)
+    int have_last;
+    float last_pos[3], last_fwd[3];
+    int have_step;
+    float last_move, last_turn;   // the last frame's step, for the spike test in camera_cut
+    int cut;               // the frame being recorded follows a cut: FSR's history goes
+} cam;
+
+static void note_camera(VkExec *ex) {
+    if (cam.seen || ex->pass_ncolor < 6 || !ex->pass_depth || ex->pass_color[0] != PICTURE_FORMAT ||
+        ex->pass_color[1] != PICTURE_FORMAT || ex->pass_color[2] != VK_FORMAT_A2B10G10R10_UNORM_PACK32 ||
+        ex->pass_color[3] != VK_FORMAT_A2B10G10R10_UNORM_PACK32)
+        return;
+    const p_bind_buf *u = &ex->ubo[0][0];   // the vertex stage's c3
+    if (u->size != 0x290) return;
+    const float *v = block_of(u, 3 * 16);
+    if (!v) return;
+    // A rotation: rows of length 1. Anything else is not the block described above.
+    for (int r = 0; r < 3; r++) {
+        float n = v[r * 4] * v[r * 4] + v[r * 4 + 1] * v[r * 4 + 1] + v[r * 4 + 2] * v[r * 4 + 2];
+        if (!(n > 0.98f && n < 1.02f)) return;
+    }
+    for (int i = 0; i < 3; i++) {   // position = -R^T t
+        cam.pos[i] = -(v[0 * 4 + i] * v[3] + v[1 * 4 + i] * v[7] + v[2 * 4 + i] * v[11]);
+        cam.fwd[i] = v[2 * 4 + i];
+    }
+    cam.seen = 1;
+}
+
+// At the resolve: whether the camera jumped since the last frame's. The game's resolve has no such signal: it relies on
+// its colour clamp alone. Measured per frame on the new-game opening and a full-speed stick turn in the Argentum guild:
+// play turns up to about 2 degrees and moves up to 0.13 units a frame; cutscene cameras pan up to 16 degrees and dolly up
+// to 1.8 units a frame, but they speed up over several frames. The cuts were jumps of 38 to 144 degrees, and one of 17
+// degrees and 3.75 units out of a steady dolly. So a cut is a turn of more than CUT_DEG degrees or a move of more than
+// CUT_DIST units, or a spike: a turn of more than 8 degrees or a move of more than 1 unit that is over four times the last
+// frame's (plus 1 degree or 0.1 unit). A frame without a step before it (the first after a cut, or after frames without a
+// scene) gets no spike test: steady motion would look like one.
+#define CUT_DEG 30.0f
+#define CUT_DIST 8.0f
+static void camera_cut(void) {
+    cam.cut = 0;
+    int step = cam.seen && cam.have_last;
+    if (step) {
+        float d2 = 0, dot = 0;
+        for (int i = 0; i < 3; i++) {
+            float d = cam.pos[i] - cam.last_pos[i];
+            d2 += d * d;
+            dot += cam.fwd[i] * cam.last_fwd[i];
+        }
+        float move = sqrtf(d2), turn = acosf(dot > 1 ? 1 : dot < -1 ? -1 : dot) * 57.29578f;
+        cam.cut = turn > CUT_DEG || move > CUT_DIST ||
+                  (cam.have_step && ((turn > 8.0f && turn > 4.0f * cam.last_turn + 1.0f) ||
+                                     (move > 1.0f && move > 4.0f * cam.last_move + 0.1f)));
+        cam.last_move = move;
+        cam.last_turn = turn;
+    }
+    cam.have_step = step && !cam.cut;   // after a cut the next frame's step is measured from the new shot only
+    cam.have_last = cam.seen;
+    if (cam.seen) memcpy(cam.last_pos, cam.pos, sizeof cam.pos), memcpy(cam.last_fwd, cam.fwd, sizeof cam.fwd);
+    cam.seen = 0;
+}
+
 void vk_fsr3_note(VkExec *ex) {
     if (ex->pass_ncolor == 1) {
         if (F.stage) note_picture(ex);
         return;
     }
+    note_camera(ex);
     if (ex->pass_ncolor != 5 || ex->pass_depth || ex->pass_color[0] != SCENE_FORMAT || ex->pass_color[1] != SCENE_FORMAT ||
         ex->pass_color[2] != PICTURE_FORMAT || ex->pass_color[3] != VK_FORMAT_R16_SFLOAT ||
         ex->pass_color[4] != SCENE_FORMAT)
@@ -629,6 +714,7 @@ void vk_fsr3_note(VkExec *ex) {
     int unfinished = F.stage != STAGE_NONE;
     F.stage = STAGE_NONE;
     note_scene_size(ex);
+    camera_cut();
     if (vk_scene_aa_off()) {
         view_t scene_view;
         int has_scene_view = 0;
@@ -696,6 +782,14 @@ void vk_fsr3_note(VkExec *ex) {
     F.far_z = c4[5 * 4 + 2];
     F.near_z = c4[5 * 4 + 1] / F.far_z;
     F.fov = c3 && c3[2 * 4 + 1] > 0.0f ? 2.0f * atanf(c3[2 * 4 + 1]) : FOV_DEFAULT;
+    // Texture slot 9: the game's reactivity mask. Its alpha-blended effects drawn at half size (particles, smoke) write
+    // their coverage into it as they are put over the scene, and the resolve takes at least that share of the current
+    // frame there (max(mask, ...) of its blend weight). FSR's reactive mask means the same, so it gets this one.
+    // XC2_FSR_REACTIVE=0 leaves it out (a test).
+    const VkTexImage *mask = bound(ex, 9);
+    F.mask = mask && mask->format == VK_FORMAT_R8_UNORM && mask->samples <= 1 && mask->type == VK_IMAGE_TYPE_2D &&
+             (mask->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) && mask->width >= F.rw && mask->height >= F.rh &&
+             cfg_bool("XC2_FSR_REACTIVE") ? mask->image : VK_NULL_HANDLE;
     F.scene = scene->image;
     F.scene_addr = ex->color[4].img->addr;
     F.stage = STAGE_RESOLVED;
@@ -758,6 +852,12 @@ static void record_resolve(VkExec *ex) {
     vkCmdPushConstants(cb, F.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
     vkCmdDispatch(cb, (F.rw + 7) / 8, (F.rh + 7) / 8, 1);
     copy_picture(cb, F.scene, out->image, VK_IMAGE_LAYOUT_GENERAL, out);
+    F.have_mask = F.mask != VK_NULL_HANDLE;
+    if (F.have_mask) {   // copied as depth and motion are: the game may reuse its image before the upscale runs
+        image_layout(cb, F.img[IMG_REACTIVE][0], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        copy_picture(cb, F.mask, F.img[IMG_REACTIVE][0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, NULL);
+        image_layout(cb, F.img[IMG_REACTIVE][0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
     image_layout(cb, F.img[IMG_DEPTH][F.par], VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     image_layout(cb, F.img[IMG_MOTION][F.par], VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     memory_barrier(cb);
@@ -773,11 +873,18 @@ static struct FfxApiResource resource(int i, int p, uint32_t usage, uint32_t sta
 // The upscaler's dispatch for the frame F describes. reset clears its history (a camera cut, or the first frame). 1 on
 // success.
 static int dispatch_upscale(VkCommandBuffer cb, int reset, float ms) {
+    // XC2_FSR_SHARPNESS (0..100, live): FSR's own sharpening (RCAS on its output), 0 leaves that pass out. The game has a
+    // sharpening pass of its own (XC2_NO_GAME_SHARPEN), so this one is off by default.
+    int sharp_pct = cfg_int("XC2_FSR_SHARPNESS");
+    float sharpness = sharp_pct <= 0 ? 0.0f : sharp_pct >= 100 ? 1.0f : (float)sharp_pct / 100.0f;
+    int debug_view = cfg_bool("XC2_FSR_DEBUG_VIEW");
     if (F.l.api == API_BUILTIN) {
         VkFfxUpscale u = {.colour = F.img[IMG_COLOUR][0], .depth = F.img[IMG_DEPTH][F.par], .motion = F.img[IMG_MOTION][F.par],
                           .out = F.img[IMG_OUT][F.par], .w = F.w, .h = F.h, .rw = F.rw, .rh = F.rh, .ow = F.ow, .oh = F.oh,
                           .jitter = {F.jitter[0], F.jitter[1]}, .near_z = F.near_z, .far_z = F.far_z, .fov = F.fov,
-                          .frame_ms = ms, .reset = reset, .fence = vk_exec_recording_fence()};
+                          .frame_ms = ms, .reset = reset, .sharpness = sharpness, .debug_view = debug_view,
+                          .reactive = F.have_mask ? F.img[IMG_REACTIVE][0] : VK_NULL_HANDLE,
+                          .fence = vk_exec_recording_fence()};
         rec_drain();   // as below
         return vk_ffx_up_dispatch(cb, &u);
     }
@@ -788,9 +895,12 @@ static int dispatch_upscale(VkCommandBuffer cb, int reset, float ms) {
         .motionVectors = resource(IMG_MOTION, F.par, FFX_API_RESOURCE_USAGE_READ_ONLY, FFX_API_RESOURCE_STATE_COMPUTE_READ),
         .output = resource(IMG_OUT, F.par, FFX_API_RESOURCE_USAGE_UAV, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS),
         .jitterOffset = {F.jitter[0], F.jitter[1]}, .motionVectorScale = {1.0f, 1.0f}, .renderSize = {F.rw, F.rh},
-        .upscaleSize = {F.ow, F.oh}, .frameTimeDelta = ms, .preExposure = 1.0f, .reset = reset != 0, .cameraNear = F.near_z,
+        .upscaleSize = {F.ow, F.oh}, .enableSharpening = sharpness > 0.0f, .sharpness = sharpness, .frameTimeDelta = ms,
+        .preExposure = 1.0f, .reset = reset != 0, .cameraNear = F.near_z,
         .cameraFar = F.far_z, .cameraFovAngleVertical = F.fov, .viewSpaceToMetersFactor = 1.0f,
-        .flags = FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB};
+        .flags = FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB | (debug_view ? FFX_UPSCALE_FLAG_DRAW_DEBUG_VIEW : 0)};
+    if (F.have_mask)
+        d.reactive = resource(IMG_REACTIVE, 0, FFX_API_RESOURCE_USAGE_READ_ONLY, FFX_API_RESOURCE_STATE_COMPUTE_READ);
     rec_drain();   // the library's calls come after everything queued so far, on this thread
     plat_mutex_lock(&ffx_lock);
     ffxReturnCode_t r = F.l.dispatch(&F.ctx, &d.header);
@@ -807,7 +917,12 @@ static void record_upscale(VkExec *ex) {
     uint64_t frame = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), now = kern_now_ns();
     // A gap means the setting was off or the game drew no scene for a while: the history would not match the picture
     int reset = !F.last_frame || frame > F.last_frame + 2;
-    float ms = reset ? 16.7f : (float)(now - F.last_ns) / 1e6f;
+    float ms = reset ? 16.7f : (float)(now - F.last_ns) / 1e6f;   // a cut below still has a measured frame time
+    if (cam.cut && !reset) {   // a camera cut: the history shows another place
+        reset = 1;
+        static unsigned noted;
+        if (noted++ < 8) rt_log("vk: FSR history reset at a camera cut (frame %llu)", (unsigned long long)frame);
+    }
     F.last_frame = frame;
     F.last_ns = now;
     if (!F.logged) {
@@ -851,8 +966,8 @@ static void record_upscale(VkExec *ex) {
     // This frame, for frame generation: the depth and motion it reads, and the scene without the HUD it interpolates.
     FR = (VkFsrFrame){.valid = 1, .fresh = 1, .gen = __atomic_load_n(&images_gen, __ATOMIC_ACQUIRE),
                       .depth = F.img[IMG_DEPTH][F.par], .motion = F.img[IMG_MOTION][F.par], .hudless = F.img[IMG_OUT][F.par],
-                      .rw = F.rw, .rh = F.rh, .ow = F.ow, .oh = F.oh, .jitter = {F.jitter[0], F.jitter[1]},
-                      .near_z = F.near_z, .far_z = F.far_z, .fov = F.fov, .frame_ms = ms};
+                      .w = F.w, .h = F.h, .rw = F.rw, .rh = F.rh, .ow = F.ow, .oh = F.oh, .jitter = {F.jitter[0], F.jitter[1]},
+                      .near_z = F.near_z, .far_z = F.far_z, .fov = F.fov, .frame_ms = ms, .reset = reset};
 }
 
 void vk_fsr3_resolve(VkExec *ex) {
@@ -1183,6 +1298,12 @@ int probe_fsr(void) {
         image_layout(cb, F.img[IMG_MOTION][F.par], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         vkCmdClearColorImage(cb, F.img[IMG_MOTION][F.par], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &all);
         image_layout(cb, F.img[IMG_MOTION][F.par], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        // A reactive mask, as the game gives one: half reactive, which must leave a flat picture flat
+        VkClearColorValue half = {.float32 = {0.5f, 0, 0, 0}};
+        image_layout(cb, F.img[IMG_REACTIVE][0], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        vkCmdClearColorImage(cb, F.img[IMG_REACTIVE][0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &half, 1, &all);
+        image_layout(cb, F.img[IMG_REACTIVE][0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        F.have_mask = 1;
         image_layout(cb, F.img[IMG_OUT][F.par], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
         for (int i = 0; i < 2; i++)   // two frames: the second one exercises the history
             if (!dispatch_upscale(cb, i == 0, 16.7f)) {
