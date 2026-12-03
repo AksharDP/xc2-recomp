@@ -88,8 +88,7 @@
       "--dlc={input:torna}",
       "--dest={install}/game"
     ],
-    "label": "Building the game from your files (about 10 minutes, and about 25 GB of free space while it runs)",
-    "timeout": 7200
+    "label": "Building the game from your files (about 10 minutes, and about 25 GB of free space while it runs)"
   },
   "start": {
     "program": ["game/xc2.exe", "game/xc2"]
