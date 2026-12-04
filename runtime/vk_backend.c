@@ -695,6 +695,10 @@ static void flight_bound(void) {
 // writes the head of its ping-pong cloud particle buffers that way every frame, and the clouds by the cliffs after
 // Homura joins jumped from place to place above 30 fps unless the frame guard held each frame. Waiting here, at the end
 // of the CPU's frame, keeps the GPU's overlap with the rest of it. XC2_CAPTURE_WAIT=0 turns it off.
+// Under cap_lock, so the check, the wait and the capture follow submit order when submits overlap (the synchronous
+// replay has no front-end submit lock); the replay thread never takes cap_lock, so the previous submission still runs.
+// The wait is bounded like the frame guard's: should the GPU take longer than 200 ms (a stall, a lost device), the
+// capture goes ahead with the bytes left out and copied again after the fence, as without the wait, rather than hang.
 static uint64_t last_submit_v;
 static void capture_wait(void) {
     static int on = -1;
@@ -705,13 +709,18 @@ static void capture_wait(void) {
                                                            : "off");
     }
     uint64_t v = __atomic_load_n(&last_submit_v, __ATOMIC_ACQUIRE);
-    if (on && vk_mirror_on && v && vk_sync_fence_done() < v) vk_sync_fence_wait(v, 200000000ull);
+    if (on && vk_mirror_on && v && vk_sync_fence_done() < v && !vk_sync_fence_wait(v, 200000000ull)) {
+        static int warned;
+        if (warned++ < 4)
+            rt_log("vk: capture wait: submission %llu not done after 200 ms; captured with its write-backs in flight",
+                   (unsigned long long)v);
+    }
 }
 
 static uint64_t vk_be_submit(const uint64_t *handles, int n) {
     vk_sync_start();
-    if (n) capture_wait();
     plat_mutex_lock(&cap_lock);
+    if (n) capture_wait();
     void *mcap = n ? vk_mem_capture() : NULL, *ucap = n ? vk_usnap_capture(handles, n) : NULL;
     if (!gfx_replay_async()) {
         if (n) vk_exec_captures(mcap, ucap);
