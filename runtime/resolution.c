@@ -96,7 +96,7 @@ static void scene_scale(void) {
 // battle and Goldmouth with 650 MiB more and aborts at boot with 578 (its first 1 MiB from GLIBPXL, main+0x701388), so
 // 232 MiB per 1280x720 of extra area, in 2 MiB steps. The game sums its memory layout (main+0x6421b4, 0xbbc00000
 // bytes) in 32 bits, so the growth stops at 1080 MiB: a larger size is scaled down to the largest that fits, at the
-// same shape (about 2920x1642 at 16:9).
+// same shape (3040x1710 at 16:9).
 #define XC2_PIXEL_HEAP 0x16a00000ull
 #define XC2_GFX_BLOCK 0x20000000ull
 #define XC2_MIB_PER_AREA 232.0
@@ -124,10 +124,24 @@ static int xc2_decide(void) {
     if (!parse(o, &w, &h)) rt_log("resolution: XC2_OUTPUT_RES=%s is not <width>x<height> in 640x360..7680x4320; %ux%u", o, XC2_W, XC2_H);
     double area = (double)w * h / (XC2_W * XC2_H), most = 1 + XC2_EXTRA_MAX_MIB / XC2_MIB_PER_AREA;
     if (area > most) {
-        double k = sqrt(most / area);
-        unsigned fw = (unsigned)(w * k), fh = (unsigned)(h * k);
-        rt_log("resolution: %ux%u needs more graphics memory than XC2 can address; %ux%u", w, h, fw & ~1u, fh & ~1u);
-        w = fw, h = fh, area = (double)(w & ~1u) * (h & ~1u) / (XC2_W * XC2_H);
+        // The smaller size keeps the requested shape exactly, a whole multiple of the reduced ratio with even sides:
+        // 3840x2160 gives 3040x1710, not 3042x1712. A shape a little off the requested one is not filled by the
+        // interface (issue 292): at 3042x1712 the design fits by width and ends 0.9 pixels above the bottom, and
+        // the interface width (+0x80, 1279 rather than 1280) leaves the full-screen fades 2.4 pixels short on the
+        // right, so the 3D scene showed through along the right and bottom edges during loads and menu fades.
+        unsigned a = w, b = h;
+        while (b) { unsigned t = a % b; a = b, b = t; }
+        unsigned bw = w / a, bh = h / a, step = (bw | bh) & 1u ? 2 : 1;
+        unsigned n = (unsigned)sqrt(most * XC2_W * XC2_H / ((double)bw * bh)) / step * step;
+        unsigned fw, fh;
+        if ((double)bw * n * bh * n >= 0.9 * most * XC2_W * XC2_H) {
+            fw = bw * n, fh = bh * n;
+        } else {   // the shape's multiples are too coarse to come within 10 % of the area: the shape to the nearest pixel
+            double k = sqrt(most / area);
+            fw = (unsigned)(w * k) & ~1u, fh = (unsigned)(h * k) & ~1u;
+        }
+        rt_log("resolution: %ux%u needs more graphics memory than XC2 can address; %ux%u", w, h, fw, fh);
+        w = fw, h = fh, area = (double)w * h / (XC2_W * XC2_H);
     }
     X.w = w & ~1u, X.h = h & ~1u;
     X.extra = extra_for(area);
