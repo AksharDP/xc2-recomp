@@ -1023,6 +1023,23 @@ static void glow_out(unsigned *w, unsigned *h) {
     *w = ow, *h = oh;
 }
 
+// Issue 172. Below a 100 % 3D render scale (XC2_RENDER_SCALE) the game sizes the glow layers by the 3D scene, not by the
+// output: at 2560x1440 and 75 % the glow targets are 960x540 (half the 1920x1080 scene) and the starburst's target is
+// 1920x1080, while their c4 still holds 2/output. Whether a target is half the output or the output size, or half the
+// scene or the scene size, the quads need the same output / 1280 scale.
+// res_sizes gives the scene as the last resolve drew it, or the set share before the first one; under the game's own
+// dynamic resolution the targets keep the full size and the output check matches them.
+static int glow_size_is(double pw, double ph, double div, double tol) {
+    unsigned out[2], scene[2];
+    res_sizes(out, scene);
+    for (int i = 0; i < 2; i++) {
+        const unsigned *s = i ? scene : out;
+        double w = s[0] / div, h = s[1] / div;
+        if (w > 0 && h > 0 && fabs(pw - w) <= tol * w && fabs(ph - h) <= tol * h) return 1;
+    }
+    return 0;
+}
+
 // XC2_GLOW_AUDIT=1 (diagnostic, changes nothing): logs each program whose c4 projection holds 2/output, at any target size,
 // once per program and target size (the first 64). The glow and full-output cases of glow_c4 are the sizes the fix
 // handles; a line here for any other size is a candidate for the same bug. Read-only: it reads the entries glow_c4 reads.
@@ -1056,8 +1073,8 @@ static void glow_audit(VkExec *ex, const p_bind_buf *b) {
     seen[nseen].serial = serial, seen[nseen].w = ex->pass_w, seen[nseen].h = ex->pass_h;
     nseen++;
     double pw = ex->pass_w, ph = ex->pass_h;
-    const char *cls = fabs(2 * pw - ow) <= 0.05 * ow && fabs(2 * ph - oh) <= 0.05 * oh ? "half-output"
-                    : fabs(pw - ow) <= 0.01 * ow && fabs(ph - oh) <= 0.01 * oh ? "output-size"
+    const char *cls = glow_size_is(pw, ph, 2, 0.05)   ? "half-output or half-scene"
+                    : glow_size_is(pw, ph, 1, 0.01) ? "output- or scene-size"
                     : "other size";
     unsigned long long frame = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) + 1;
     rt_log("glow audit: prog %llu prim %d draws into a %ux%u %s target of the %ux%u output at frame %llu, with 2/output "
@@ -1078,10 +1095,9 @@ static int glow_c4(VkExec *ex, const p_bind_buf *b, uint64_t max, VkDescriptorBu
     // A target half the output (the glow layers), or for quads a target the size of the output: the flare sprites of the
     // porthole (pass 173 at 4K, prog 1474) take the same 2/output projection into a full-output target, and their quads
     // are designed on the 1280x720 frame (native: 2/1280 into 1280x720). The 1% tolerance covers the target's width
-    // rounding (3048 for a 3042 output).
-    int half = fabs(2 * pw - ow) <= 0.05 * ow && fabs(2 * ph - oh) <= 0.05 * oh;
-    int full = glow_full_on() && glow_prim == NVN_DRAW_PRIMITIVE_QUADS && fabs(pw - ow) <= 0.01 * ow &&
-               fabs(ph - oh) <= 0.01 * oh;
+    // rounding (3048 for a 3042 output). Below a 100 % render scale both sizes follow the scene instead (glow_size_is).
+    int half = glow_size_is(pw, ph, 2, 0.05);
+    int full = !half && glow_full_on() && glow_prim == NVN_DRAW_PRIMITIVE_QUADS && glow_size_is(pw, ph, 1, 0.01);
     if (!half && !full) return 0;
     // The answer per block and snapshot generation. The snapshot arena is device memory the CPU reaches through the
     // BAR, written sequentially and read uncached, and the draws of a pass at half the output bind one c4 block after
