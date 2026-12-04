@@ -159,6 +159,7 @@ static struct {
     int on;                              // XC2_BIND_SKIP: 1 skip (default), 2 check, 0 off
     uint32_t hn;                         // words of h the last signature filled; 0: none
     uint64_t h[28];                      // generations, feedback images, support inputs, base instance, glow inputs
+                                         // (at most 8 + 9 + 2 + 1 + 3 + RS_PTRS 4 = 27 words, bind_sig)
     const VkPipeInfo *info;              // the pipeline whose RsList ranges body holds, as of bind op generation gen
     uint64_t gen;
     uint8_t body[RS_BYTES];
@@ -1023,6 +1024,25 @@ static void glow_out(unsigned *w, unsigned *h) {
     *w = ow, *h = oh;
 }
 
+// Issue 172. Below a 100 % 3D render scale (XC2_RENDER_SCALE) the game sizes the glow layers by the 3D scene, not by the
+// output: at 2560x1440 and 75 % the glow targets are 960x540 (half the 1920x1080 scene) and the starburst's target is
+// 1920x1080, while their c4 still holds 2/output. Whether a target is half the output or the output size, or half the
+// scene or the scene size, the quads need the same output / 1280 scale.
+// res_sizes (runtime/resolution.c) gives the scene as the last resolve drew it, or the set share before the first one;
+// under the game's own dynamic resolution the targets keep the full size and the output check matches them.
+// Returns GLOW_OUTPUT when the target is the output size divided by div, GLOW_SCENE when it is the scene's, else 0.
+enum { GLOW_OUTPUT = 1, GLOW_SCENE = 2 };
+static int glow_size_is(double pw, double ph, double div, double tol) {
+    unsigned out[2], scene[2];
+    res_sizes(out, scene);
+    for (int i = 0; i < 2; i++) {
+        const unsigned *s = i ? scene : out;
+        double w = s[0] / div, h = s[1] / div;
+        if (w > 0 && h > 0 && fabs(pw - w) <= tol * w && fabs(ph - h) <= tol * h) return i ? GLOW_SCENE : GLOW_OUTPUT;
+    }
+    return 0;
+}
+
 // XC2_GLOW_AUDIT=1 (diagnostic, changes nothing): logs each program whose c4 projection holds 2/output, at any target size,
 // once per program and target size (the first 64). The glow and full-output cases of glow_c4 are the sizes the fix
 // handles; a line here for any other size is a candidate for the same bug. Read-only: it reads the entries glow_c4 reads.
@@ -1056,8 +1076,11 @@ static void glow_audit(VkExec *ex, const p_bind_buf *b) {
     seen[nseen].serial = serial, seen[nseen].w = ex->pass_w, seen[nseen].h = ex->pass_h;
     nseen++;
     double pw = ex->pass_w, ph = ex->pass_h;
-    const char *cls = fabs(2 * pw - ow) <= 0.05 * ow && fabs(2 * ph - oh) <= 0.05 * oh ? "half-output"
-                    : fabs(pw - ow) <= 0.01 * ow && fabs(ph - oh) <= 0.01 * oh ? "output-size"
+    int full_at = glow_size_is(pw, ph, 1, 0.01), half_at = full_at ? 0 : glow_size_is(pw, ph, 2, 0.05);
+    const char *cls = full_at == GLOW_OUTPUT ? "output-size"
+                    : full_at == GLOW_SCENE  ? "scene-size"
+                    : half_at == GLOW_OUTPUT ? "half-output"
+                    : half_at == GLOW_SCENE  ? "half-scene"
                     : "other size";
     unsigned long long frame = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) + 1;
     rt_log("glow audit: prog %llu prim %d draws into a %ux%u %s target of the %ux%u output at frame %llu, with 2/output "
@@ -1078,10 +1101,13 @@ static int glow_c4(VkExec *ex, const p_bind_buf *b, uint64_t max, VkDescriptorBu
     // A target half the output (the glow layers), or for quads a target the size of the output: the flare sprites of the
     // porthole (pass 173 at 4K, prog 1474) take the same 2/output projection into a full-output target, and their quads
     // are designed on the 1280x720 frame (native: 2/1280 into 1280x720). The 1% tolerance covers the target's width
-    // rounding (3048 for a 3042 output).
-    int half = fabs(2 * pw - ow) <= 0.05 * ow && fabs(2 * ph - oh) <= 0.05 * oh;
-    int full = glow_full_on() && glow_prim == NVN_DRAW_PRIMITIVE_QUADS && fabs(pw - ow) <= 0.01 * ow &&
-               fabs(ph - oh) <= 0.01 * oh;
+    // rounding (3048 for a 3042 output). Below a 100 % render scale both sizes follow the scene instead (glow_size_is).
+    // The full size is tested first: at a 50 % render scale the scene is half the output, so a scene-size target (the
+    // starburst) also looks half-output, and it must stay under the full case's quad check and XC2_GLOW_FULL.
+    int full_at = glow_size_is(pw, ph, 1, 0.01);
+    int half_at = full_at ? 0 : glow_size_is(pw, ph, 2, 0.05);
+    int half = half_at != 0;
+    int full = full_at && glow_full_on() && glow_prim == NVN_DRAW_PRIMITIVE_QUADS;
     if (!half && !full) return 0;
     // The answer per block and snapshot generation. The snapshot arena is device memory the CPU reaches through the
     // BAR, written sequentially and read uncached, and the draws of a pass at half the output bind one c4 block after
@@ -1133,14 +1159,16 @@ static int glow_c4(VkExec *ex, const p_bind_buf *b, uint64_t max, VkDescriptorBu
             progs[nprogs++] = serial;
             // frame_now() in vk_dump.c: the presented-frame count plus one, the number a dump's XC2_DUMP takes
             unsigned long long frame = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) + 1;
-            rt_log("glow: prog %llu draws quads on a %ux%u full-output target at frame %llu: the projection takes the "
+            rt_log("glow: prog %llu draws quads on a %ux%u %s target at frame %llu: the projection takes the "
                    "output scale",
-                   serial, ex->pass_w, ex->pass_h, frame);
+                   serial, ex->pass_w, ex->pass_h, full_at == GLOW_SCENE ? "scene-size" : "full-output", frame);
         }
     }
     if (vk_dump_armed)   // every binding that takes the scale, so a dump lists the passes the full case reaches
         vk_dump_note("glow: c4 of prog %llu on a %ux%u %s target scaled to the %ux%u output: x %.4f y %.4f (prim %d)",
-                     (unsigned long long)(ex->prog ? ex->prog->serial : 0), ex->pass_w, ex->pass_h, half ? "half-output" : "full-output",
+                     (unsigned long long)(ex->prog ? ex->prog->serial : 0), ex->pass_w, ex->pass_h,
+                     half ? (half_at == GLOW_SCENE ? "half-scene" : "half-output")
+                          : (full_at == GLOW_SCENE ? "scene-size" : "full-output"),
                      ow, oh, sx, sy, glow_prim);
     uint64_t n = b->size < max ? b->size : max;
     VkBuffer buf;
@@ -2076,9 +2104,13 @@ static int bind_sig(const VkExec *ex, const VkPipeInfo *info) {
     if (l->c0) PUT(c0_binst);
     // glow_c4 decides by the pass size and by whether the draw is of quads: a draw with the bindings of the one before
     // it, but into a target of another size or with another primitive, may need the scaled copy the last build did not make.
+    // It also compares the target with the 3D scene size (glow_size_is), so a change of scene size counts too.
     if (l->glow) {
         PUT((uint64_t)ex->pass_w << 32 | ex->pass_h);
         PUT(glow_prim == NVN_DRAW_PRIMITIVE_QUADS);
+        unsigned out[2], scene[2];
+        res_sizes(out, scene);
+        PUT((uint64_t)scene[0] << 32 | scene[1]);
     }
     for (int i = 0; i < l->np; i++) PUT(ubo_ptr(ex, l->p[i].st, l->p[i].res));
 #undef PUT
