@@ -974,10 +974,10 @@ static VkDescriptorBufferInfo c0_info(VkExec *ex, int st) {
 // the target and a box shows in the opening cutscene. Those entries are c4[0].x, c4[15].x (x) and c4[1].y, c4[16].y (y).
 // A full-target projection has the same numbers, so the glow is told apart by its target being half the output (glow_c4).
 // The porthole's flare sprites (issue 46, 4K: pass 173, prog 1474) have the same 2/output entries and quads designed on
-// 1280x720, but draw into a target the size of the output: at 4K the quads cover 1280/3042 of it and the starburst is
+// 1280x720, but draw into a target the size of the output: at 4K the quads cover 1280/3040 of it and the starburst is
 // cut at their edges. Quads on a full-output target are scaled too (glow_c4's full case; XC2_GLOW_FULL=0 turns it off).
 // The block is copied to transient memory with the four entries scaled by output / 1280 in x and output / 720 in y: 1 at
-// native, 1.5 at 1920, 2 at 2560, 2.38 at 3042x1712. XC2_GLOW_ORTHO=0 binds the block as the guest wrote it.
+// native, 1.5 at 1920, 2 at 2560, 2.375 at 3040x1710. XC2_GLOW_ORTHO=0 binds the block as the guest wrote it.
 #define GLOW_HEAD 0x108u   // the bytes the check reads: c4[0].x at 0x00, c4[1].y at 0x14, c4[15].x at 0xf0, c4[16].y at 0x104
 // The primitive of the draw being prepared (prepare_draw sets it before bind_resources reads the constant blocks).
 static int glow_prim;
