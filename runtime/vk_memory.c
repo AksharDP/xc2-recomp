@@ -2959,7 +2959,9 @@ int vk_mem_mirror_end(VkCommandBuffer cb, uint64_t fence) {
                  VK_ACCESS_2_TRANSFER_READ_BIT);
         for (int i = 0; i < nwbl; i++) {
             wbl[i].r->wb_sub = msub;
-            if (!mirror_stage) continue;
+            // In flight for the captures applied before the fence: staged ones (put_staged), and with the diff
+            // write-back live ones too, which read guest memory before wb_done has put these bytes there.
+            if (!mirror_stage && !wbj) continue;
             if (nwbf == cwbf) grow((void **)&wbf, &cwbf, sizeof *wbf);
             wbf[nwbf++] = (WbFlight){wbl[i].r, wbl[i].off, wbl[i].off + wbl[i].size, fence};
         }
