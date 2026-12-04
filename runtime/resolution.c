@@ -127,7 +127,8 @@ static int xc2_decide(void) {
         // The smaller size keeps the requested shape exactly, a whole multiple of the reduced ratio with even sides:
         // 3840x2160 gives 3040x1710, not 3042x1712. A shape a little off the requested one is not filled by the
         // interface (issue 292): at 3042x1712 the design fits by width and ends 0.9 pixels above the bottom, and
-        // the interface width (+0x80, 1279 rather than 1280) leaves the full-screen fades 2.4 pixels short on the
+        // the interface width (the patch page's +0x80, ui_w in xc2_res_init below, which patches-v301.txt's xc2res
+        // sites hand to the game's screen-size users; 1279 rather than 1280) leaves the full-screen fades 2.4 pixels short on the
         // right, so the 3D scene showed through along the right and bottom edges during loads and menu fades.
         unsigned a = w, b = h;
         while (b) { unsigned t = a % b; a = b, b = t; }
