@@ -820,7 +820,22 @@ static uint32_t *spirv_add_outputs(const uint32_t *w, uint64_t n, uint32_t missi
 //    reports interlock support (SpirvGenerator.cs) and vk_device.c does not enable; kept when the shader interlocks;
 //  - the CullDistance[1] member of gl_PerVertex next to ClipDistance[8] (Declarations.cs CreatePerVertexStructType):
 //    9 distances exceed maxCombinedClipAndCullDistances (8 on the RX 9070). Ryujinx never accesses CullDistance; the
-//    member goes when it is the struct's last and no access chain selects it.
+//    member goes when it is the struct's last and no access chain selects it. A geometry stage declares two such
+//    structs, its input block and its output block: both lose it, so the input still matches the vertex stage's output
+//    (issue 171). The output block, which only the rasterizer reads, also loses an unaccessed ClipDistance before it:
+//    the validation layer counts the input's and the output's clip distances together (16 over a limit of 8).
+#define FIX_STRUCTS 4
+// cull, clip: member indices (~0u: none, or accessed); drop: how many last members go (1 CullDistance, 2 with ClipDistance)
+typedef struct { uint32_t id, cull, clip, members, types[8]; int clip_used, out, drop; } CullStruct;
+
+static CullStruct *cull_struct_of(CullStruct *cs, int *ncs, uint32_t id, int add) {
+    for (int k = 0; k < *ncs; k++)
+        if (cs[k].id == id) return &cs[k];
+    if (!add || *ncs == FIX_STRUCTS) return NULL;
+    cs[*ncs] = (CullStruct){.id = id, .cull = ~0u, .clip = ~0u};
+    return &cs[(*ncs)++];
+}
+
 static uint32_t *spirv_fixup(const uint32_t *w, uint64_t n, uint64_t *out_n) {
     enum { OP_EXTENSION = 10, OP_CAPABILITY = 17, OP_MEMBER_NAME = 6, OP_EXECUTION_MODE = 16, OP_TYPE_ARRAY = 28,
            OP_TYPE_STRUCT = 30, OP_CONSTANT = 43, OP_MEMBER_DECORATE = 72, OP_ACCESS_CHAIN = 65, OP_IN_BOUNDS_ACCESS_CHAIN = 66,
@@ -831,13 +846,18 @@ static uint32_t *spirv_fixup(const uint32_t *w, uint64_t n, uint64_t *out_n) {
     uint32_t *val = calloc(bound, sizeof *val), *elem = calloc(bound, sizeof *elem), *len = calloc(bound, sizeof *len),
              *pointee = calloc(bound, sizeof *pointee), *var_type = calloc(bound, sizeof *var_type);
     uint32_t *o = NULL;
-    int interlock_used = 0, interlock_declared = 0, cull_ok = 0;
-    uint32_t cull_struct = 0, cull_member = 0, clip_member = ~0u, members = 0, member_types[8] = {0};
+    int interlock_used = 0, interlock_declared = 0, cull_ok = 0, ncs = 0, geometry = 0;
+    CullStruct cs[FIX_STRUCTS];
     if (!val || !elem || !len || !pointee || !var_type) goto out;
     for (uint64_t i = 5; i < n;) {
         uint32_t op = w[i] & 0xffff, l = w[i] >> 16;
         if (!l || i + l > n) goto out;
         const uint32_t *a = w + i + 1;
+        if (op == SPV_OP_ENTRY_POINT && l >= 2 && a[0] == 3) geometry = 1;   // ExecutionModel Geometry
+        if (op == SPV_OP_VARIABLE && l >= 4 && a[2] == SPV_SC_OUTPUT && a[0] < bound && ncs) {
+            CullStruct *s = cull_struct_of(cs, &ncs, pointee[a[0]], 0);   // a block, not an array of blocks
+            if (s) s->out = 1;
+        }
         if (op == OP_BEGIN_INTERLOCK || op == OP_END_INTERLOCK) interlock_used = 1;
         else if (op == OP_EXECUTION_MODE && l >= 3 && a[1] >= 5366 && a[1] <= 5371) interlock_used = 1;
         else if (op == OP_CAPABILITY && l >= 2 && (a[0] == CAP_PIXEL_INTERLOCK || a[0] == CAP_SAMPLE_INTERLOCK || a[0] == CAP_RATE_INTERLOCK))
@@ -846,24 +866,36 @@ static uint32_t *spirv_fixup(const uint32_t *w, uint64_t n, uint64_t *out_n) {
         else if (op == OP_TYPE_ARRAY && l >= 4 && a[0] < bound) elem[a[0]] = a[1], len[a[0]] = a[2] < bound ? val[a[2]] : 0;
         else if (op == SPV_OP_TYPE_POINTER && l >= 4 && a[0] < bound) pointee[a[0]] = a[2];
         else if (op == SPV_OP_VARIABLE && l >= 4 && a[1] < bound) var_type[a[1]] = a[0] < bound ? pointee[a[0]] : 0;
-        else if (op == OP_MEMBER_DECORATE && l >= 5 && a[2] == SPV_DEC_BUILTIN && a[3] == BUILTIN_CULL) cull_struct = a[0], cull_member = a[1];
-        else if (op == OP_MEMBER_DECORATE && l >= 5 && a[2] == SPV_DEC_BUILTIN && a[3] == BUILTIN_CLIP) clip_member = a[1];
-        else if (op == OP_TYPE_STRUCT && cull_struct && a[0] == cull_struct && l >= 2) {
-            members = l - 2;
-            for (uint32_t m = 0; m < members && m < 8; m++) member_types[m] = a[1 + m];
-        } else if ((op == OP_ACCESS_CHAIN || op == OP_IN_BOUNDS_ACCESS_CHAIN) && l >= 5 && cull_struct && a[2] < bound) {
+        else if (op == OP_MEMBER_DECORATE && l >= 5 && a[2] == SPV_DEC_BUILTIN && (a[3] == BUILTIN_CULL || a[3] == BUILTIN_CLIP)) {
+            CullStruct *s = cull_struct_of(cs, &ncs, a[0], 1);
+            if (s && a[3] == BUILTIN_CULL) s->cull = a[1];
+            else if (s) s->clip = a[1];
+        } else if (op == OP_TYPE_STRUCT && l >= 2) {
+            CullStruct *s = cull_struct_of(cs, &ncs, a[0], 0);
+            if (s) {
+                s->members = l - 2;
+                for (uint32_t m = 0; m < s->members && m < 8; m++) s->types[m] = a[1 + m];
+            }
+        } else if ((op == OP_ACCESS_CHAIN || op == OP_IN_BOUNDS_ACCESS_CHAIN) && l >= 5 && ncs && a[2] < bound) {
             uint32_t t = var_type[a[2]], k = 3;
-            if (t < bound && t && elem[t] == cull_struct) k = 4;   // arrayed per-vertex block
-            if ((t == cull_struct || k == 4) && k + 1 < l && a[k] < bound && val[a[k]] == cull_member) cull_struct = 0;
+            CullStruct *s = t < bound && t ? cull_struct_of(cs, &ncs, t, 0) : NULL;
+            if (!s && t < bound && t && (s = cull_struct_of(cs, &ncs, elem[t], 0))) k = 4;   // arrayed per-vertex block
+            if (s && k + 1 < l && a[k] < bound && val[a[k]] == s->cull) s->cull = ~0u;   // accessed: kept
+            if (s && k + 1 < l && a[k] < bound && val[a[k]] == s->clip) s->clip_used = 1;
         }
         i += l;
     }
     VkCtx *c = vk_ctx();
     uint32_t limit = c ? c->props.limits.maxCombinedClipAndCullDistances : 8;
-    if (cull_struct && members && members <= 8 && cull_member == members - 1 && clip_member < members) {
-        uint32_t clip_t = member_types[clip_member], cull_t = member_types[cull_member];
+    for (int k = 0; k < ncs; k++) {
+        CullStruct *s = &cs[k];
+        if (s->cull == ~0u || !s->members || s->members > 8 || s->cull != s->members - 1 || s->clip >= s->members) continue;
+        uint32_t clip_t = s->types[s->clip], cull_t = s->types[s->cull];
         uint32_t clip_n = clip_t < bound ? len[clip_t] : 0, cull_n = cull_t < bound ? len[cull_t] : 0;
-        cull_ok = clip_n + cull_n > limit && clip_n <= limit;
+        if (clip_n + cull_n > limit && clip_n <= limit) {
+            s->drop = geometry && s->out && !s->clip_used && s->clip == s->cull - 1 ? 2 : 1;
+            cull_ok = 1;
+        }
     }
     int strip = interlock_declared && !interlock_used;
     if (!strip && !cull_ok) goto out;
@@ -877,11 +909,15 @@ static uint32_t *spirv_fixup(const uint32_t *w, uint64_t n, uint64_t *out_n) {
         int drop = 0;
         if (strip && op == OP_CAPABILITY && (a[0] == CAP_PIXEL_INTERLOCK || a[0] == CAP_SAMPLE_INTERLOCK || a[0] == CAP_RATE_INTERLOCK)) drop = 1;
         if (strip && op == OP_EXTENSION && l >= 2 && !strncmp((const char *)a, "SPV_EXT_fragment_shader_interlock", (l - 1) * 4)) drop = 1;
-        if (cull_ok && (op == OP_MEMBER_DECORATE || op == OP_MEMBER_NAME) && l >= 3 && a[0] == cull_struct && a[1] == cull_member) drop = 1;
+        const CullStruct *s = cull_ok && l >= 2 && (op == OP_MEMBER_DECORATE || op == OP_MEMBER_NAME || op == OP_TYPE_STRUCT)
+                            ? cull_struct_of(cs, &ncs, a[0], 0) : NULL;
+        if (s && !s->drop) s = NULL;
+        if (s && op != OP_TYPE_STRUCT && l >= 3 && a[1] >= s->members - (uint32_t)s->drop) drop = 1;
         if (!drop) {
-            memcpy(o + on, w + i, l * 4);
-            if (cull_ok && op == OP_TYPE_STRUCT && a[0] == cull_struct) o[on] = (l - 1) << 16 | op;   // last member gone
-            on += op == OP_TYPE_STRUCT && cull_ok && a[0] == cull_struct ? l - 1 : l;
+            uint32_t keep = s && op == OP_TYPE_STRUCT ? l - (uint32_t)s->drop : l;   // the last members gone
+            memcpy(o + on, w + i, keep * 4);
+            o[on] = keep << 16 | op;
+            on += keep;
         }
         i += l;
     }
@@ -947,7 +983,7 @@ static VkDescriptorType descriptor_type(int kind, const GfxShaderRes *r) {
 
 static VkShaderStageFlags stage_bit(int stage) {
     return stage == GFX_STAGE_VS ? VK_SHADER_STAGE_VERTEX_BIT : stage == GFX_STAGE_FS ? VK_SHADER_STAGE_FRAGMENT_BIT
-                                                                                      : VK_SHADER_STAGE_COMPUTE_BIT;
+         : stage == GFX_STAGE_GS ? VK_SHADER_STAGE_GEOMETRY_BIT : VK_SHADER_STAGE_COMPUTE_BIT;
 }
 
 // One past the highest binding a shader uses (1 with no resources: binding 0 is the support buffer).
@@ -961,6 +997,9 @@ static uint32_t binding_span(const GfxShader *s) {
     }
     return span;
 }
+
+// How far a geometry stage's bindings b >= 1 move: past the vertex stage's, in set 0 under both layouts.
+static uint32_t gs_offset(const VkPipeState *s) { return binding_span(s->vs) - 1; }
 
 // Adds a stage's resources with bindings b >= 1 moved by off; binding 0 (support buffer) is shared.
 static int add_stage(Bindings *B, const GfxShader *s, uint32_t off) {
@@ -1006,11 +1045,12 @@ static int module_binding_missing(const GfxShader *s, const VkDescriptorSetLayou
     return -1;
 }
 
-// Checks both stages of a graphics pipeline against its layout; 0 with why filled when one uses a missing binding.
+// Checks the stages of a graphics pipeline against its layout; 0 with why filled when one uses a missing binding.
 static int layout_covers(const VkPipeState *s, const Layout *l, uint32_t fs_off, char *why, size_t cap) {
     uint32_t nv = l->set1 ? l->n0 : l->n;
     int m = module_binding_missing(s->vs, l->b, nv, 0);
     const char *stage = "vertex";
+    if (m < 0 && s->gs) m = module_binding_missing(s->gs, l->b, nv, gs_offset(s)), stage = "geometry";
     if (m < 0 && s->fs) {
         m = l->set1 ? module_binding_missing(s->fs, l->b + l->n0, l->n - l->n0, 0) : module_binding_missing(s->fs, l->b, l->n, fs_off);
         stage = "fragment";
@@ -1237,7 +1277,7 @@ static Pipe *pipe_add(const void *key, size_t size, uint64_t h, VkPipeline pipel
 // ---- graphics pipelines
 
 typedef struct {                       // normalized: zero where the state is dynamic or unused
-    const GfxShader *vs, *fs;
+    const GfxShader *vs, *fs, *gs;
     uint32_t color[8], depth, stencil; // VkFormat
     uint8_t n_color, samples, topo_class, minus_w;
     uint8_t clamp, poly_mode, a2c, logic_op;   // logic_op: VkLogicOp + 1 when enabled
@@ -1295,7 +1335,7 @@ uint32_t vk_pipeline_target_wmask(const VkPipeState *s, int i) { return target_w
 
 static void gkey_fill(const VkPipeState *s, GKey *k) {
     memset(k, 0, sizeof *k);
-    k->vs = s->vs, k->fs = s->fs;
+    k->vs = s->vs, k->fs = s->fs, k->gs = s->gs;
     k->indep = (uint8_t)P.indep;
     k->n_color = (uint8_t)target_count(s);
     for (int i = 0; i < k->n_color; i++) k->color[i] = target_format(s->color_fmt[i], NULL, NULL);
@@ -1359,12 +1399,61 @@ static uint32_t vs_union_missing(const VkPipeState *s, GfxShaderIo fin[32]) {
     return missing;
 }
 
+// The locations of `need` (packed ones excepted) that `have` lacks; logs a type difference once.
+static uint32_t varyings_missing(uint32_t need, const GfxShaderIo in[32], uint32_t have, const GfxShaderIo out[32],
+                                 const char *from, const char *to) {
+    uint32_t missing = 0;
+    for (int i = 0; i < 32; i++) {
+        if (!(need >> i & 1) || in[i].packed) continue;
+        if (!(have >> i & 1)) missing |= 1u << i;
+        else if (out[i].type != in[i].type)
+            LOG_ONCE("vk_pipeline: varying %d is type %d in the %s stage, %d in the %s stage", i, out[i].type, from, in[i].type, to);
+    }
+    return missing;
+}
+
+// With a geometry stage (issue 171) the vertex stage feeds it and it feeds the fragment stage. Each producer gets the
+// outputs its consumer reads and it lacks (spirv_add_outputs); the geometry stage's bindings move past the vertex
+// stage's (gs_offset). Returns the geometry module, VK_NULL_HANDLE on failure; *vcode may become *vpatched.
+static VkShaderModule gs_module(const VkPipeState *s, const uint32_t **vcode, uint64_t *vw, uint32_t **vpatched) {
+    GfxShaderIo gin[32], gout[32], vout[32], fin[32];
+    uint32_t missing = varyings_missing(gfx_shader_inputs(s->gs, gin), gin, gfx_shader_outputs(s->vs, vout), vout,
+                                        "vertex", "geometry");
+    if (missing) {
+        uint64_t n2 = 0;
+        uint32_t *p = spirv_add_outputs(*vcode, *vw, missing, gin, &n2);
+        if (!p) LOG_ONCE("vk_pipeline: cannot add missing vertex outputs (mask %#x)", missing);
+        else free(*vpatched), *vcode = *vpatched = p, *vw = n2;
+    }
+    uint64_t gw;
+    const uint32_t *gcode = gfx_shader_spirv(s->gs, &gw);
+    uint32_t *gpatched = NULL;
+    missing = s->fs ? varyings_missing(gfx_shader_inputs(s->fs, fin), fin, gfx_shader_outputs(s->gs, gout), gout,
+                                       "geometry", "fragment") : 0;
+    if (missing) {
+        uint64_t n2 = 0;
+        if ((gpatched = spirv_add_outputs(gcode, gw, missing, fin, &n2))) gcode = gpatched, gw = n2;
+        else LOG_ONCE("vk_pipeline: cannot add missing geometry outputs (mask %#x)", missing);
+    }
+    uint32_t off = gs_offset(s);
+    if (off) {
+        uint32_t *r = spirv_rebind(gcode, gw, off);
+        free(gpatched);
+        gcode = gpatched = r;
+    }
+    VkShaderModule gm = gcode ? make_module(gcode, gw) : VK_NULL_HANDLE;
+    free(gpatched);
+    return gm;
+}
+
 static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Layout *l, uint32_t fs_off) {
-    VkShaderModule vm = VK_NULL_HANDLE, fm = VK_NULL_HANDLE;
+    VkShaderModule vm = VK_NULL_HANDLE, fm = VK_NULL_HANDLE, gm = VK_NULL_HANDLE;
     uint64_t vw, fw;
     const uint32_t *vcode = gfx_shader_spirv(s->vs, &vw);
     uint32_t *vpatched = NULL, *fpatched = NULL;
-    if (l->set1) {   // independent layouts: outputs from the vertex shader's union, not from this fragment shader
+    if (s->gs) {
+        gm = gs_module(s, &vcode, &vw, &vpatched);   // checked with the other modules below
+    } else if (l->set1) {   // independent layouts: outputs from the vertex shader's union, not from this fragment shader
         GfxShaderIo fin[32];
         uint32_t missing = vs_union_missing(s, fin);
         if (missing) {
@@ -1376,13 +1465,8 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
     }
     if (s->fs) {
         GfxShaderIo fin[32], vout[32];
-        uint32_t need = gfx_shader_inputs(s->fs, fin), have = gfx_shader_outputs(s->vs, vout), missing = 0;
-        for (int i = 0; i < 32; i++) {
-            if (!(need >> i & 1) || fin[i].packed) continue;
-            if (!(have >> i & 1)) missing |= 1u << i;
-            else if (vout[i].type != fin[i].type)
-                LOG_ONCE("vk_pipeline: varying %d is type %d in the vertex stage, %d in the fragment stage", i, vout[i].type, fin[i].type);
-        }
+        uint32_t need = gfx_shader_inputs(s->fs, fin), have = gfx_shader_outputs(s->vs, vout);
+        uint32_t missing = s->gs ? 0 : varyings_missing(need, fin, have, vout, "vertex", "fragment");   // gs_module did these
         if (missing && !l->set1) {
             uint64_t n2 = 0;
             vpatched = spirv_add_outputs(vcode, vw, missing, fin, &n2);
@@ -1407,16 +1491,21 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
     vm = make_module(vcode, vw);
     free(vpatched), free(fpatched);
     VkPipeline pipe = VK_NULL_HANDLE;
-    if (!vm || (s->fs && !fm)) goto out;
+    if (!vm || (s->fs && !fm) || (s->gs && !gm)) goto out;
 
-    VkPipelineShaderStageCreateInfo stages[2] = {
+    VkPipelineShaderStageCreateInfo stages[3] = {
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = vm, .pName = "main"},
-        {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fm, .pName = "main"}};
-    VkPipelineShaderStageRequiredSubgroupSizeCreateInfo rqv, rqf;
+        {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fm, .pName = "main"},
+        {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_GEOMETRY_BIT, .module = gm, .pName = "main"}};
+    VkPipelineShaderStageRequiredSubgroupSizeCreateInfo rqv, rqf, rqg;
     uint64_t sw;
     const uint32_t *scode = gfx_shader_spirv(s->vs, &sw);   // vcode may be a patched copy that is freed by now
     pin_subgroup32(&stages[0], &rqv, scode, sw);
     if (s->fs) pin_subgroup32(&stages[1], &rqf, gfx_shader_spirv(s->fs, &sw), sw);
+    if (s->gs) pin_subgroup32(&stages[2], &rqg, gfx_shader_spirv(s->gs, &sw), sw);
+    uint32_t nstages = 1;
+    if (s->fs) nstages++;
+    if (s->gs) stages[nstages++] = stages[2];   // packed: no fragment stage leaves slot 1 free
     VkVertexInputAttributeDescription va[32];
     VkVertexInputBindingDescription vb[17];
     uint32_t na = 0, nb = 0;
@@ -1469,7 +1558,7 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
                                         .pColorAttachmentFormats = (const VkFormat *)k->color,
                                         .depthAttachmentFormat = (VkFormat)k->depth, .stencilAttachmentFormat = (VkFormat)k->stencil};
     VkGraphicsPipelineCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &ri,
-                                       .stageCount = s->fs ? 2 : 1, .pStages = stages, .pVertexInputState = &vi,
+                                       .stageCount = nstages, .pStages = stages, .pVertexInputState = &vi,
                                        .pInputAssemblyState = &ia, .pViewportState = &vp, .pRasterizationState = &rs,
                                        .pMultisampleState = &ms, .pDepthStencilState = &ds, .pColorBlendState = &cb,
                                        .pDynamicState = &dy, .layout = l->layout};
@@ -1487,6 +1576,7 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
 out:
     if (vm) vkDestroyShaderModule(P.device, vm, NULL);
     if (fm) vkDestroyShaderModule(P.device, fm, NULL);
+    if (gm) vkDestroyShaderModule(P.device, gm, NULL);
     return pipe;
 }
 
@@ -1888,7 +1978,7 @@ typedef struct { char magic[8]; uint32_t version, rec_size; } KeysHeader;
 typedef struct {
     uint8_t vs[32], fs[32];            // gfx_shader_input_id of each stage; fs all zero with has_fs 0
     uint32_t has_fs, pad;
-    VkPipeState s;                     // vs, fs zero
+    uint8_t s[offsetof(VkPipeState, gs)];   // VkPipeState up to its geometry stage (never recorded); vs, fs zero
 } KeyRec;
 static struct {
     char path[PLAT_PATH_MAX * 2];
@@ -1942,14 +2032,15 @@ static void rec_fill(KeyRec *r, const VkPipeState *s) {
     memset(r, 0, sizeof *r);
     memcpy(r->vs, gfx_shader_input_id(s->vs), 32);
     if (s->fs) memcpy(r->fs, gfx_shader_input_id(s->fs), 32), r->has_fs = 1;
-    r->s = *s;
-    r->s.vs = r->s.fs = NULL;
-    r->s.prim_restart = 0;   // dynamic state: the same pipeline either way
+    VkPipeState c = *s;
+    c.vs = c.fs = NULL;
+    c.prim_restart = 0;   // dynamic state: the same pipeline either way
+    memcpy(r->s, &c, sizeof r->s);
 }
 
 // A pipeline was built for a draw: queue its record for the file. Caller holds P.lock.
 static void keys_note(const VkPipeState *s) {
-    if (!A.on || !K.path[0]) return;
+    if (!A.on || !K.path[0] || s->gs) return;   // the record names no geometry stage
     KeyRec r;
     rec_fill(&r, s);
     if (!seen_add(rec_hash(&r))) return;
@@ -2102,7 +2193,7 @@ static void pipe_worker(void *arg) {
         }
         // Step 1 for a job a draw waits for: its stage libraries and the fast link. Step 2, the optimised build, goes to
         // the head of the low queue, so a burst of new pipelines gets every fast link before any optimised build.
-        if (P.gpl && (!j->prebuild || j->demanded) && !j->p->info.pipeline && !j->p->fast_tried && j->p->lay) {
+        if (P.gpl && (!j->prebuild || j->demanded) && !j->p->info.pipeline && !j->p->fast_tried && j->p->lay && !j->s.gs) {
             int final;
             VkPipeline f = gpl_link(&j->s, &j->k, j->p->lay, 1, &final);   // releases P.lock while building
             j->p->fast_tried = 1;
@@ -2223,15 +2314,22 @@ static Pipe *pipe_miss(const VkPipeState *s, const GKey *k, uint64_t h, int mode
     const char *why = NULL;
     Bindings B = {0};
     Layout *l = NULL;
-    uint32_t span = binding_span(s->vs);
-    if (gfx_shader_stage(s->vs) != GFX_STAGE_VS || (s->fs && gfx_shader_stage(s->fs) != GFX_STAGE_FS)) why = "stage mismatch";
+    // A geometry stage's bindings follow the vertex stage's in set 0 (gs_offset); in one set the fragment stage's follow
+    // both.
+    uint32_t span = binding_span(s->vs) + (s->gs ? binding_span(s->gs) - 1 : 0);
+    if (gfx_shader_stage(s->vs) != GFX_STAGE_VS || (s->fs && gfx_shader_stage(s->fs) != GFX_STAGE_FS) ||
+        (s->gs && gfx_shader_stage(s->gs) != GFX_STAGE_GS))
+        why = "stage mismatch";
     else if (k->topo_class == 3) why = "patches need tessellation stages, which are not translated";
     else if (P.indep) {
         Bindings F = {0};
-        if (!add_stage(&B, s->vs, 0) || (s->fs && !add_stage(&F, s->fs, 0))) why = "too many bindings";
+        if (!add_stage(&B, s->vs, 0) || (s->gs && !add_stage(&B, s->gs, gs_offset(s))) || (s->fs && !add_stage(&F, s->fs, 0)))
+            why = "too many bindings";
         else if (!(l = layout_pair(&B, &F))) why = "descriptor layout creation failed";
         span = 1;
-    } else if (!add_stage(&B, s->vs, 0) || (s->fs && !add_stage(&B, s->fs, span - 1))) why = "too many bindings";
+    } else if (!add_stage(&B, s->vs, 0) || (s->gs && !add_stage(&B, s->gs, gs_offset(s))) ||
+               (s->fs && !add_stage(&B, s->fs, span - 1)))
+        why = "too many bindings";
     else if (!(l = layout_get(&B))) why = "descriptor layout creation failed";
     char lack[128];
     if (!why && !layout_covers(s, l, span - 1, lack, sizeof lack)) why = lack, l = NULL;
@@ -2372,7 +2470,9 @@ static VkPipeline graphics(const VkPipeState *s, const VkPipeInfo **info, int as
                       : "builds its libraries itself (XC2_PIPE_WAIT=draw)");
     }
     double end = wait_ms ? now_ms() + wait_ms : 0;
-    if (p && p->building && P.gpl && !p->info.pipeline && !p->fast_tried && p->lay) {
+    // A pipeline with a geometry stage has no libraries (lib_keys names vertex and fragment shaders only): it is built
+    // whole, by its job.
+    if (p && p->building && P.gpl && !p->info.pipeline && !p->fast_tried && p->lay && !s->gs) {
         int final = 0, build = wait_ms != 0 && draw_build;
         uint64_t p0 = perf_begin(), t0 = qpc();
         if (build && U.on) {
@@ -2533,7 +2633,9 @@ void vk_pipeline_prewarm(void) {
             dropped++;
             continue;
         }
-        VkPipeState s = r[i].s;
+        VkPipeState s;
+        memset(&s, 0, sizeof s);
+        memcpy(&s, r[i].s, sizeof r[i].s);
         s.vs = vs, s.fs = fs;
         GKey k;
         gkey_fill(&s, &k);

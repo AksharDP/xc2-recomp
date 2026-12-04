@@ -125,11 +125,11 @@ static struct {
     VkBuffer sup_buf;
     VkDeviceSize sup_off;
     int sup_valid;
-    uint8_t c0[3][VK_C0_BYTES];          // last c0 bank per stage (vertex, fragment, compute) and where it lives
-    VkBuffer c0_buf[3];
-    VkDeviceSize c0_off[3];
-    int c0_valid[3];
-    struct { p_bind_buf ssbo[16], ubo[16]; uint32_t dim[3], binst; } c0_in[3];   // what vk_c0_fill read for c0[k]
+    uint8_t c0[4][VK_C0_BYTES];          // last c0 bank per stage (vertex, fragment, compute, geometry) and where it lives
+    VkBuffer c0_buf[4];
+    VkDeviceSize c0_off[4];
+    int c0_valid[4];
+    struct { p_bind_buf ssbo[16], ubo[16]; uint32_t dim[3], binst; } c0_in[4];   // what vk_c0_fill read for c0[k]
     VkPipelineLayout ds_layout;          // graphics layout the sets below were last pushed or bound with
     VkDescriptorSet ds_bound[2];         // allocated set bound per set number (0: none or pushed since)
     VkDescriptorSet ds_last[2];          // last allocated and written set per set number, contents in DS
@@ -751,6 +751,20 @@ static unsigned alpha_test_func(const VkExec *ex) {
     return f && f != NVN_ALPHA_FUNC_ALWAYS && f <= NVN_ALPHA_FUNC_GEQUAL ? f : 0;
 }
 
+static int glow_prim;   // the primitive of the draw being prepared (defined with glow_c4 below)
+
+// The input topology a geometry stage is translated for (GFX_TOPO_*): the draw's primitive reduced to what reaches the
+// stage, as the hardware hands it strips and fans as separate primitives.
+static int gs_topology(int prim) {
+    switch (prim) {
+    case NVN_DRAW_PRIMITIVE_POINTS: return GFX_TOPO_POINTS;
+    case NVN_DRAW_PRIMITIVE_LINES: case NVN_DRAW_PRIMITIVE_LINE_LOOP: case NVN_DRAW_PRIMITIVE_LINE_STRIP: return GFX_TOPO_LINES;
+    case NVN_DRAW_PRIMITIVE_LINES_ADJACENCY: case NVN_DRAW_PRIMITIVE_LINE_STRIP_ADJACENCY: return GFX_TOPO_LINES_ADJ;
+    case NVN_DRAW_PRIMITIVE_TRIANGLES_ADJACENCY: case NVN_DRAW_PRIMITIVE_TRIANGLE_STRIP_ADJACENCY: return GFX_TOPO_TRIANGLES_ADJ;
+    default: return GFX_TOPO_TRIANGLES;
+    }
+}
+
 // The answers of stage st for the slots in mask; the types of other slots stay zero. The instructions do not say whether
 // a texture's or image's format is an integer one (stencil is), so the bound ones do: the shader reads and writes those
 // as integers (tools/xlate/patches/0010).
@@ -765,6 +779,7 @@ static void answers_for(VkExec *ex, int st, const uint8_t *ctl, SlotMask mask, G
         // Zero with the test off: a reference nothing tests must not split the shader cache (the input id hashes it).
         a->alpha_ref = a->alpha_func ? ex->alpha_ref : 0;
     }
+    else if (st == NVN_STAGE_GS) a->in_topology = (uint8_t)gs_topology(glow_prim);   // the draw's primitive
     else
         for (int k = 0; k < 3; k++) {
             uint32_t l;
@@ -834,7 +849,8 @@ static const GfxShader *shader_for(VkExec *ex, int st, int *present, int *pendin
             return set[0].s;
         }
     }
-    int gs = st == NVN_STAGE_VS ? GFX_STAGE_VS : st == NVN_STAGE_FS ? GFX_STAGE_FS : GFX_STAGE_CS;
+    int gs = st == NVN_STAGE_VS ? GFX_STAGE_VS : st == NVN_STAGE_FS ? GFX_STAGE_FS : st == NVN_STAGE_GS ? GFX_STAGE_GS
+           : GFX_STAGE_CS;
     const GfxShader *s = await ? gfx_shader_await(gs, ctl, code, len, &a)
                        : pending && vk_pipeline_async_on() ? gfx_shader_get_async(gs, ctl, code, len, &a, pending)
                                                            : gfx_shader_get(gs, ctl, code, len, NULL, &a);
@@ -852,7 +868,8 @@ static const GfxShader *shader_for(VkExec *ex, int st, int *present, int *pendin
 // ---- descriptors
 
 static int nvn_stage_of(int gfx_stage) {
-    return gfx_stage == GFX_STAGE_VS ? NVN_STAGE_VS : gfx_stage == GFX_STAGE_FS ? NVN_STAGE_FS : NVN_STAGE_CS;
+    return gfx_stage == GFX_STAGE_VS ? NVN_STAGE_VS : gfx_stage == GFX_STAGE_FS ? NVN_STAGE_FS
+         : gfx_stage == GFX_STAGE_GS ? NVN_STAGE_GS : NVN_STAGE_CS;
 }
 
 static VkDescriptorBufferInfo zero_info(uint64_t max) {
@@ -926,7 +943,10 @@ static void c0_table(uint8_t *at, const p_bind_buf b[16]) {
 void vk_c0_fill(uint8_t bank[VK_C0_BYTES], int stage, const p_bind_buf ssbo[16], const p_bind_buf ubo[16],
                 const uint32_t dispatch[3], uint32_t base_instance) {
     memset(bank, 0, VK_C0_BYTES);
-    int base = stage == NVN_STAGE_VS ? 0x110 : stage == NVN_STAGE_FS ? 0x510 : stage == NVN_STAGE_CS ? 0x310 : -1;
+    // The graphics stages' tables are 0x100 apart in hardware stage order (vertex 0x110, fragment 0x510); the geometry
+    // stage's at 0x410 follows that stride, not seen read by a game shader yet.
+    int base = stage == NVN_STAGE_VS ? 0x110 : stage == NVN_STAGE_FS ? 0x510 : stage == NVN_STAGE_CS ? 0x310
+             : stage == NVN_STAGE_GS ? 0x410 : -1;
     if (base < 0) return;
     c0_table(bank + base, ssbo);
     if (stage == NVN_STAGE_CS) {
@@ -949,7 +969,7 @@ static int c0_on(void) {   // XC2_FIX_C0=0: c0 reads zeros instead of the driver
 
 // c0 from replay scratch; a bank equal to the stage's previous one reuses its range, so it costs no copy.
 static VkDescriptorBufferInfo c0_info(VkExec *ex, int st) {
-    int k = st == NVN_STAGE_VS ? 0 : st == NVN_STAGE_FS ? 1 : 2;
+    int k = st == NVN_STAGE_VS ? 0 : st == NVN_STAGE_FS ? 1 : st == NVN_STAGE_GS ? 3 : 2;
     // vk_c0_fill reads the storage slots, and the uniform slots and dispatch size for compute or the base instance for
     // graphics: equal inputs give the same bank, so neither the fill nor the 2 KiB compare is needed.
     typeof(B.c0_in[0]) in;
@@ -2562,7 +2582,13 @@ static int prepare_draw_once(VkExec *ex, int prim, int32_t count, int restart) {
     }
     if (!ex->prog) return warn_once(W_PROGRAM, "a draw without a bound program is skipped"), 0;
     int has_vs, has_fs, vs_wait = 0, fs_wait = 0, memo = shader_memo_on();
-    const GfxShader *vs, *fs;
+    // A program with a geometry stage looks its shaders up every draw: the memo keeps the vertex and fragment ones only,
+    // and the geometry one depends on the primitive too.
+    const uint8_t *gs_ctl, *gs_code;
+    uint32_t gs_len;
+    int has_gs = find_stage(ex->prog, NVN_STAGE_GS, &gs_ctl, &gs_code, &gs_len), gs_wait = 0;
+    if (has_gs) memo = 0;
+    const GfxShader *vs, *fs, *gs = NULL;
     uint32_t gen = memo ? vk_texture_slots_gen() : 0;   // before shader_for, whose lookups may bump it
     if (memo && SM.valid && memo_match(ex, gen, &SM.k)) {
         vs = SM.vs, fs = SM.fs, has_vs = 1, has_fs = SM.has_fs;
@@ -2580,25 +2606,26 @@ static int prepare_draw_once(VkExec *ex, int prim, int32_t count, int restart) {
             memo_key(ex, gen, &SM.k), SM.vs = vs, SM.fs = fs, SM.has_fs = has_fs, SM.valid = 1;
     }
     if (!has_vs) return warn_once(W_NO_VS, "a draw with a program that has no vertex stage is skipped"), 0;
-    // A geometry stage is not translated, so the vertex stage would feed the rasterizer directly. XC2's depth of field
-    // (programs with vertex, geometry and fragment stages) draws one point per 20x20-pixel cell, 96x54 at 1920x1080,
-    // which its geometry stage grows into a quad over the cell; drawn as plain points, each cell got one pixel, a grid
-    // of dots over blurred areas (issue 171). Such a point draw is skipped instead: the blur those draws add stays
-    // missing. Other primitives keep drawing without the stage, as before: no game draw of that kind has been seen.
-    const uint8_t *gs_ctl, *gs_code;
-    uint32_t gs_len;
-    if (prim == NVN_DRAW_PRIMITIVE_POINTS && find_stage(ex->prog, NVN_STAGE_GS, &gs_ctl, &gs_code, &gs_len)) {
-        warn_once(W_GS, "point draws with a geometry stage (program %llu) are skipped: the stage is not translated",
-                  (unsigned long long)ex->prog->serial);
-        if (vk_dump_armed) vk_dump_note("draw skipped (geometry stage): count %d", count);
-        return 0;
+    // XC2's depth of field (programs with vertex, geometry and fragment stages) draws one point per 20x20-pixel cell,
+    // 96x54 at 1920x1080, which its geometry stage grows into a quad over the cell. Without the stage each cell got one
+    // pixel, a grid of dots over blurred areas (issue 171). A draw whose geometry stage cannot run (the device lacks
+    // geometryShader) is skipped instead of drawing without it.
+    if (has_gs) {
+        if (!vk_caps.geometry) {
+            warn_once(W_GS, "draws with a geometry stage (program %llu) are skipped: the device has no geometry shaders",
+                      (unsigned long long)ex->prog->serial);
+            if (vk_dump_armed) vk_dump_note("draw skipped (geometry stage unsupported): count %d", count);
+            return 0;
+        }
+        int present;
+        gs = shader_for(ex, NVN_STAGE_GS, &present, &gs_wait, 0);
     }
     // A draw into a target the previous frame did not render (or into none) waits for a pending shader or pipeline:
     // one-shot draws (volumes and LUTs generated once, later only sampled) would leave their target empty for the
     // session. A draw into per-frame targets is skipped until they are ready and comes back next frame. A draw storing
     // vertices always waits: the game draws from its records whether they were written or not.
     int oneshot = ex->xfb_active ? 1 : -1, skip = pipe_skip_mode();   // -1: not looked up
-    if (vs_wait || fs_wait) {
+    if (vs_wait || fs_wait || gs_wait) {
         if (deterministic) oneshot = 1;   // the replay waits for the translation below, every draw alike
         else if (!(oneshot = oneshot > 0 || !vk_exec_targets_recent(ex, skip >= 1))) {   // skipped until ready
             if (vk_dump_armed) vk_dump_note("draw skipped (shader translating): program %llu", (unsigned long long)ex->prog->serial);
@@ -2607,12 +2634,13 @@ static int prepare_draw_once(VkExec *ex, int prim, int32_t count, int restart) {
         perf_count(PERF_CNT_ONESHOT_WAIT);
         if (vs_wait) vs = shader_for(ex, NVN_STAGE_VS, &has_vs, NULL, 1);
         if (fs_wait) fs = shader_for(ex, NVN_STAGE_FS, &has_fs, NULL, 1);
+        if (gs_wait) gs = shader_for(ex, NVN_STAGE_GS, &has_gs, NULL, 1);
     }
-    if (!vs || (has_fs && !fs)) return 0;
+    if (!vs || (has_fs && !fs) || (has_gs && !gs)) return 0;
     uint32_t fbl = feedback_prepare(ex, fs);
     if (fbl == FB_SKIP) return 0;   // a copy this draw samples could not be had: it is not made (feedback_snapshot)
     VkPipeState s = ex->pipe;
-    s.vs = vs, s.fs = fs;
+    s.vs = vs, s.fs = fs, s.gs = gs;
     draw_vs = vs;
     s.feedback = (uint8_t)((fbl & 0xff ? 1 : 0) | (fbl & 0x100 ? 2 : 0));
     s.prim = (uint8_t)prim;

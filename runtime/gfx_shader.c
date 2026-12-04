@@ -458,7 +458,8 @@ static int reflection_valid(const char *res, uint64_t size) {
     const char *st = strstr(b, "\"stage\"");
     if (!st) return 0;
     st = strchr(st + 7, '"');
-    return st && (!strncmp(st, "\"vs\"", 4) || !strncmp(st, "\"ps\"", 4) || !strncmp(st, "\"cs\"", 4));
+    return st && (!strncmp(st, "\"vs\"", 4) || !strncmp(st, "\"gs\"", 4) || !strncmp(st, "\"ps\"", 4) ||
+                  !strncmp(st, "\"cs\"", 4));
 }
 
 // Every instruction after the header has a word count and the last one ends at the module's end: a module with
@@ -677,7 +678,8 @@ static void reflect(GfxShader *s) {
     const char *js = s->reflection;
     char stage[8];
     json_str(js, js + strlen(js), "stage", stage, sizeof stage);
-    s->stage = !strcmp(stage, "cs") ? GFX_STAGE_CS : !strcmp(stage, "ps") ? GFX_STAGE_FS : GFX_STAGE_VS;
+    s->stage = !strcmp(stage, "cs") ? GFX_STAGE_CS : !strcmp(stage, "ps") ? GFX_STAGE_FS
+             : !strcmp(stage, "gs") ? GFX_STAGE_GS : GFX_STAGE_VS;
     for (int k = 0; k < GFX_RES_KINDS; k++) {
         int count = json_objects(js, kinds[k], NULL, s, k);
         s->res[k] = calloc(count ? count : 1, sizeof *s->res[k]);
@@ -885,7 +887,8 @@ static size_t pack_answers(uint8_t *o, const GfxShaderAnswers *a) {
     for (int i = 0; i < 3; i++) *p++ = (uint8_t)a->local[i], *p++ = (uint8_t)(a->local[i] >> 8);
     put_u32(&p, a->shared_bytes);
     *p++ = (uint8_t)(a->depth_minus_w | a->a2c_dither << 1);   // bit 1 only when set: older keys stay the same
-    *p++ = (uint8_t)(a->alpha_func <= NVN_ALPHA_FUNC_GEQUAL ? a->alpha_func : 0), *p++ = 0;   // 0 = no alpha test
+    *p++ = (uint8_t)(a->alpha_func <= NVN_ALPHA_FUNC_GEQUAL ? a->alpha_func : 0);   // 0 = no alpha test
+    *p++ = a->in_topology;   // geometry stages only: 0 elsewhere, as the byte was before it held this
     memcpy(p, &a->alpha_ref, 4), p += 4;
     return (size_t)(p - o);
 }
@@ -925,6 +928,7 @@ static void mask_answers(const GfxShaderAnswers *a, const UseMask *m, GfxShaderA
     o->a2c_dither = a->a2c_dither;
     o->alpha_func = a->alpha_func <= NVN_ALPHA_FUNC_GEQUAL ? a->alpha_func : 0;
     o->alpha_ref = a->alpha_ref;
+    o->in_topology = a->in_topology;
 }
 
 // The cache key of an input id under the current translator.
@@ -1045,6 +1049,8 @@ static size_t build_request(char *o0, const char *hex, const char *stage, const 
     if (!strcmp(stage, "ps") && a && a->alpha_func && a->alpha_func != NVN_ALPHA_FUNC_ALWAYS &&
         a->alpha_func <= NVN_ALPHA_FUNC_GEQUAL)
         o += sprintf(o, ",\"alpha_test\":{\"op\":%u,\"ref\":%.9g}", a->alpha_func, (double)a->alpha_ref);
+    // A geometry stage's input primitive, from the draw: Ryujinx's InputTopology (GFX_TOPO_* minus 1).
+    if (!strcmp(stage, "gs") && a && a->in_topology) o += sprintf(o, ",\"topology\":%u", a->in_topology - 1u);
     // Transform feedback outputs. Already part of the code hash (the whole control section).
     uint8_t xfb[GFX_XFB_WORDS];
     uint32_t xfb_stride = !strcmp(stage, "vs") ? gfx_shader_xfb(control, xfb) : 0;
@@ -1053,7 +1059,8 @@ static size_t build_request(char *o0, const char *hex, const char *stage, const 
         for (uint32_t i = 0; i < xfb_stride / 4; i++) o += sprintf(o, "%s%u", i ? "," : "", xfb[i]);
         o += sprintf(o, "]}");
     }
-    int si =!strcmp(stage, "vs") ? 0 : !strcmp(stage, "cs") ? 2 : 1;   // gfx_shader_set_host answers
+    // gfx_shader_set_host answers; a geometry stage runs with the vertex stage, pre-rasterization
+    int si = !strcmp(stage, "vs") || !strcmp(stage, "gs") ? 0 : !strcmp(stage, "cs") ? 2 : 1;
     if (!host_f64) o += sprintf(o, ",\"softfloat64\":true");
     if (host_sbuf) o += sprintf(o, ",\"sbuf_align\":%u", host_sbuf);
     if (host_sg[si] != 32) o += sprintf(o, ",\"subgroup\":%u", host_sg[si]);
@@ -1122,7 +1129,8 @@ typedef struct {
 
 static int req_init(Req *r, int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size, const uint8_t *c1,
                     const GfxShaderAnswers *a) {
-    r->stage_name = stage == GFX_STAGE_VS ? "vs" : stage == GFX_STAGE_FS ? "ps" : stage == GFX_STAGE_CS ? "cs" : NULL;
+    r->stage_name = stage == GFX_STAGE_VS ? "vs" : stage == GFX_STAGE_GS ? "gs" : stage == GFX_STAGE_FS ? "ps"
+                  : stage == GFX_STAGE_CS ? "cs" : NULL;
     if (!r->stage_name) return fail("stage is not translated", NULL), 0;
     uint32_t c1_off;
     memcpy(&c1_off, control + 0x700, 4), memcpy(&r->length, control + 0x704, 4);
@@ -1706,7 +1714,9 @@ static void unpack_answers(const uint8_t *p, GfxShaderAnswers *a) {
     a->a2c_dither = *p >> 1 & 1;
     p += 1;
     a->alpha_func = *p <= NVN_ALPHA_FUNC_GEQUAL ? *p : 0;
-    p += 2;
+    p += 1;
+    a->in_topology = *p <= GFX_TOPO_TRIANGLES_ADJ ? *p : 0;
+    p += 1;
     memcpy(&a->alpha_ref, p, 4);
 }
 

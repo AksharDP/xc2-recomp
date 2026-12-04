@@ -49,9 +49,11 @@ typedef struct {                                           // the translator's a
     uint8_t alpha_func;                                    // fs: NVNalphaFunc 1..7 the fixed-function alpha test applies
                                                            // to the fragment's alpha (0/ALWAYS: none), baked into the
                                                            // shader as a discard (Ryujinx's AlphaTestOp, same values)
-    uint8_t alpha_pad;
+    uint8_t in_topology;                                   // gs: GFX_TOPO_* of the primitives the draw feeds it; 0 others
     float alpha_ref;                                       // fs: nvnCommandBufferSetAlphaRef's reference
 } GfxShaderAnswers;
+// Input primitive of a geometry stage (GfxShaderAnswers.in_topology), Ryujinx's InputTopology plus 1.
+enum { GFX_TOPO_POINTS = 1, GFX_TOPO_LINES, GFX_TOPO_LINES_ADJ, GFX_TOPO_TRIANGLES, GFX_TOPO_TRIANGLES_ADJ };
 typedef struct GfxShader GfxShader;                        // SPIR-V words + parsed reflection; owned by the cache
 const GfxShader *gfx_shader_get(int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size,
                                 const uint8_t *c1, const GfxShaderAnswers *a);   // blocks; NULL on failure (counted)
@@ -113,7 +115,7 @@ typedef struct {
     uint8_t separate;           // TEX: texture and sampler handles are separate
 } GfxShaderRes;
 typedef struct { uint8_t type, comps, packed; } GfxShaderIo;   // GFX_TYPE_*, components, 1 with a Component decoration
-int gfx_shader_stage(const GfxShader *s);                   // GFX_STAGE_VS, GFX_STAGE_FS or GFX_STAGE_CS
+int gfx_shader_stage(const GfxShader *s);                   // GFX_STAGE_VS, GFX_STAGE_GS, GFX_STAGE_FS or GFX_STAGE_CS
 int gfx_shader_resources(const GfxShader *s, int kind, const GfxShaderRes **res);   // count of GFX_RES_* kind; array in *res
 // Texture/image slots whose type its translation read; in *texs and *imgs, those whose GFX_TEX_SINT or _UINT it reads.
 uint32_t gfx_shader_slot_mask(const GfxShader *s, uint32_t *texs, uint32_t *imgs);

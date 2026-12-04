@@ -34,6 +34,7 @@ void vk_caps_features(VkPhysicalDeviceFeatures *f) {
     f64_supported = f->shaderFloat64;
     if (env_u32("XC2_VK_NO_FLOAT64", 0)) f->shaderFloat64 = VK_FALSE;
     vk_caps.float64 = f->shaderFloat64;
+    vk_caps.geometry = f->geometryShader;
 }
 
 void vk_caps_driver(VkPhysicalDevice p) {
