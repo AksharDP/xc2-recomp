@@ -52,7 +52,8 @@ typedef struct {                                           // the translator's a
     uint8_t in_topology;                                   // gs: GFX_TOPO_* of the primitives the draw feeds it; 0 others
     float alpha_ref;                                       // fs: nvnCommandBufferSetAlphaRef's reference
 } GfxShaderAnswers;
-// Input primitive of a geometry stage (GfxShaderAnswers.in_topology), Ryujinx's InputTopology plus 1.
+// Input primitive of a geometry stage (GfxShaderAnswers.in_topology): the enum InputTopology of Ryujinx
+// (src/Ryujinx.Graphics.Shader/InputTopology.cs) plus 1, so 0 stays "no geometry stage".
 enum { GFX_TOPO_POINTS = 1, GFX_TOPO_LINES, GFX_TOPO_LINES_ADJ, GFX_TOPO_TRIANGLES, GFX_TOPO_TRIANGLES_ADJ };
 typedef struct GfxShader GfxShader;                        // SPIR-V words + parsed reflection; owned by the cache
 const GfxShader *gfx_shader_get(int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size,

@@ -1501,8 +1501,10 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
     uint64_t sw;
     const uint32_t *scode = gfx_shader_spirv(s->vs, &sw);   // vcode may be a patched copy that is freed by now
     pin_subgroup32(&stages[0], &rqv, scode, sw);
-    if (s->fs) pin_subgroup32(&stages[1], &rqf, gfx_shader_spirv(s->fs, &sw), sw);
-    if (s->gs) pin_subgroup32(&stages[2], &rqg, gfx_shader_spirv(s->gs, &sw), sw);
+    // The words are fetched before the call: as arguments of the same call, gfx_shader_spirv's write of sw and the read
+    // of sw are unsequenced, so the scan could get the previous stage's length.
+    if (s->fs) scode = gfx_shader_spirv(s->fs, &sw), pin_subgroup32(&stages[1], &rqf, scode, sw);
+    if (s->gs) scode = gfx_shader_spirv(s->gs, &sw), pin_subgroup32(&stages[2], &rqg, scode, sw);
     uint32_t nstages = 1;
     if (s->fs) nstages++;
     if (s->gs) stages[nstages++] = stages[2];   // packed: no fragment stage leaves slot 1 free

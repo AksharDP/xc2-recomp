@@ -119,9 +119,11 @@ static class SwshXlate
                     alphaOp = (AlphaTestOp)opv;
                 if (at["ref"] is JsonValue arf) arf.TryGetValue<float>(out alphaRef);
             }
-            // "topology": a geometry stage's input primitive, Ryujinx's InputTopology (0 points, 1 lines, 2 lines with
-            // adjacency, 3 triangles, 4 triangles with adjacency), from the draw (gfx_shader.c build_request). It sets the
-            // input arrays' size and the stage's input execution mode; other stages ignore it.
+            // "topology": a geometry stage's input primitive as the enum InputTopology of Ryujinx
+            // (src/Ryujinx.Graphics.Shader/InputTopology.cs: 0 points, 1 lines, 2 lines with adjacency, 3 triangles,
+            // 4 triangles with adjacency), from the draw (gfx_shader.c build_request). Ryujinx's SPIR-V generator
+            // (CodeGen/Spirv/Declarations.cs, CodeGen/Spirv/SpirvGenerator.cs) sizes the input arrays and sets the
+            // input execution mode from it; other stages ignore it.
             InputTopology topology = _job["topology"] is JsonValue tv && tv.TryGetValue<int>(out int ti) && ti >= 0 && ti <= 4
                 ? (InputTopology)ti : InputTopology.Triangles;
             // Early depth tests would write depth for fragments the alpha test then discards, so they stay off while it tests.

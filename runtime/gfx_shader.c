@@ -1049,7 +1049,9 @@ static size_t build_request(char *o0, const char *hex, const char *stage, const 
     if (!strcmp(stage, "ps") && a && a->alpha_func && a->alpha_func != NVN_ALPHA_FUNC_ALWAYS &&
         a->alpha_func <= NVN_ALPHA_FUNC_GEQUAL)
         o += sprintf(o, ",\"alpha_test\":{\"op\":%u,\"ref\":%.9g}", a->alpha_func, (double)a->alpha_ref);
-    // A geometry stage's input primitive, from the draw: Ryujinx's InputTopology (GFX_TOPO_* minus 1).
+    // A geometry stage's input primitive, from the draw: the enum InputTopology of Ryujinx
+    // (src/Ryujinx.Graphics.Shader/InputTopology.cs), which is GFX_TOPO_* minus 1; tools/xlate/Program.cs
+    // QueryGraphicsState reads it.
     if (!strcmp(stage, "gs") && a && a->in_topology) o += sprintf(o, ",\"topology\":%u", a->in_topology - 1u);
     // Transform feedback outputs. Already part of the code hash (the whole control section).
     uint8_t xfb[GFX_XFB_WORDS];
