@@ -320,8 +320,9 @@ bin/                  xc2_xlate, ninja, libSDL3.so.0
 
 [RecompLauncher](https://recomplauncher.com) installs this setup from the GitHub release and runs it for the player.
 `recomplauncher.json` sits at the top of the zip and at the root of the AppImage (`tools/make_release.py`
-`build_sources`). It asks the player for the base game, the update, the add-on content and `prod.keys` (the launcher
-keeps its own copy of the keys), then runs the setup without a window:
+`build_sources`). It asks the player for the base game, the update, the add-on content and `prod.keys` (a file
+picked for this game, asked for while an XCI or NSP is picked; RecompLauncher 0.95 and later), then runs the setup
+without a window:
 
 ```
 python\python.exe -m installer --progress-lines --base=... --update=... --keys=... --dlc=... --dest=<release folder>\game
