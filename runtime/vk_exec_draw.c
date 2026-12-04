@@ -2583,12 +2583,13 @@ static int prepare_draw_once(VkExec *ex, int prim, int32_t count, int restart) {
     // A geometry stage is not translated, so the vertex stage would feed the rasterizer directly. XC2's depth of field
     // (programs with vertex, geometry and fragment stages) draws one point per 20x20-pixel cell, 96x54 at 1920x1080,
     // which its geometry stage grows into a quad over the cell; drawn as plain points, each cell got one pixel, a grid
-    // of dots over blurred areas (issue 171). Such a draw is skipped instead: the blur those draws add stays missing.
+    // of dots over blurred areas (issue 171). Such a point draw is skipped instead: the blur those draws add stays
+    // missing. Other primitives keep drawing without the stage, as before: no game draw of that kind has been seen.
     const uint8_t *gs_ctl, *gs_code;
     uint32_t gs_len;
-    if (find_stage(ex->prog, NVN_STAGE_GS, &gs_ctl, &gs_code, &gs_len)) {
-        warn_once(W_GS, "draws with a geometry stage (program %llu, primitive %d) are skipped: the stage is not translated",
-                  (unsigned long long)ex->prog->serial, prim);
+    if (prim == NVN_DRAW_PRIMITIVE_POINTS && find_stage(ex->prog, NVN_STAGE_GS, &gs_ctl, &gs_code, &gs_len)) {
+        warn_once(W_GS, "point draws with a geometry stage (program %llu) are skipped: the stage is not translated",
+                  (unsigned long long)ex->prog->serial);
         if (vk_dump_armed) vk_dump_note("draw skipped (geometry stage): count %d", count);
         return 0;
     }
