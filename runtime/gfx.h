@@ -76,7 +76,8 @@ uint32_t gfx_shader_xfb(const uint8_t *control, uint8_t words[GFX_XFB_WORDS]);
 #define GFX_CENSUS_DIR "build/v301/shaders"
 void gfx_shader_counts(uint64_t *keys, uint64_t *translated);   // distinct keys in memory, translations done (XC2_TRACE=perf)
 // Translator answers for this device (vk_caps.c): shaderFloat64, storage offset rounding, subgroup size per vs/fs/cs.
-void gfx_shader_set_host(int float64, uint32_t sbuf_align, const uint32_t subgroup[3], uint32_t gather_bits);
+// subgroup: the lane count each stage runs at (vertex, fragment, compute, geometry)
+void gfx_shader_set_host(int float64, uint32_t sbuf_align, const uint32_t subgroup[4], uint32_t gather_bits);
 const uint8_t *gfx_shader_key(const GfxShader *s);          // the 32-byte cache key (stable while the translator is)
 const uint8_t *gfx_shader_input_id(const GfxShader *s);     // the 32-byte input id (stable across translators)
 // By input id from memory or disk; xlate 1 also translates it from its stored inputs. NULL if absent.
