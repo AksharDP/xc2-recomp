@@ -59,6 +59,7 @@ typedef struct {
     int amd;                           // an AMD GPU (vendor 0x1002), any driver
     int amd_sc;                        // AMD's Windows driver branch for RDNA 1 and 2 ("AMD proprietary shader compiler")
     int nvidia;                        // an NVIDIA GPU (vendor 0x10de), any driver
+    int geometry;                      // geometryShader enabled; 0: draws with a geometry stage are skipped
 } VkCaps;
 extern VkCaps vk_caps;
 void vk_caps_driver(VkPhysicalDevice p);             // first, before vkCreateDevice: vk_caps.amd, amd_sc, nvidia
@@ -533,6 +534,9 @@ typedef struct VkPipeState {
     ds_st ds;
     uint32_t vattr[16];                    // OP_BIND_VATTR: va_st words; attribute i feeds vertex shader Location i
     vs_st vstream[16];                     // OP_BIND_VSTREAM
+    // Last, so pipeline-keys.bin records (vk_pipeline.c KeyRec) keep the bytes before it: pipelines with a geometry
+    // stage are not recorded.
+    const GfxShader *gs;                   // geometry stage; NULL: none
 } VkPipeState;
 void vk_pipe_state_defaults(VkPipeState *s);   // NVN defaults of every state object (shaders and formats left 0)
 enum { VK_PIPE_SUPPORT = GFX_RES_KINDS };      // VkPipeBinding.kind of the support buffer

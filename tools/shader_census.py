@@ -47,7 +47,7 @@ SPIRV_VAL = Path(r'C:\msys64\ucrt64\bin\spirv-val.exe') if os.name == 'nt' else 
 ZSTD = b'\x28\xb5\x2f\xfd'
 # NVN program control section magic, u32 0x98761234 (d2r-mobile dm/gfx/tools/shader_map.py)
 CONTROL_MAGIC = b'\x34\x12\x76\x98'
-STAGE_IDS = {0: 'vs', 1: 'ps', 5: 'cs'}
+STAGE_IDS = {0: 'vs', 1: 'ps', 2: 'gs', 5: 'cs'}   # NVN stage ids (control+0x714); 3, 4 tessellation: not translated
 MAX_WORKERS = 20
 
 
@@ -97,7 +97,8 @@ def bnsh_shaders(data):
     for i in range(count):
         program = struct.unpack_from('<Q', data, variations + i * 64 + 16)[0]
         checked(data, program, 56)
-        for stage, relative in [('vs', 8), ('ps', 40), ('cs', 48)]:
+        # The program's stage pointers in NVN order: vertex 8, hull 16, domain 24, geometry 32, pixel 40, compute 48.
+        for stage, relative in [('vs', 8), ('gs', 32), ('ps', 40), ('cs', 48)]:
             offset = struct.unpack_from('<Q', data, program + relative)[0]
             if not offset:
                 continue
@@ -111,7 +112,7 @@ def bnsh_shaders(data):
                 raise ValueError('NVN control section without its magic')
             c1, length = struct.unpack_from('<II', control, 0x700)
             actual = struct.unpack_from('<I', control, 0x714)[0]
-            if actual != {'vs': 0, 'ps': 1, 'cs': 5}[stage] or not 0 <= c1 <= length <= len(code) or not length:
+            if actual != {'vs': 0, 'ps': 1, 'gs': 2, 'cs': 5}[stage] or not 0 <= c1 <= length <= len(code) or not length:
                 raise ValueError('invalid NVN shader bounds or stage')
             yield digest(control + code[:length]), stage, control, code[:length]
 

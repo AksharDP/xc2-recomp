@@ -6,7 +6,7 @@
 //   xc2_xlate --serve              one request per stdin line: {"job": {...}, "out": "<dir>"}; one reply line per request:
 //                                   "ok <key>" or "fail <key> <message>"; a malformed line gets "fail ? <message>" and the loop continues.
 //   xc2_xlate <jobs.json> <outdir> batch mode: a JSON array of jobs, prints a summary, exit 1 if any failed.
-//   job: { "key", "stage": "vs|ps|cs", "code": path (graphics = 0x50-byte SPH + instructions, compute = instructions), "c1": hex,
+//   job: { "key", "stage": "vs|gs|ps|cs", "topology": int (gs), "code": path (graphics = 0x50-byte SPH + instructions, compute = instructions), "c1": hex,
 //          "tex": {slot: type}, "texint": {slot: sint|uint}, "img": {slot: {type, fmt}}, "imgint": {slot: sint|uint},
 //          "attr": {loc: float|sint|uint}, "fout": {idx: float|sint|uint},
 //          "local": [x, y, z], "shared": bytes, "debug": bool, "reduced": bool, "softfloat64": bool,
@@ -119,8 +119,15 @@ static class SwshXlate
                     alphaOp = (AlphaTestOp)opv;
                 if (at["ref"] is JsonValue arf) arf.TryGetValue<float>(out alphaRef);
             }
+            // "topology": a geometry stage's input primitive as the enum InputTopology of Ryujinx
+            // (src/Ryujinx.Graphics.Shader/InputTopology.cs: 0 points, 1 lines, 2 lines with adjacency, 3 triangles,
+            // 4 triangles with adjacency), from the draw (gfx_shader.c build_request). Ryujinx's SPIR-V generator
+            // (CodeGen/Spirv/Declarations.cs, CodeGen/Spirv/SpirvGenerator.cs) sizes the input arrays and sets the
+            // input execution mode from it; other stages ignore it.
+            InputTopology topology = _job["topology"] is JsonValue tv && tv.TryGetValue<int>(out int ti) && ti >= 0 && ti <= 4
+                ? (InputTopology)ti : InputTopology.Triangles;
             // Early depth tests would write depth for fragments the alpha test then discards, so they stay off while it tests.
-            return new GpuGraphicsState(earlyZ && alphaOp == AlphaTestOp.Always, InputTopology.Triangles, false, TessPatchType.Triangles, TessSpacing.EqualSpacing,
+            return new GpuGraphicsState(earlyZ && alphaOp == AlphaTestOp.Always, topology, false, TessPatchType.Triangles, TessSpacing.EqualSpacing,
                 a2c, a2c, false, depthMinusW, false, 1f, alphaOp, alphaRef, attr, false, fout, false,
                 false /* 不做 Y 取反 | no Y flip */, true /* 原点左上 | origin upper-left */, false);
         }

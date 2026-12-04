@@ -49,9 +49,12 @@ typedef struct {                                           // the translator's a
     uint8_t alpha_func;                                    // fs: NVNalphaFunc 1..7 the fixed-function alpha test applies
                                                            // to the fragment's alpha (0/ALWAYS: none), baked into the
                                                            // shader as a discard (Ryujinx's AlphaTestOp, same values)
-    uint8_t alpha_pad;
+    uint8_t in_topology;                                   // gs: GFX_TOPO_* of the primitives the draw feeds it; 0 others
     float alpha_ref;                                       // fs: nvnCommandBufferSetAlphaRef's reference
 } GfxShaderAnswers;
+// Input primitive of a geometry stage (GfxShaderAnswers.in_topology): the enum InputTopology of Ryujinx
+// (src/Ryujinx.Graphics.Shader/InputTopology.cs) plus 1, so 0 stays "no geometry stage".
+enum { GFX_TOPO_POINTS = 1, GFX_TOPO_LINES, GFX_TOPO_LINES_ADJ, GFX_TOPO_TRIANGLES, GFX_TOPO_TRIANGLES_ADJ };
 typedef struct GfxShader GfxShader;                        // SPIR-V words + parsed reflection; owned by the cache
 const GfxShader *gfx_shader_get(int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size,
                                 const uint8_t *c1, const GfxShaderAnswers *a);   // blocks; NULL on failure (counted)
@@ -73,7 +76,8 @@ uint32_t gfx_shader_xfb(const uint8_t *control, uint8_t words[GFX_XFB_WORDS]);
 #define GFX_CENSUS_DIR "build/v301/shaders"
 void gfx_shader_counts(uint64_t *keys, uint64_t *translated);   // distinct keys in memory, translations done (XC2_TRACE=perf)
 // Translator answers for this device (vk_caps.c): shaderFloat64, storage offset rounding, subgroup size per vs/fs/cs.
-void gfx_shader_set_host(int float64, uint32_t sbuf_align, const uint32_t subgroup[3], uint32_t gather_bits);
+// subgroup: the lane count each stage runs at (vertex, fragment, compute, geometry)
+void gfx_shader_set_host(int float64, uint32_t sbuf_align, const uint32_t subgroup[4], uint32_t gather_bits);
 const uint8_t *gfx_shader_key(const GfxShader *s);          // the 32-byte cache key (stable while the translator is)
 const uint8_t *gfx_shader_input_id(const GfxShader *s);     // the 32-byte input id (stable across translators)
 // By input id from memory or disk; xlate 1 also translates it from its stored inputs. NULL if absent.
@@ -113,7 +117,7 @@ typedef struct {
     uint8_t separate;           // TEX: texture and sampler handles are separate
 } GfxShaderRes;
 typedef struct { uint8_t type, comps, packed; } GfxShaderIo;   // GFX_TYPE_*, components, 1 with a Component decoration
-int gfx_shader_stage(const GfxShader *s);                   // GFX_STAGE_VS, GFX_STAGE_FS or GFX_STAGE_CS
+int gfx_shader_stage(const GfxShader *s);                   // GFX_STAGE_VS, GFX_STAGE_GS, GFX_STAGE_FS or GFX_STAGE_CS
 int gfx_shader_resources(const GfxShader *s, int kind, const GfxShaderRes **res);   // count of GFX_RES_* kind; array in *res
 // Texture/image slots whose type its translation read; in *texs and *imgs, those whose GFX_TEX_SINT or _UINT it reads.
 uint32_t gfx_shader_slot_mask(const GfxShader *s, uint32_t *texs, uint32_t *imgs);
