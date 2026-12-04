@@ -38,6 +38,7 @@
 #define SUPPORT_BYTES 1408u   // Ryujinx SupportBuffer (std140): alpha_test, is_bgra[8], viewport_inverse, viewport_size, ...
 #define NVN_STAGE_VS 0
 #define NVN_STAGE_FS 1
+#define NVN_STAGE_GS 2
 #define NVN_STAGE_CS 5
 #define ONESHOT_WAIT_MS 30000u   // prepare_draw: how long a one-shot draw waits for its pipeline before it is skipped
 #define DET_WAIT_MS 600000u      // deterministic mode (vk_exec_deterministic): how long a draw waits for its pipeline
@@ -47,8 +48,8 @@
 static int deterministic;
 void vk_exec_deterministic(int on) { deterministic = on != 0; }
 
-enum { W_PROGRAM, W_SHADER, W_PIPELINE, W_NO_VS, W_INDEX, W_UB, W_BIND, W_SSBO_ALIGN, W_SSBO_SLOT, W_RESTART, W_INDIRECT, W_XFB, W_FB_STORE,
-       W_COUNT };
+enum { W_PROGRAM, W_SHADER, W_PIPELINE, W_NO_VS, W_GS, W_INDEX, W_UB, W_BIND, W_SSBO_ALIGN, W_SSBO_SLOT, W_RESTART, W_INDIRECT, W_XFB,
+       W_FB_STORE, W_COUNT };
 
 static void warn_once(int key, const char *fmt, ...) {
     static volatile int32_t seen[W_COUNT];
@@ -2579,6 +2580,18 @@ static int prepare_draw_once(VkExec *ex, int prim, int32_t count, int restart) {
             memo_key(ex, gen, &SM.k), SM.vs = vs, SM.fs = fs, SM.has_fs = has_fs, SM.valid = 1;
     }
     if (!has_vs) return warn_once(W_NO_VS, "a draw with a program that has no vertex stage is skipped"), 0;
+    // A geometry stage is not translated, so the vertex stage would feed the rasterizer directly. XC2's depth of field
+    // (programs with vertex, geometry and fragment stages) draws one point per 20x20-pixel cell, 96x54 at 1920x1080,
+    // which its geometry stage grows into a quad over the cell; drawn as plain points, each cell got one pixel, a grid
+    // of dots over blurred areas (issue 171). Such a draw is skipped instead: the blur those draws add stays missing.
+    const uint8_t *gs_ctl, *gs_code;
+    uint32_t gs_len;
+    if (find_stage(ex->prog, NVN_STAGE_GS, &gs_ctl, &gs_code, &gs_len)) {
+        warn_once(W_GS, "draws with a geometry stage (program %llu, primitive %d) are skipped: the stage is not translated",
+                  (unsigned long long)ex->prog->serial, prim);
+        if (vk_dump_armed) vk_dump_note("draw skipped (geometry stage): count %d", count);
+        return 0;
+    }
     // A draw into a target the previous frame did not render (or into none) waits for a pending shader or pipeline:
     // one-shot draws (volumes and LUTs generated once, later only sampled) would leave their target empty for the
     // session. A draw into per-frame targets is skipped until they are ready and comes back next frame. A draw storing
