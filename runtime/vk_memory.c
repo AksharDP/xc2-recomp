@@ -3073,11 +3073,20 @@ void vk_mem_shutdown(void) {
 }
 
 // ---- crash report (crash.c)
-// Which pool holds guest address a, and how the GPU sees its bytes. Takes pool_lock only when it is free at once: the
-// crashed thread, or one stopped meanwhile, may hold it. 0 when no pool holds a.
+// Which pool holds guest address a, and how the GPU sees its bytes. 0 when no pool holds a. The crashed thread, or one
+// stopped meanwhile, may hold pool_lock exclusively: after 200 ms without it the pools are not read at all (a writer
+// may be moving the index or freeing a record, and a fault here would cut the report short), and out says so.
 int vk_mem_describe(uint64_t a, char *out, size_t n) {
     if (!vk_ctx() || !n) return 0;
-    int locked = plat_mutex_trylock_shared(&pool_lock);
+    static int gave_up;   // a report describes many addresses: after one wait, the others try once
+    int locked = 0;
+    uint64_t until = plat_now_ns() + (gave_up ? 0 : 200000000ull);
+    while (!(locked = plat_mutex_trylock_shared(&pool_lock)) && plat_now_ns() < until) plat_sleep_ms(1);
+    if (!locked) {
+        gave_up = 1;
+        snprintf(out, n, "NVN pools not read: their lock is held (by this thread or a stopped one)");
+        return 1;
+    }
     const pidx_ent *e = pidx_find(&pool_index, (uintptr_t)a, 1);
     int found = 0;
     if (e && e->buf) {
@@ -3096,6 +3105,6 @@ int vk_mem_describe(uint64_t a, char *out, size_t n) {
                  r->bufbound ? ", bound as a buffer" : "");
         found = 1;
     }
-    if (locked) plat_mutex_unlock_shared(&pool_lock);
+    plat_mutex_unlock_shared(&pool_lock);
     return found;
 }

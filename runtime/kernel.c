@@ -1456,15 +1456,17 @@ void kern_threads_dump(RtLineFn out, void *ctx, int crash) {
     static const char *const st[S_N] = {"off", "run", "core", "host", "sleep", "sync", "condvar", "lock", "address"};
     const Sink s = {out, ctx};
     char d[128];
-    // A crash report must not wait forever on a lock its own thread, or a stopped one, holds: it reads without it.
-    int locked = 1;
-    if (crash) {
-        locked = 0;
-        for (int i = 0; i < 200 && !(locked = plat_mutex_trylock(&G)); i++) plat_sleep_ms(1);
-        if (!locked) sinkf(&s, "the kernel lock is held (by this thread or a stopped one): read without it");
-    } else {
-        lock();
+    // No dump waits forever on the kernel lock: the thread that holds it may be the one that crashed, or the one that
+    // hangs. A crash report reads without it after 200 ms (the process ends after it anyway); a hang dump, which the
+    // game goes on after, gives up after 2 s instead, as the threads may change under it.
+    int locked = 0;
+    uint64_t until = plat_now_ns() + (crash ? 200 : 2000) * 1000000ull;   // by time: a 1 ms sleep can take 15
+    while (!(locked = plat_mutex_trylock(&G)) && plat_now_ns() < until) plat_sleep_ms(1);
+    if (!locked && !crash) {
+        sinkf(&s, "the kernel lock was held for 2 s (a thread that holds it may be the one that hangs): no thread list");
+        return;
     }
+    if (!locked) sinkf(&s, "the kernel lock is held (by this thread or a stopped one): read without it");
     int n = 0;
     for (RtThread *t = g_all; t && n < 256; t = t->all, n++) {
         if (t->exited) continue;

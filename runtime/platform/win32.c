@@ -661,12 +661,21 @@ void plat_thread_name(char *out, size_t cap) {
     }
 }
 
-// Walks a stack from cx through the modules' unwind tables (a function without one is a leaf: its return address is
-// on top of the stack). Stops at an unreadable stack slot rather than faulting inside the crash report.
-static int unwind_from(CONTEXT cx, uintptr_t *out, int max) {
-    int n = 0;
-    while (n < max && cx.Rip) {
-        out[n++] = (uintptr_t)cx.Rip;
+// The crash whose stack crash_fill is walking on this thread. RtlVirtualUnwind reads the stack with no fault guard (this
+// clang has no __try): a fault inside the walk reports that crash with the frames found so far (crash_veh, crash_top),
+// not the fault in ntdll, and does not walk again.
+static _Thread_local PlatCrash *t_unwinding;
+
+// Walks the calling thread's stack from cx through the modules' unwind tables (a function without one is a leaf: its
+// return address is on top of the stack) into out, *n frames so far. Stops at a stack pointer, or a frame register
+// that a function's unwind data reads the frame through, outside the thread's stack, which a corrupt stack gives.
+static void unwind_from(CONTEXT cx, uintptr_t *out, int max, int *n) {
+    ULONG_PTR lo = 0, hi = 0;
+    GetCurrentThreadStackLimits(&lo, &hi);
+    *n = 0;
+    while (*n < max && cx.Rip) {
+        if (cx.Rsp < lo || cx.Rsp + 8 > hi || (cx.Rsp & 7)) break;
+        out[(*n)++] = (uintptr_t)cx.Rip;
         DWORD64 img = 0;
         PRUNTIME_FUNCTION f = RtlLookupFunctionEntry(cx.Rip, &img, NULL);
         if (!f) {
@@ -676,12 +685,19 @@ static int unwind_from(CONTEXT cx, uintptr_t *out, int max) {
             cx.Rsp += 8;
             continue;
         }
+        // UNWIND_INFO: byte 1 is the prologue's size, byte 3 holds the frame register (low 4 bits, 0 none), numbered as
+        // CONTEXT's Rax..R15, which the unwind reads the frame through once the prologue has set it.
+        const uint8_t *ui = (const uint8_t *)(uintptr_t)(img + f->UnwindData);
+        uint8_t freg = ui[3] & 15;
+        if (freg && cx.Rip - img - f->BeginAddress >= ui[1]) {
+            DWORD64 v = (&cx.Rax)[freg];
+            if (v < lo || v >= hi) break;
+        }
         void *hd;
         DWORD64 frame, sp = cx.Rsp;
         RtlVirtualUnwind(UNW_FLAG_NHANDLER, img, cx.Rip, f, &cx, &hd, &frame, NULL);
         if (cx.Rsp <= sp) break;   // no progress: a corrupt stack
     }
-    return n;
 }
 
 int plat_backtrace(uintptr_t *out, int max) {
@@ -697,10 +713,19 @@ static void crash_fill(PlatCrash *c, EXCEPTION_POINTERS *ep) {
                            x->R10, x->R11, x->R12, x->R13, x->R14, x->R15, x->EFlags};
     for (int i = 0; i < 17; i++) c->regs[i] = r[i];
     c->has_regs = 1;
-    c->nframes = unwind_from(*x, c->frames, PLAT_CRASH_FRAMES);
     c->os = ep;
     if (c->code == EXCEPTION_ACCESS_VIOLATION && ep->ExceptionRecord->NumberParameters >= 2)
         c->access = (int)ep->ExceptionRecord->ExceptionInformation[0], c->addr = ep->ExceptionRecord->ExceptionInformation[1];
+    t_unwinding = c;
+    unwind_from(*x, c->frames, PLAT_CRASH_FRAMES, &c->nframes);
+    t_unwinding = NULL;
+}
+
+// A fault inside crash_fill's walk: the crash it was filling in, ready but for the frames not found; NULL otherwise.
+static PlatCrash *crash_in_walk(void) {
+    PlatCrash *c = t_unwinding;
+    t_unwinding = NULL;
+    return c;
 }
 
 static const char *crash_what(DWORD code) {
@@ -716,6 +741,11 @@ static LONG CALLBACK crash_veh(EXCEPTION_POINTERS *ep) {
     DWORD code = ep->ExceptionRecord->ExceptionCode;
     const char *what = crash_what(code);
     if (!what) return EXCEPTION_CONTINUE_SEARCH;
+    PlatCrash *first = crash_in_walk();
+    if (first) {
+        crash_fn(first);
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
     uintptr_t rip = (uintptr_t)ep->ContextRecord->Rip;
     MODULEINFO mi;
     if (!GetModuleInformation(GetCurrentProcess(), GetModuleHandleW(NULL), &mi, sizeof mi) ||
@@ -729,6 +759,11 @@ static LONG CALLBACK crash_veh(EXCEPTION_POINTERS *ep) {
 
 // The last chance: an exception nothing handled, in any module (a driver, the C++ runtime, a system DLL).
 static LONG WINAPI crash_top(EXCEPTION_POINTERS *ep) {
+    PlatCrash *first = crash_in_walk();
+    if (first) {
+        crash_fn(first);
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
     DWORD code = ep->ExceptionRecord->ExceptionCode;
     const char *what = crash_what(code);
     static char other[48];

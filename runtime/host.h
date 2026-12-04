@@ -267,7 +267,8 @@ void kern_core_diag_frame(uint64_t frame, uint64_t interval_ns);   // perf_prese
 void kern_sched_report(uint64_t frame);                    // XC2_TRACE=sched: per-thread time split, on present
 void kern_hang_dump(void);                                 // XC2_HANG_DUMP: every guest thread's wait and call chain
 // The same dump line by line into out (no prefix, no newline). crash: the caller may hold the kernel lock or have
-// stopped a thread that does, so the dump reads without it when it is not free within 200 ms.
+// stopped a thread that does, so the dump reads without it when it is not free within 200 ms; otherwise the dump gives
+// up when the lock is not free within 2 s (a hang may hold it).
 typedef void (*RtLineFn)(void *ctx, const char *line);
 void kern_threads_dump(RtLineFn out, void *ctx, int crash);
 uint32_t kern_handle_new(int kind, void *obj);             // kind: KERN_SESSION or KERN_TMEM (ipc.c)

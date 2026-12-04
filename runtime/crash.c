@@ -16,8 +16,8 @@
 // A minidump (Windows) goes beside it, logs/crash-<time>.dmp, unless XC2_CRASH_DUMP=0: the thread stacks and the
 // memory they point at, for a debugger with this build's xc2.exe. The ten newest reports and dumps are kept.
 //
-// Only one thread reports: another thread that crashes meanwhile waits for the process to end, and a fault inside the
-// report itself writes the file with what it has and ends the process.
+// Only one thread reports: another thread that crashes meanwhile waits for the process to end (or, behind a hang report,
+// for that report to end), and a fault inside the report itself writes the file with what it has and ends the process.
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,7 +41,8 @@ static char rep[REPORT_CAP];
 static size_t rep_n;
 static char rep_path[PLAT_PATH_MAX * 3], dump_path[PLAT_PATH_MAX * 3];
 static int rep_written;
-static volatile uint32_t rep_owner;   // host thread id of the reporting thread, 0 while none
+static volatile uint32_t rep_owner;   // host thread id of the reporting thread, 0 while none; | REP_HANG for a hang
+#define REP_HANG 0x80000000u          // report, which returns (thread ids stay below it)
 static volatile uint64_t last_frame, last_frame_ns;
 
 // ---- output: the log as it goes, and the buffer for the file
@@ -275,29 +276,36 @@ static void prune(const char *dir, const char *prefix, const char *ext) {
     }
 }
 
-// The file: the report, the log's last bytes, its first bytes. The log copies end with the report itself (it went to
-// the log as it was written), which the file holds already: those bytes are cut.
+// The log as it was when the report started (log_snap, from header): the report goes to the log too, and other threads
+// may go on logging while it is written, so the copy is taken before its first line.
+static char log_head[HEAD_CAP], log_tail[TAIL_CAP];
+static size_t log_hn, log_tn;
+static uint64_t log_total;
+
+static void log_snap(void) {
+    log_total = rt_log_copy(log_head, sizeof log_head, &log_hn, log_tail, sizeof log_tail, &log_tn);
+}
+
+// The file: the report, the log's last bytes before it, its first bytes.
 static void write_file(void) {
     if (rep_written || !rep_path[0]) return;
     rep_written = 1;
-    static char head[HEAD_CAP], tail[TAIL_CAP], file[REPORT_CAP + HEAD_CAP + TAIL_CAP + 512];
-    size_t hn = 0, tn = 0, at = 0;
-    uint64_t total = rt_log_copy(head, sizeof head, &hn, tail, sizeof tail, &tn);
+    static char file[REPORT_CAP + HEAD_CAP + TAIL_CAP + 512];
+    size_t at = 0;
     memcpy(file, rep, rep_n);
     at = rep_n;
-    size_t own = rep_n < tn ? rep_n : tn;
-    if (total <= tn) {   // the tail holds the whole log
+    if (log_total <= log_tn) {   // the tail holds the whole log
         at += (size_t)snprintf(file + at, 256, "\n==== the whole log before the report ====\n");
-        memcpy(file + at, tail, tn - own);
-        at += tn - own;
-    } else {             // the lines before the report, then the start-up lines (settings, GPU, mods)
+        memcpy(file + at, log_tail, log_tn);
+        at += log_tn;
+    } else {                     // the lines before the report, then the start-up lines (settings, GPU, mods)
         at += (size_t)snprintf(file + at, 256, "\n==== the log's last %zu KiB before the report (of %llu KiB logged) "
-                               "====\n", (tn - own) >> 10, (unsigned long long)(total >> 10));
-        memcpy(file + at, tail, tn - own);
-        at += tn - own;
-        at += (size_t)snprintf(file + at, 256, "\n==== the log's first %zu KiB ====\n", hn >> 10);
-        memcpy(file + at, head, hn);
-        at += hn;
+                               "====\n", log_tn >> 10, (unsigned long long)(log_total >> 10));
+        memcpy(file + at, log_tail, log_tn);
+        at += log_tn;
+        at += (size_t)snprintf(file + at, 256, "\n==== the log's first %zu KiB ====\n", log_hn >> 10);
+        memcpy(file + at, log_head, log_hn);
+        at += log_hn;
     }
     if (!plat_file_write(rep_path, file, at)) {
         rt_logf("crash report: cannot write %s\n", rep_path);
@@ -315,6 +323,7 @@ static void section(const char *name) { outf("---- %s\n", name); }
 
 // prefix: "crash" or "hang", the files' names.
 static void header(const char *kind, const char *prefix) {
+    log_snap();
     struct tm t;
     plat_local_time(&t);
     char dir[PLAT_PATH_MAX * 3], stamp[32];
@@ -525,14 +534,21 @@ static void report(const PlatCrash *x, const char *fatal) {
     write_file();
 }
 
-// 1 when this thread may report; never returns on another thread while one reports, nor on a fault in the report.
+// 1 when this thread may report; never returns on another thread while a crash report runs, nor on a fault in the
+// report. A hang report returns when done (crash_hang_report, whose waits are bounded): a crash waits for it to end.
 static int report_enter(void) {
-    uint32_t me = plat_thread_id(), none = 0;
-    if (__atomic_compare_exchange_n(&rep_owner, &none, me, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 1;
-    if (none == me) {   // a fault inside the report: keep what it has
-        rt_logf("\nFATAL: a second fault inside the crash report; the report so far is kept\n");
-        write_file();
-        plat_exit(71);
+    uint32_t me = plat_thread_id() & ~REP_HANG;
+    for (;;) {
+        uint32_t none = 0;
+        if (__atomic_compare_exchange_n(&rep_owner, &none, me, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 1;
+        if ((none & ~REP_HANG) == me) {   // a fault inside the report: keep what it has
+            rt_logf("\nFATAL: a fault inside the %s report; the report so far is kept\n",
+                    none & REP_HANG ? "hang" : "crash");
+            write_file();
+            plat_exit(71);
+        }
+        if (!(none & REP_HANG)) break;
+        plat_sleep_ms(10);
     }
     for (;;) plat_sleep_ms(1000);   // the reporting thread ends the process
 }
@@ -591,10 +607,12 @@ void crash_note_frame(uint64_t frame) {
     crash_test(frame);
 }
 
-// A stall: the threads into the log and into a hang-<time> file like a crash report's (no fault, no minidump).
+// A stall: the threads into the log and into a hang-<time> file like a crash report's (no fault, no minidump). Its
+// waits are bounded (kern_threads_dump with crash 0), so a crash that comes meanwhile gets its report once it is done.
 void crash_hang_report(int64_t seconds) {
     uint32_t none = 0;
-    if (!__atomic_compare_exchange_n(&rep_owner, &none, plat_thread_id(), 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+    if (!__atomic_compare_exchange_n(&rep_owner, &none, (plat_thread_id() & ~REP_HANG) | REP_HANG, 0, __ATOMIC_ACQ_REL,
+                                     __ATOMIC_ACQUIRE))
         return;   // a crash is being reported
     rep_n = 0;
     rep_written = 0;
