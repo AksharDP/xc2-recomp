@@ -1510,7 +1510,8 @@ static void dirty_frame(uint64_t frame) {
 // - Write-backs in flight: guest memory gets a write-back's bytes only when the GPU runs it, so the bytes of a capture
 //   that a write-back of a submission not complete at the capture (fence above MCap.done) touches are stale; the
 //   mirror already holds the GPU's bytes there (the replay records submissions in order), and the prologue leaves those
-//   bytes out (apply_capture). The CPU cannot have written them since without waiting for that fence.
+//   bytes out (apply_capture). The CPU cannot have written them since without waiting for that fence. The
+//   submission's own write-backs are not in flight for its capture: they run after it (put_staged).
 // - Staged uploads (XC2_MIRROR_STAGE, on): with 0, or past STAGE_MAX bytes of a capture, the capture keeps only the
 //   ranges, and the GPU copies them from guest memory when it runs the prologue (a live read).
 // - Lazy granules (XC2_MIRROR_LAZY, on): a mirror keeps only the 64 KiB granules the replay has used as a buffer
@@ -2318,13 +2319,18 @@ static int range_clean(const PoolRec *r, uint64_t off, uint64_t size, uint32_t s
     return !dirty;
 }
 
-// Records the copy of [lo, hi) of r's mirror from the arena at src, leaving out what write-backs from wbf index i on
-// touch.
-static void put_staged(PoolRec *r, uint64_t lo, uint64_t hi, uint64_t src, int i, int *k) {
+// Records the copy of [lo, hi) of r's mirror from the arena at src, leaving out what write-backs of earlier submissions
+// (fence below the one of the submission being recorded) from wbf index i on touch. The submission's own write-backs
+// are on wbf too when its last prologue applies the capture, as vk_mem_mirror_end runs before it: their GPU copies run
+// after this one in queue order, so the capture's bytes go in there. Leaving them out lost the CPU's writes made before
+// the submit call into a range the submission writes back: the mirror kept the GPU's older bytes, and the write-back
+// then put those over the CPU's in guest memory too (issue 189: the head of the opening cutscene's ping-pong particle
+// buffers, written just before the submit that reads them, so the cloud haze came and went from frame to frame).
+static void put_staged(PoolRec *r, uint64_t lo, uint64_t hi, uint64_t src, int i, int *k, uint64_t fence) {
     for (; i < nwbf; i++)
-        if (wbf[i].r == r && wbf[i].lo < hi && wbf[i].hi > lo) {
-            if (wbf[i].lo > lo) put_staged(r, lo, wbf[i].lo, src, i + 1, k);
-            if (wbf[i].hi < hi) put_staged(r, wbf[i].hi, hi, src + (wbf[i].hi - lo), i + 1, k);
+        if (wbf[i].r == r && wbf[i].fence < fence && wbf[i].lo < hi && wbf[i].hi > lo) {
+            if (wbf[i].lo > lo) put_staged(r, lo, wbf[i].lo, src, i + 1, k, fence);
+            if (wbf[i].hi < hi) put_staged(r, wbf[i].hi, hi, src + (wbf[i].hi - lo), i + 1, k, fence);
             mrep.left_out += (wbf[i].hi < hi ? wbf[i].hi : hi) - (wbf[i].lo > lo ? wbf[i].lo : lo);
             return;
         }
@@ -2343,7 +2349,7 @@ static void apply_capture(VkCommandBuffer cb, MCap *c, uint64_t fence) {
             const CRange *x = &c->c[i];
             mrep.upload_bytes += x->size;
             if (x->src != CAP_LIVE) {
-                put_staged(r, x->off, x->off + x->size, x->src, 0, &ks);
+                put_staged(r, x->off, x->off + x->size, x->src, 0, &ks, fence);
                 continue;
             }
             if (kd == cregions) grow((void **)&mregions, &cregions, sizeof *mregions);
