@@ -689,13 +689,34 @@ static void flight_bound(void) {
 // frame with no fence, while the replay may record this one up to a frame later. Asynchronous: the handles
 // (nvn_submit_prepare_async ran under the front end's submit lock) are copied and queued; the value returned is the one
 // the replay will signal.
+// Capture wait: the previous submission's write-backs must be in guest memory before this capture is taken.
+// While one is in flight, the capture leaves the bytes of its ranges out and copies the CPU's writes there again only
+// after its fence (vk_memory.c put_staged, wb_redo_add), so this submission's draws read them a frame late. The game
+// writes the head of its ping-pong cloud particle buffers that way every frame, and the clouds by the cliffs after
+// Homura joins jumped from place to place above 30 fps unless the frame guard held each frame. Waiting here, at the end
+// of the CPU's frame, keeps the GPU's overlap with the rest of it. XC2_CAPTURE_WAIT=0 turns it off.
+static uint64_t last_submit_v;
+static void capture_wait(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("XC2_CAPTURE_WAIT");
+        on = !(e && !strcmp(e, "0"));
+        rt_log("vk: capture wait %s (XC2_CAPTURE_WAIT)", on ? "on: a capture waits for the previous submission's write-backs"
+                                                           : "off");
+    }
+    uint64_t v = __atomic_load_n(&last_submit_v, __ATOMIC_ACQUIRE);
+    if (on && vk_mirror_on && v && vk_sync_fence_done() < v) vk_sync_fence_wait(v, 200000000ull);
+}
+
 static uint64_t vk_be_submit(const uint64_t *handles, int n) {
     vk_sync_start();
+    if (n) capture_wait();
     plat_mutex_lock(&cap_lock);
     void *mcap = n ? vk_mem_capture() : NULL, *ucap = n ? vk_usnap_capture(handles, n) : NULL;
     if (!gfx_replay_async()) {
         if (n) vk_exec_captures(mcap, ucap);
         uint64_t f = submit_sync(handles, n);
+        if (n) __atomic_store_n(&last_submit_v, f, __ATOMIC_RELEASE);
         plat_mutex_unlock(&cap_lock);
         flight_bound();
         return f;
@@ -715,6 +736,7 @@ static uint64_t vk_be_submit(const uint64_t *handles, int n) {
         memcpy(it.h, handles, sizeof *it.h * (size_t)n);
     }
     uint64_t v = replay_enqueue(&it);
+    if (n) __atomic_store_n(&last_submit_v, v, __ATOMIC_RELEASE);
     plat_mutex_unlock(&cap_lock);
     flight_bound();
     return v;
