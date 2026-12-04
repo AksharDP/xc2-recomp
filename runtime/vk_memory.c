@@ -3071,3 +3071,40 @@ void vk_mem_shutdown(void) {
     for (uint64_t i = 0; i < GEN_CHUNKS; i++) free(gen_chunk[i]), gen_chunk[i] = NULL;
     plat_mutex_unlock(&gen_lock);
 }
+
+// ---- crash report (crash.c)
+// Which pool holds guest address a, and how the GPU sees its bytes. 0 when no pool holds a. The crashed thread, or one
+// stopped meanwhile, may hold pool_lock exclusively: after 200 ms without it the pools are not read at all (a writer
+// may be moving the index or freeing a record, and a fault here would cut the report short), and out says so.
+int vk_mem_describe(uint64_t a, char *out, size_t n) {
+    if (!vk_ctx() || !n) return 0;
+    static int gave_up;   // a report describes many addresses: after one wait, the others try once
+    int locked = 0;
+    uint64_t until = plat_now_ns() + (gave_up ? 0 : 200000000ull);
+    while (!(locked = plat_mutex_trylock_shared(&pool_lock)) && plat_now_ns() < until) plat_sleep_ms(1);
+    if (!locked) {
+        gave_up = 1;
+        snprintf(out, n, "NVN pools not read: their lock is held (by this thread or a stopped one)");
+        return 1;
+    }
+    const pidx_ent *e = pidx_find(&pool_index, (uintptr_t)a, 1);
+    int found = 0;
+    if (e && e->buf) {
+        const PoolRec *r = e->buf;
+        const char *kind = r->kind == POOL_IMPORT ? "imported" : r->kind == POOL_PHYS ? "physical" : "virtual";
+        const char *how = r->kind != POOL_IMPORT ? ""
+                        : r->salloc ? ", shadow storage"
+                        : r->mstate == MS_ON ? (r->mhost ? ", VRAM mirror in host memory" : ", VRAM mirror")
+                        : r->mstate == MS_REFUSED ? ", mirror refused (read live)" : ", read live";
+        char gran[64] = "";
+        if (r->mstate == MS_ON && r->gsub && a >= r->import_lo && ((a - r->import_lo) >> GRAN_SHIFT) < r->ngran)
+            snprintf(gran, sizeof gran, ", granule first used by submission %u",
+                     r->gsub[(a - r->import_lo) >> GRAN_SHIFT]);
+        snprintf(out, n, "NVN %s pool %#llx+%#llx flags %#x, offset %#llx%s%s%s", kind, (unsigned long long)r->lo,
+                 (unsigned long long)r->size, r->flags, (unsigned long long)(a - r->lo), how, gran,
+                 r->bufbound ? ", bound as a buffer" : "");
+        found = 1;
+    }
+    plat_mutex_unlock_shared(&pool_lock);
+    return found;
+}
