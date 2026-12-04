@@ -159,6 +159,7 @@ static struct {
     int on;                              // XC2_BIND_SKIP: 1 skip (default), 2 check, 0 off
     uint32_t hn;                         // words of h the last signature filled; 0: none
     uint64_t h[28];                      // generations, feedback images, support inputs, base instance, glow inputs
+                                         // (at most 8 + 9 + 2 + 1 + 3 + RS_PTRS 4 = 27 words, bind_sig)
     const VkPipeInfo *info;              // the pipeline whose RsList ranges body holds, as of bind op generation gen
     uint64_t gen;
     uint8_t body[RS_BYTES];
@@ -2103,9 +2104,13 @@ static int bind_sig(const VkExec *ex, const VkPipeInfo *info) {
     if (l->c0) PUT(c0_binst);
     // glow_c4 decides by the pass size and by whether the draw is of quads: a draw with the bindings of the one before
     // it, but into a target of another size or with another primitive, may need the scaled copy the last build did not make.
+    // It also compares the target with the 3D scene size (glow_size_is), so a change of scene size counts too.
     if (l->glow) {
         PUT((uint64_t)ex->pass_w << 32 | ex->pass_h);
         PUT(glow_prim == NVN_DRAW_PRIMITIVE_QUADS);
+        unsigned out[2], scene[2];
+        res_sizes(out, scene);
+        PUT((uint64_t)scene[0] << 32 | scene[1]);
     }
     for (int i = 0; i < l->np; i++) PUT(ubo_ptr(ex, l->p[i].st, l->p[i].res));
 #undef PUT
