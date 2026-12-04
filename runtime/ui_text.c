@@ -95,9 +95,10 @@ static const char *const text_en[UI_TEXT_COUNT] = {
                                      "FSR sharpening has a separate slider. Included for Western 3.0.1 and Japanese 3.0.0.",
     [UI_MENU_AA] = "Post-process anti-aliasing",
     [UI_MENU_AA_DESC] = "Smooths jagged edges of the 3D scene after it is drawn; the interface stays untouched. Meant "
-                        "for when game temporal anti-aliasing is off. Not applied while AMD FSR temporal upscaling runs; "
-                        "FSR 1 window scaling does not affect it.",
-    [UI_MENU_AA_OFF] = "Off", [UI_MENU_AA_FXAA] = "FXAA",
+                        "for when game temporal anti-aliasing is off. FXAA is the lighter one and softens the picture "
+                        "a little; SMAA keeps it sharper and costs a little more. Not applied while AMD FSR temporal "
+                        "upscaling runs; FSR 1 window scaling does not affect it.",
+    [UI_MENU_AA_OFF] = "Off", [UI_MENU_AA_FXAA] = "FXAA", [UI_MENU_AA_SMAA] = "SMAA",
     [UI_MENU_FSR3] = "AMD FSR",
     [UI_MENU_FSR3_DESC] = "Replaces the game's temporal anti-aliasing and scaling with AMD FSR, which upscales a lower "
                           "3D render scale to the game resolution. The note under On says whether it runs, and which "
@@ -433,8 +434,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_UPSCALER_DESC] = "当窗口尺寸大于游戏分辨率时使用的画面放大算法。FSR 相比双线性插值能保留更清晰的边缘与细节。",
     [UI_MENU_UPSCALER_FSR] = "AMD FSR 1", [UI_MENU_UPSCALER_BILINEAR] = "双线性插值",
     [UI_MENU_AA] = "后处理抗锯齿",
-    [UI_MENU_AA_DESC] = "在 3D 场景绘制完成后平滑锯齿边缘，界面不受影响。适用于关闭游戏时间性抗锯齿时。AMD FSR 时间性放大运行时不生效；FSR 1 窗口放大不受影响。",
-    [UI_MENU_AA_OFF] = "关闭", [UI_MENU_AA_FXAA] = "FXAA",
+    [UI_MENU_AA_DESC] = "在 3D 场景绘制完成后平滑锯齿边缘，界面不受影响。适用于关闭游戏时间性抗锯齿时。FXAA 开销更低，但画面略微变软；SMAA 画面更锐利，开销略高。AMD FSR 时间性放大运行时不生效；FSR 1 窗口放大不受影响。",
+    [UI_MENU_AA_OFF] = "关闭", [UI_MENU_AA_FXAA] = "FXAA", [UI_MENU_AA_SMAA] = "SMAA",
     [UI_MENU_PICTURE_FIT] = "画面比例适配",
     [UI_MENU_PICTURE_FIT_DESC] = "当窗口宽高比与游戏分辨率不一致时（例如在 Steam Deck 的 16:10 屏幕上运行 16:9 游戏），选择“保持比例（黑边）”或“拉伸填满”。",
     [UI_MENU_PICTURE_FIT_KEEP] = "保持比例（黑边）", [UI_MENU_PICTURE_FIT_STRETCH] = "拉伸填满",
@@ -741,8 +742,8 @@ static const char *const text_zh_hant[UI_TEXT_COUNT] = {
     [UI_MENU_UPSCALER_DESC] = "當視窗大於遊戲解析度時使用的放大方式。FSR 相較雙線性過濾能保持更銳利的邊緣與細節。",
     [UI_MENU_UPSCALER_FSR] = "AMD FSR 1", [UI_MENU_UPSCALER_BILINEAR] = "雙線性",
     [UI_MENU_AA] = "後處理反鋸齒",
-    [UI_MENU_AA_DESC] = "在 3D 場景繪製完成後平滑鋸齒邊緣，介面不受影響。適用於關閉遊戲時間性反鋸齒時。AMD FSR 時間性升頻運作時不套用；FSR 1 視窗縮放不受影響。",
-    [UI_MENU_AA_OFF] = "關閉", [UI_MENU_AA_FXAA] = "FXAA",
+    [UI_MENU_AA_DESC] = "在 3D 場景繪製完成後平滑鋸齒邊緣，介面不受影響。適用於關閉遊戲時間性反鋸齒時。FXAA 開銷較低，但畫面略微變軟；SMAA 畫面較銳利，開銷略高。AMD FSR 時間性升頻運作時不套用；FSR 1 視窗縮放不受影響。",
+    [UI_MENU_AA_OFF] = "關閉", [UI_MENU_AA_FXAA] = "FXAA", [UI_MENU_AA_SMAA] = "SMAA",
     [UI_MENU_PICTURE_FIT] = "畫面比例配置",
     [UI_MENU_PICTURE_FIT_DESC] = "當視窗長寬比與遊戲解析度不同時（例如在 Steam Deck 的 16:10 螢幕遊玩 16:9 遊戲），選擇「保持比例（黑邊）」或「延展填滿」。",
     [UI_MENU_PICTURE_FIT_KEEP] = "保持比例（黑邊）", [UI_MENU_PICTURE_FIT_STRETCH] = "延展填滿",

@@ -103,7 +103,7 @@ static const CfgMeta metas[] = {
     {"PERF_OVERLAY", "off", "off|fps|full", LIVE},
     {"OUTPUT_RES", "1280x720", NULL, RESTART}, {"RENDER_SCALE", "game", "game|50|67|75|100", RESTART},
     {"HUD_CENTER", "1", "0|1", RESTART},
-    {"GAME_TAA", "1", "0|1", RESTART}, {"NO_GAME_SHARPEN", "0", "0|1", RESTART}, {"AA", "off", "off|fxaa", LIVE},
+    {"GAME_TAA", "1", "0|1", RESTART}, {"NO_GAME_SHARPEN", "0", "0|1", RESTART}, {"AA", "off", "off|fxaa|smaa", LIVE},
     {"UPSCALER", "fsr", "fsr|bilinear", LIVE}, {"SHARPNESS", "80", "0..100", LIVE},
     {"PICTURE_FIT", "keep", "keep|stretch", LIVE}, {"FSR3", "0", "0|1", LIVE},
     {"FSR_VERSION", "auto", "auto|4|3", LIVE}, {"FSR_SHARPNESS", "0", "0..100", LIVE}, {"FRAME_GEN", "0", "0|1", LIVE},

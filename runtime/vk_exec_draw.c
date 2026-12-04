@@ -2483,12 +2483,15 @@ static const GfxShader *draw_vs;   // the vertex shader of the draw prepare_draw
 static int prepare_draw_once(VkExec *ex, int prim, int32_t count, int restart);
 
 // Pass, shaders, pipeline, fixed state and resources for a draw. 0: the draw is skipped, and vk_fsr3_skipped hears of it:
-// a skipped draw is not followed through vk_fsr3_note.
+// a skipped draw is not followed through vk_fsr3_note. The draw ops call skip_draw for the draws they turn down before
+// it, for the same reason.
 static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     if (prepare_draw_once(ex, prim, count, restart)) return 1;
     vk_fsr3_skipped();
     return 0;
 }
+
+static void skip_draw(void) { vk_fsr3_skipped(); }
 
 static int prepare_draw_once(VkExec *ex, int prim, int32_t count, int restart) {
     glow_prim = prim;
@@ -2816,7 +2819,11 @@ static int quad_split(VkExec *ex, const uint32_t *corner, uint32_t q, uint32_t i
 
 static void op_draw(VkExec *ex, const p_draw *d) {
     c0_binst = (uint32_t)d->base_instance;
-    if (d->count <= 0 || (ex->xfb_active && !xfb_draw_ok(d->prim, 0)) || !prepare_draw(ex, d->prim, d->count, 0)) return;
+    if (d->count <= 0 || (ex->xfb_active && !xfb_draw_ok(d->prim, 0))) {
+        skip_draw();
+        return;
+    }
+    if (!prepare_draw(ex, d->prim, d->count, 0)) return;
     vk_exec_frame.draws++;
     uint32_t inst = d->instances > 0 ? (uint32_t)d->instances : 1, first = (uint32_t)d->first, n = (uint32_t)d->count;
     if (ex->xfb_active) {
@@ -2881,9 +2888,16 @@ static int restart_for(const VkExec *ex, int prim, int itype) {
 static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
     c0_binst = (uint32_t)d->base_instance;
     static const uint32_t isize[3] = {1, 2, 4};
-    if (d->itype < 0 || d->itype > 2) return warn_once(W_INDEX, "index type %d is unknown: draw skipped", d->itype);
+    if (d->itype < 0 || d->itype > 2) {
+        skip_draw();
+        return warn_once(W_INDEX, "index type %d is unknown: draw skipped", d->itype);
+    }
     int restart = restart_for(ex, d->prim, d->itype);
-    if (d->count <= 0 || (ex->xfb_active && !xfb_draw_ok(d->prim, 1)) || !prepare_draw(ex, d->prim, d->count, restart)) return;
+    if (d->count <= 0 || (ex->xfb_active && !xfb_draw_ok(d->prim, 1))) {
+        skip_draw();
+        return;
+    }
+    if (!prepare_draw(ex, d->prim, d->count, restart)) return;
     vk_exec_frame.draws++;
     uint64_t bytes = (uint64_t)d->count * isize[d->itype];
     VkMemSpan sp;
@@ -3028,14 +3042,24 @@ static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
 // inside a pass; gl_BaseInstance of the Vulkan draw is the argument's. Byte indices need the count to be widened: skipped.
 static void op_draw_idx_ind(VkExec *ex, const p_draw_idx_ind *d) {
     c0_binst = 0;
-    if (d->itype != NVN_INDEX_TYPE_UNSIGNED_SHORT && d->itype != NVN_INDEX_TYPE_UNSIGNED_INT)
-        return warn_once(W_INDEX, "indirect draw with index type %d: skipped", d->itype);
     VkMemSpan ib, ip;
-    if (!vk_mem_resolve(d->ind, sizeof(VkDrawIndexedIndirectCommand), &ip) || ip.offset % 4)
+    if (d->itype != NVN_INDEX_TYPE_UNSIGNED_SHORT && d->itype != NVN_INDEX_TYPE_UNSIGNED_INT) {
+        skip_draw();
+        return warn_once(W_INDEX, "indirect draw with index type %d: skipped", d->itype);
+    }
+    if (!vk_mem_resolve(d->ind, sizeof(VkDrawIndexedIndirectCommand), &ip) || ip.offset % 4) {
+        skip_draw();
         return warn_once(W_INDIRECT, "indirect draw arguments at %#llx are not backed or not aligned: draws skipped", (unsigned long long)d->ind);
-    if (!vk_mem_resolve(d->ibuf, 1, &ib) || ib.offset % (d->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? 2 : 4))
+    }
+    if (!vk_mem_resolve(d->ibuf, 1, &ib) || ib.offset % (d->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? 2 : 4)) {
+        skip_draw();
         return warn_once(W_INDEX, "index buffer %#llx is not backed or not aligned: indirect draws skipped", (unsigned long long)d->ibuf);
-    if ((ex->xfb_active && !xfb_draw_ok(d->prim, 1)) || !prepare_draw(ex, d->prim, 0x7fffffff, restart_for(ex, d->prim, d->itype))) return;
+    }
+    if (ex->xfb_active && !xfb_draw_ok(d->prim, 1)) {
+        skip_draw();
+        return;
+    }
+    if (!prepare_draw(ex, d->prim, 0x7fffffff, restart_for(ex, d->prim, d->itype))) return;
     vk_exec_frame.draws++;
     VK_MEM_USE(ip, sizeof(VkDrawIndexedIndirectCommand));
     VK_MEM_USE(ib, ib.avail);   // the index count is the GPU's: the rest of the pool

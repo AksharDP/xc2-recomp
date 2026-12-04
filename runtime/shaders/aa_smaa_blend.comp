@@ -1,0 +1,25 @@
+// SMAA 1x, third pass (vk_aa.c): each pixel of the drawn rectangle blended with its neighbours by the weights of
+// aa_smaa_weights.comp (smaa.glsl SMAANeighborhoodBlendingPS). The pixel's own alpha is kept.
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(push_constant) uniform Pc { vec4 metrics; ivec2 size; } pc;   // as in aa_smaa_edges.comp
+
+#define SMAA_RT_METRICS pc.metrics
+#define SMAA_GLSL_4
+#define SMAA_PRESET_HIGH
+#include "smaa.glsl"
+
+layout(binding = 0) uniform sampler2D colorTex;   // linear filter
+layout(binding = 4) uniform sampler2D blendTex;   // linear filter
+layout(binding = 5, rgba8) uniform writeonly image2D dst;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, pc.size))) return;
+    vec2 tc = (vec2(p) + 0.5) * pc.metrics.xy;
+    vec4 offset;
+    SMAANeighborhoodBlendingVS(tc, offset);
+    vec4 c = SMAANeighborhoodBlendingPS(tc, offset, colorTex, blendTex);
+    imageStore(dst, p, vec4(c.rgb, texelFetch(colorTex, p, 0).a));
+}
