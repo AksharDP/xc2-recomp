@@ -172,10 +172,19 @@ void vk_exec_targets_describe(VkExec *ex, char *buf, size_t cap);
 // through a draw about to be made in the open pass and arms the pass; vk_fsr3_resolve records FSR once that pass ended.
 // VK_FSR3_RESOLVE waits for the end of the pass; VK_FSR3_UPSCALE ends it at the next draw (prepare_draw), as the rest of
 // the pass, the HUD, goes over FSR's result. VK_FSR3_BYPASS waits for the pass end too and
-// replaces only the displayed temporal result with the raw scene when game TAA is off.
-enum { VK_FSR3_RESOLVE = 1, VK_FSR3_UPSCALE, VK_FSR3_BYPASS };
+// replaces only the displayed temporal result with the raw scene when game TAA is off. VK_FSR3_AA, on the tone map's pass
+// of a frame FSR does not take, runs the post-process anti-aliasing (XC2_AA) on its target once the pass ends.
+enum { VK_FSR3_RESOLVE = 1, VK_FSR3_UPSCALE, VK_FSR3_BYPASS, VK_FSR3_AA };
 void vk_fsr3_note(VkExec *ex);
 void vk_fsr3_resolve(VkExec *ex);
+// A draw prepare_draw skipped (its pipeline still building, ...). The anti-aliasing waits for the tone map after a resolve;
+// if the tone map itself is skipped, a later draw that reads the same picture must not be taken for it.
+void vk_fsr3_skipped(void);
+
+// Post-process anti-aliasing of the tone-mapped 3D picture (vk_aa.c). vk_aa_wanted: XC2_AA asks for it.
+// vk_aa_record: filters the drawn rectangle rw x rh of the pass's colour target 0; 0 when it was not recorded.
+int vk_aa_wanted(void);
+int vk_aa_record(VkExec *ex, uint32_t rw, uint32_t rh);
 
 // XC2_TRACE=gfx: replay counters of the current frame, logged and reset at each present (vk_exec_frame_log).
 typedef struct {

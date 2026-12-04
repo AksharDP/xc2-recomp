@@ -706,9 +706,45 @@ static void camera_cut(void) {
     cam.seen = 0;
 }
 
+// The post-process anti-aliasing (vk_aa.c) of a frame FSR does not take: the resolve's target 4 and the rectangle drawn
+// in it, then the tone map that reads it, as steps 1 and 2 above. Its pass is armed with VK_FSR3_AA; the filter runs on
+// the tone map's target when that pass ends, before the stretch reads it, so the HUD stays out of it.
+static struct {
+    int armed;             // a resolve was seen; its tone map not yet
+    uint64_t scene_addr;   // address of the resolve's target 4
+    uint32_t rw, rh;       // the rectangle drawn in it
+} aa;
+
+static void note_aa_resolve(VkExec *ex) {
+    aa.armed = 0;
+    if (!vk_aa_wanted() || !ex->color[4].img) return;
+    const float *c4 = block_of(&ex->ubo[1][1], 96);
+    if (!c4) return;
+    float w = c4[3 * 4], h = c4[3 * 4 + 1];
+    if (!(w >= 1 && h >= 1 && w <= (float)ex->pass_w && h <= (float)ex->pass_h)) return;
+    aa.scene_addr = ex->color[4].img->addr;
+    aa.rw = (uint32_t)w;
+    aa.rh = (uint32_t)h;
+    aa.armed = 1;
+}
+
+static void note_aa_picture(VkExec *ex) {
+    if (ex->pass_color[0] != PICTURE_FORMAT || !ex->color[0].img || ex->fsr3_armed) return;
+    const VkTexImage *in = bound(ex, 0);
+    if (!in || in->addr != aa.scene_addr) return;
+    aa.armed = 0;
+    ex->fsr3_armed = VK_FSR3_AA;
+}
+
+// The frame loses its anti-aliasing rather than filter some other draw's target
+void vk_fsr3_skipped(void) { aa.armed = 0; }
+
+static void note_resolve(VkExec *ex, int unfinished);
+
 void vk_fsr3_note(VkExec *ex) {
     if (ex->pass_ncolor == 1) {
         if (F.stage) note_picture(ex);
+        else if (aa.armed) note_aa_picture(ex);
         return;
     }
     note_camera(ex);
@@ -720,6 +756,14 @@ void vk_fsr3_note(VkExec *ex) {
     F.stage = STAGE_NONE;
     note_scene_size(ex);
     camera_cut();
+    note_resolve(ex, unfinished);
+    // Where FSR takes the frame it has the picture: it wants the jittered frames unfiltered
+    if (ex->fsr3_armed == VK_FSR3_RESOLVE) aa.armed = 0;
+    else note_aa_resolve(ex);
+}
+
+// Step 1, or the bypass of the game's temporal resolve when its anti-aliasing is off
+static void note_resolve(VkExec *ex, int unfinished) {
     if (vk_scene_aa_off()) {
         view_t scene_view;
         int has_scene_view = 0;
@@ -989,6 +1033,10 @@ void vk_fsr3_resolve(VkExec *ex) {
                        VK_IMAGE_LAYOUT_GENERAL, 1, &r);
         memory_barrier(ex->cb);
         ex->recorded += 3;
+        return;
+    }
+    if (step == VK_FSR3_AA) {
+        if (vk_aa_record(ex, aa.rw, aa.rh)) vk_exec_draw_new_cb();   // as below: its pipeline replaced the replay's
         return;
     }
     if (step == VK_FSR3_RESOLVE) record_resolve(ex);

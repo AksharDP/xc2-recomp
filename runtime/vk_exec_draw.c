@@ -2480,8 +2480,17 @@ static int pipe_memo_on(void) {
 
 static const GfxShader *draw_vs;   // the vertex shader of the draw prepare_draw last set up (quad_split)
 
-// Pass, shaders, pipeline, fixed state and resources for a draw. 0: the draw is skipped.
+static int prepare_draw_once(VkExec *ex, int prim, int32_t count, int restart);
+
+// Pass, shaders, pipeline, fixed state and resources for a draw. 0: the draw is skipped, and vk_fsr3_skipped hears of it:
+// a skipped draw is not followed through vk_fsr3_note.
 static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
+    if (prepare_draw_once(ex, prim, count, restart)) return 1;
+    vk_fsr3_skipped();
+    return 0;
+}
+
+static int prepare_draw_once(VkExec *ex, int prim, int32_t count, int restart) {
     glow_prim = prim;
     if (ex->fsr3_armed == VK_FSR3_UPSCALE) vk_exec_pass_end(ex);
     if (ex->render_disabled) {
