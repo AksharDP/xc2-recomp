@@ -940,13 +940,19 @@ static void c0_table(uint8_t *at, const p_bind_buf b[16]) {
 // buffer table at 0x210 + 16 r. Graphics: the largest point size (Maxwell's limit, GLSLC clamps gl_PointSize to it) at
 // 0x610, the base instance at 0x644. Other stages: zeros. Unbound slots read zero, since the replay keeps them zero.
 // Layout: nxnative dm/gfx/nvn/nvn_mtl.m (MIT).
+// Byte offset of stage's storage-buffer table in c0, -1 for a stage without one. vk_c0_fill writes the table there and
+// ssbo_slot reads binding addresses back from it, so both take it from here. The graphics stages' tables are 0x100
+// apart in hardware stage order (vertex 0x110, fragment 0x510); the geometry stage's at 0x410 follows that stride, not
+// seen read by a game shader yet.
+static int c0_sbuf_base(int stage) {
+    return stage == NVN_STAGE_VS ? 0x110 : stage == NVN_STAGE_FS ? 0x510 : stage == NVN_STAGE_CS ? 0x310
+         : stage == NVN_STAGE_GS ? 0x410 : -1;
+}
+
 void vk_c0_fill(uint8_t bank[VK_C0_BYTES], int stage, const p_bind_buf ssbo[16], const p_bind_buf ubo[16],
                 const uint32_t dispatch[3], uint32_t base_instance) {
     memset(bank, 0, VK_C0_BYTES);
-    // The graphics stages' tables are 0x100 apart in hardware stage order (vertex 0x110, fragment 0x510); the geometry
-    // stage's at 0x410 follows that stride, not seen read by a game shader yet.
-    int base = stage == NVN_STAGE_VS ? 0x110 : stage == NVN_STAGE_FS ? 0x510 : stage == NVN_STAGE_CS ? 0x310
-             : stage == NVN_STAGE_GS ? 0x410 : -1;
+    int base = c0_sbuf_base(stage);
     if (base < 0) return;
     c0_table(bank + base, ssbo);
     if (stage == NVN_STAGE_CS) {
@@ -1258,15 +1264,14 @@ static VkDescriptorBufferInfo ubo_info(VkExec *ex, int st, int slot) {
 // The NVN slot of a storage binding. Ryujinx numbers a shader's storage buffers in the order it meets them
 // (GfxShaderRes.slot); the NVN slot is the entry of the driver constant buffer c0 that holds the buffer's address
 // (cbuf_slot 0, handle = word offset): 16-byte entries at byte 0x110 (vertex), 0x410 (geometry), 0x510 (fragment) and
-// 0x310 (compute); the geometry table is vk_c0_fill's.
+// 0x310 (compute): c0_sbuf_base, shared with vk_c0_fill.
 // A compute address at c0 0x210..0x30f is uniform block (offset - 0x210) / 16 read as storage: *ubo is set. -1: the
 // address is not in c0 (the shader loads it from a user uniform block: ubo_ptr) or the stage has no known table.
 // Mapping: MacNativeGames games/totk/tools/totk_xlate/Service.cs:206-222 @ b75be8cf (MIT, Copyright (c) 2026 jhaizhou).
 static int ssbo_slot(const GfxShaderRes *r, int st, int *ubo) {
     *ubo = 0;
     if (r->cbuf_slot != 0) return -1;
-    int off = r->handle * 4, base = st == NVN_STAGE_VS ? 0x110 : st == NVN_STAGE_FS ? 0x510 : st == NVN_STAGE_CS ? 0x310
-                                  : st == NVN_STAGE_GS ? 0x410 : -1;
+    int off = r->handle * 4, base = c0_sbuf_base(st);
     if (st == NVN_STAGE_CS && off >= 0x210 && off < 0x310 && (off - 0x210) % 16 == 0) {
         *ubo = 1;
         return (off - 0x210) / 16;
