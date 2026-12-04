@@ -1,7 +1,7 @@
 """Compile the runtime's own GLSL shaders (runtime/shaders/*.comp) into C headers of SPIR-V words.
 
 Each runtime/shaders/<name>.comp becomes runtime/<name>_spv.h, which declares `static const uint32_t <name>_spv[]`
-and records the SHA-256 of the source it came from. The headers are committed, so building xc2.exe needs no shader
+and records the SHA-256 of the source it came from (and of the files it includes, such as smaa.glsl). The headers are committed, so building xc2.exe needs no shader
 compiler; tools/build_game.py refuses to build when a header no longer matches its source. Run this after editing a
 shader. Needs glslc and spirv-val from MSYS2 UCRT64 (package mingw-w64-ucrt-x86_64-shaderc, spirv-tools).
 
@@ -11,6 +11,7 @@ shader. Needs glslc and spirv-val from MSYS2 UCRT64 (package mingw-w64-ucrt-x86_
 import argparse
 import hashlib
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -22,8 +23,17 @@ WIN = os.name == 'nt'
 TARGET = 'vulkan1.1'
 
 
+INCLUDE = re.compile(rb'^[ \t]*#[ \t]*include[ \t]+"([^"]+)"', re.MULTILINE)
+
+
 def source_hash(src):
-    return hashlib.sha256(src.read_bytes().replace(b'\r\n', b'\n')).hexdigest()   # the same on a CRLF checkout
+    """Over the source and the files it includes (from runtime/shaders), so a header goes stale when either changes. A
+    source without includes keeps the hash of its own bytes alone."""
+    data = src.read_bytes().replace(b'\r\n', b'\n')   # the same on a CRLF checkout
+    h = hashlib.sha256(data)
+    for name in INCLUDE.findall(data):
+        h.update((src.parent / name.decode()).read_bytes().replace(b'\r\n', b'\n'))
+    return h.hexdigest()
 
 
 def header_of(src, words):
@@ -67,7 +77,8 @@ def compile_one(src):
         data = spv.read_bytes()
     words = [int.from_bytes(data[i:i + 4], 'little') for i in range(0, len(data), 4)]
     header_path(src).write_text(header_of(src, words), encoding='utf-8', newline='\n')
-    print(f'{header_path(src).relative_to(ROOT)}: {len(words)} words')
+    out = header_path(src)
+    print(f'{out.relative_to(ROOT) if out.is_relative_to(ROOT) else out}: {len(words)} words')   # --runtime elsewhere
 
 
 def main():
