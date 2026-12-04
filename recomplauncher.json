@@ -16,7 +16,12 @@
       "role": "update",
       "formats": [{ "type": "file", "extensions": ["nsp"], "requires": ["keys"] }]
     },
-    { "id": "keys", "label": "Your Nintendo Switch prod.keys", "role": "key", "shared": "switch.prod-keys" },
+    {
+      "id": "keys",
+      "label": "Your Nintendo Switch prod.keys",
+      "role": "key",
+      "formats": [{ "type": "file", "extensions": ["keys"] }]
+    },
     {
       "id": "dlc1",
       "label": "Expansion Pass pack 1 (.nsp)",
@@ -83,8 +88,7 @@
       "--dlc={input:torna}",
       "--dest={install}/game"
     ],
-    "label": "Building the game from your files (about 10 minutes, and about 25 GB of free space while it runs)",
-    "timeout": 7200
+    "label": "Building the game from your files (about 10 minutes, and about 25 GB of free space while it runs)"
   },
   "start": {
     "program": ["game/xc2.exe", "game/xc2"]
