@@ -910,10 +910,11 @@ static int xbc1_write(const char *out_dir, const char *rel, const char *name, co
 }
 
 // Whether name is a page's file name as the tool writes them (mnu103_*.wilay): letters, digits and underscores, then
-// .wilay, so a damaged or crafted help.bin cannot name a path outside keys/help/ or the bound set.
+// .wilay, so a damaged or crafted help.bin cannot name a path outside keys/help/ or the bound set. help_clear_bound
+// deletes by the same test, so every page help_draw_all can write is one it can clear.
 static int help_name_ok(const char *name) {
     size_t n = strlen(name);
-    if (n <= 6 || strcmp(name + n - 6, ".wilay")) return 0;
+    if (n <= 13 || strncmp(name, "mnu103_", 7) || strcmp(name + n - 6, ".wilay")) return 0;
     for (size_t i = 0; i < n - 6; i++)
         if (!isalnum((unsigned char)name[i]) && name[i] != '_') return 0;
     return 1;
@@ -924,7 +925,7 @@ typedef struct { int n, cap; char (*names)[128]; } PageList;
 static int help_page_seen(const char *name, int kind, uint64_t size, void *ctx) {
     (void)size;
     PageList *l = ctx;
-    if (kind != PLAT_FS_FILE || strncmp(name, "mnu103_", 7) || !help_name_ok(name) || strlen(name) >= 128) return 1;
+    if (kind != PLAT_FS_FILE || !help_name_ok(name) || strlen(name) >= 128) return 1;
     if (l->n == l->cap) {
         l->cap = l->cap ? l->cap * 2 : 64;
         l->names = realloc(l->names, sizeof *l->names * (size_t)l->cap);
