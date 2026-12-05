@@ -144,16 +144,16 @@ static int dynamic(In *s) {
             len[i++] = (uint8_t)sym;
             continue;
         }
-        int rep, v = 0;
+        int extra, rep, v = 0;   // take is -1 past the end of the stream: refused, not read as a shorter repeat
         if (sym == 16) {
             if (!i) return 0;
-            v = len[i - 1], rep = take(s, 2) + 3;
+            v = len[i - 1], extra = take(s, 2), rep = extra + 3;
         } else if (sym == 17) {
-            rep = take(s, 3) + 3;
+            extra = take(s, 3), rep = extra + 3;
         } else {
-            rep = take(s, 7) + 11;
+            extra = take(s, 7), rep = extra + 11;
         }
-        if (rep < 3 || i + rep > nlen + ndist) return 0;
+        if (extra < 0 || i + rep > nlen + ndist) return 0;
         while (rep--) len[i++] = (uint8_t)v;
     }
     if (!len[256]) return 0;   // a block without its end
