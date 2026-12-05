@@ -938,7 +938,7 @@ static int help_page_seen(const char *name, int kind, uint64_t size, void *ctx) 
 // Deletes every controls page (mnu103_*.wilay) from out_dir/menu/image/, whatever keys/help.bin holds or whether it
 // can be read: after a failed redraw none is left from an earlier start with other bindings, and every page comes from
 // the set (prompts.c). out_dir is the bound set this file writes, never the setup's. 1 when no page is left; 0 when one
-// could not be deleted (listed again after the deletions).
+// could not be deleted (listed again after the deletions) or the directory cannot be listed.
 static int help_clear_bound(const char *out_dir) {
     char dir[1400], path[1600];
     snprintf(dir, sizeof dir, "%s/menu/image", out_dir);
@@ -949,9 +949,14 @@ static int help_clear_bound(const char *out_dir) {
         plat_file_delete(path);
     }
     free(l.names);
+    // A directory that is not there holds no page; one that cannot be listed may still hold one.
     PageList left = {0};
-    plat_fs_list(dir, help_page_seen, &left);
+    int err = plat_fs_list(dir, help_page_seen, &left);
     free(left.names);
+    if (err != PLAT_FS_OK && err != PLAT_FS_NOT_FOUND) {
+        rt_log("prompts: cannot list %s to clear its help pages", dir);
+        return 0;
+    }
     if (left.n) rt_log("prompts: cannot delete %d help pages from %s", left.n, dir);
     return !left.n;
 }
