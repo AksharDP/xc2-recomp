@@ -16,6 +16,26 @@
 #include "vk.h"
 #include "platform/platform.h"
 
+// Other files reach these through the recorder macros. Only the final driver calls select core/KHR/EXT names.
+#define vkCmdBeginRendering vk_api.BeginRendering
+#define vkCmdEndRendering vk_api.EndRendering
+#define vkCmdPipelineBarrier2 vk_api.PipelineBarrier2
+#define vkCmdWriteTimestamp2 vk_api.WriteTimestamp2
+#define vkCmdBindVertexBuffers2 vk_api.BindVertexBuffers2
+#define vkCmdSetCullMode vk_api.SetCullMode
+#define vkCmdSetFrontFace vk_api.SetFrontFace
+#define vkCmdSetPrimitiveTopology vk_api.SetPrimitiveTopology
+#define vkCmdSetViewportWithCount vk_api.SetViewportWithCount
+#define vkCmdSetScissorWithCount vk_api.SetScissorWithCount
+#define vkCmdSetDepthTestEnable vk_api.SetDepthTestEnable
+#define vkCmdSetDepthWriteEnable vk_api.SetDepthWriteEnable
+#define vkCmdSetDepthCompareOp vk_api.SetDepthCompareOp
+#define vkCmdSetStencilTestEnable vk_api.SetStencilTestEnable
+#define vkCmdSetStencilOp vk_api.SetStencilOp
+#define vkCmdSetDepthBiasEnable vk_api.SetDepthBiasEnable
+#define vkCmdSetRasterizerDiscardEnable vk_api.SetRasterizerDiscardEnable
+#define vkCmdSetPrimitiveRestartEnable vk_api.SetPrimitiveRestartEnable
+
 #define RING_WORDS (1u << 21)   // 16 MiB: a part of a submission is ~1-2 MiB of packets in the town
 static uint64_t ring[RING_WORDS];
 // Keep the producer and consumer cursors on separate cache lines during packet handoff.

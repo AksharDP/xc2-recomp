@@ -213,6 +213,19 @@ Before a commit:
   `git config core.hooksPath .githooks` runs it before each local commit and refuses pushes to `master` or `main`.
 - `build\<ver>\xc2.exe --selftest`: layout, dispatch table and host-function registry, without game files.
 
+`python tests/vk_dispatch_test.py` checks all 19 renderer entry points against a fake driver, including each
+missing-function failure in both core and extension modes. It also compiles the actual command recorder and checks
+that neither its direct calls nor its replay imports bypass the dispatch table. It runs on x86-64 Windows and Linux
+with Clang, `nm`, Vulkan and VMA headers; `CC`, `VULKAN_INCLUDE_DIR` and `VMA_INCLUDE_DIR` can select those tools and
+headers. Missing dependencies skip locally and fail when `XC2_TEST_REQUIRE_DEPS=1`, as in the focused CI job.
+Neither test needs a GPU or game files. The loader publishes a table only when every entry point resolves.
+
+`XC2_VK_KHR_DISPATCH=1` exercises KHR dynamic-rendering/synchronization2 and EXT dynamic-state entry points on a
+Vulkan 1.3 device. It requires and enables `VK_KHR_dynamic_rendering`, `VK_KHR_synchronization2`,
+`VK_EXT_extended_dynamic_state` and `VK_EXT_extended_dynamic_state2`, including both dynamic-state feature bits.
+This includes final driver calls made by the command recorder. API negotiation, allocation and other feature
+queries still require Vulkan 1.3; this switch does not establish support for Vulkan 1.2 devices.
+
 The lifter (`recomp/`) and the CPU headers (`runtime/cpu.h`, `runtime/simd.h`) are checked against Unicorn. Every lifter
 change passes these, all run with `.venv`:
 
