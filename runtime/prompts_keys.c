@@ -4,6 +4,7 @@
 // as there.
 #include "prompts_keys.h"
 
+#include <ctype.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -905,7 +906,49 @@ static int xbc1_write(const char *out_dir, const char *rel, const char *name, co
     return ok;
 }
 
-// Draws every page of keys/help.bin for the prompts in shown into out_dir/menu/image/. 1 when all were written.
+// Whether name is a page's file name as the tool writes them (mnu103_*.wilay): letters, digits and underscores, then
+// .wilay, so a damaged or crafted help.bin cannot name a path outside keys/help/ or the bound set.
+static int help_name_ok(const char *name) {
+    size_t n = strlen(name);
+    if (n <= 6 || strcmp(name + n - 6, ".wilay")) return 0;
+    for (size_t i = 0; i < n - 6; i++)
+        if (!isalnum((unsigned char)name[i]) && name[i] != '_') return 0;
+    return 1;
+}
+
+// Deletes from out_dir/menu/image/ every page keys/help.bin names, as far as it can be read: after a failed redraw
+// none of them is left from an earlier start with other bindings, and every page comes from the set (prompts.c).
+static void help_clear_bound(const uint8_t *d, uint64_t size, const char *out_dir) {
+    if (size < 12 || memcmp(d, "XC2HELP1", 8)) return;
+    uint32_t pages;
+    memcpy(&pages, d + 8, 4);
+    uint64_t at = 12;
+    for (uint32_t pg = 0; pg < pages; pg++) {
+        char name[128], path[1400];
+        unsigned len = at < size ? d[at++] : 0;
+        if (!len || len >= sizeof name || at + len + 2 > size) return;
+        memcpy(name, d + at, len);
+        name[len] = 0;
+        at += len;
+        uint16_t nl;
+        memcpy(&nl, d + at, 2);
+        at += 2;
+        if (help_name_ok(name)) {
+            snprintf(path, sizeof path, "%s/menu/image/%s", out_dir, name);
+            plat_file_delete(path);
+        }
+        for (unsigned l = 0; l < nl; l++) {
+            uint16_t xyz[3];
+            if (at + 7 > size) return;
+            memcpy(xyz, d + at, 6);
+            at += 6;
+            at += d[at] + 1 + (uint64_t)xyz[2] * xyz[2] * 4;
+        }
+    }
+}
+
+// Draws every page of keys/help.bin for the prompts in shown into out_dir/menu/image/. 1 when all were written; on
+// failure none of the pages is left in out_dir.
 static int help_draw_all(const char *prompts_dir, const char *out_dir) {
     char path[1400];
     snprintf(path, sizeof path, "%s/keys/help.bin", prompts_dir);
@@ -913,7 +956,7 @@ static int help_draw_all(const char *prompts_dir, const char *out_dir) {
     uint8_t *d = plat_file_read(path, &size);
     if (!d) {
         rt_log("prompts: no %s (a setup before redrawn help pages: run it again); the help pages keep the set's", path);
-        return 1;   // the set's own pages are served instead (prompts.c)
+        return 0;
     }
     int ok = size >= 12 && !memcmp(d, "XC2HELP1", 8);
     uint32_t pages = 0;
@@ -929,15 +972,21 @@ static int help_draw_all(const char *prompts_dir, const char *out_dir) {
         memcpy(name, d + at, len);
         name[len] = 0;
         at += len;
+        if (!help_name_ok(name)) {
+            ok = 0;
+            break;
+        }
         uint16_t nl;
         memcpy(&nl, d + at, 2);
         at += 2;
         snprintf(path, sizeof path, "%s/keys/help/%s", prompts_dir, name);
         uint64_t n = 0;
         uint8_t *blob = xbc1_read(path, &n);
-        Tex t[1];
+        Tex t[1] = {0};
         if (!blob || textures(blob, (size_t)n, t, 1) != 1 || !tex_decode(&t[0], blob, (size_t)n)) {
             rt_log("prompts: %s missing or not a help page; the help pages keep the set's", path);
+            pix_free(&t[0].px);
+            free(t[0].dirty);
             free(blob);
             ok = 0;
             break;
@@ -984,7 +1033,11 @@ static int help_draw_all(const char *prompts_dir, const char *out_dir) {
         free(t[0].dirty);
         free(blob);
     }
-    if (!ok) rt_log("prompts: %s is not the expected list of help pages; the help pages keep the set's", path);
+    if (!ok) {
+        rt_log("prompts: %s/keys/help.bin is not the expected list of help pages; the help pages keep the set's",
+               prompts_dir);
+        help_clear_bound(d, size, out_dir);
+    }
     free(d);
     return ok;
 }
@@ -1007,7 +1060,9 @@ static int draw_set(const char *prompts_dir, const char *out_dir, const char *wh
             return 0;
         }
     }
-    help_draw_all(prompts_dir, out_dir);   // on failure the set's own help pages stay (prompts.c)
+    // The help pages are drawn on their own: if they fail, out_dir holds none of them and prompts.c serves the set's
+    // pages for the layout's default buttons, while the layouts above still show the bindings.
+    help_draw_all(prompts_dir, out_dir);
     return 1;
 }
 
