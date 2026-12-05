@@ -360,7 +360,37 @@ static Pix atlas_cell(int b, int size) {
     return out;
 }
 
-// The battle palette's style: a solid button in its brand colour (teal for the rest) with white letters
+// The battle palette's sheen, in place (xc2_prompts.py gloss, the same operations in the same order): over the box of
+// the pixels with alpha above 200, an ellipse across the upper half lightens towards white and the lowest 40 % darkens.
+static void gloss(Pix *px) {
+    int x0 = px->w, x1 = -1, y0 = px->h, y1 = -1;
+    for (int y = 0; y < px->h; y++)
+        for (int x = 0; x < px->w; x++)
+            if (px->p[y * px->w + x].a > 200) {
+                if (x < x0) x0 = x;
+                if (x > x1) x1 = x;
+                if (y < y0) y0 = y;
+                if (y > y1) y1 = y;
+            }
+    if (y1 < 0 || y1 == y0 || x1 == x0) return;
+    double cx = (x0 + x1) / 2.0, hw = (x1 - x0) / 2.0, hh = (y1 - y0) / 2.0;
+    for (int y = 0; y < px->h; y++) {
+        double t = (double)(y - y0) / (y1 - y0);
+        double ey = (y - (y0 + hh * 0.42)) / (hh * 0.52);
+        for (int x = 0; x < px->w; x++) {
+            Rgba *q = &px->p[y * px->w + x];
+            if (!q->a) continue;
+            double ex = (x - cx) / (hw * 0.86);
+            double k = 0 <= t && t < 0.5 && ex * ex + ey * ey <= 1 ? 0.42 * sqrt(1 - t / 0.5) : 0.0;
+            double c[3] = {q->r + (255 - q->r) * k, q->g + (255 - q->g) * k, q->b + (255 - q->b) * k};
+            if (t > 0.6)
+                for (int i = 0; i < 3; i++) c[i] = c[i] * (1 - 0.18 * (t - 0.6) / 0.4);
+            q->r = (uint8_t)rnd(c[0]), q->g = (uint8_t)rnd(c[1]), q->b = (uint8_t)rnd(c[2]);
+        }
+    }
+}
+
+// The battle palette's style: a solid button in its brand colour (teal for the rest) with white letters and a sheen
 // (xc2_prompts.py Painter.palette).
 static Pix palette_icon(int b, int size, int w, int h) {
     Pix src = source(b, size);
@@ -372,6 +402,7 @@ static Pix palette_icon(int b, int size, int w, int h) {
     Rgba face = shown[b].branded ? shown[b].brand : TEAL;
     Pix out = styled(&src, face, WHITE, darker(face, 0.45), size / 64.0, 0);
     pix_free(&src);
+    gloss(&out);
     return out;
 }
 

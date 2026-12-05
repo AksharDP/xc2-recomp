@@ -33,6 +33,7 @@ look for more button art. Runs on either Python: no third-party modules.
 import argparse
 import hashlib
 import json
+import math
 import re
 import struct
 import sys
@@ -568,6 +569,37 @@ def darker(c, k=0.45):
     return tuple(round(v * k) for v in c)
 
 
+def gloss(px):
+    """The battle palette's sheen, as the game's own buttons have one: over the box of the solid pixels (alpha above
+    200) an ellipse across the upper half lightens towards white, most at the top, and the lowest 40 % darkens by up
+    to 18 %. Alpha stays, so the shape and its box do not move. prompts_keys.c gloss does the same in the same order."""
+    h, w = len(px), len(px[0])
+    ys = [y for y in range(h) if any(q[3] > 200 for q in px[y])]
+    xs = [x for x in range(w) if any(px[y][x][3] > 200 for y in range(h))]
+    if not ys or ys[-1] == ys[0] or xs[-1] == xs[0]:
+        return px
+    x0, x1, y0, y1 = xs[0], xs[-1], ys[0], ys[-1]
+    cx, hw, hh = (x0 + x1) / 2, (x1 - x0) / 2, (y1 - y0) / 2
+    out = []
+    for y in range(h):
+        row = []
+        t = (y - y0) / (y1 - y0)
+        ey = (y - (y0 + hh * 0.42)) / (hh * 0.52)
+        for x in range(w):
+            q = px[y][x]
+            if not q[3]:
+                row.append(q)
+                continue
+            ex = (x - cx) / (hw * 0.86)
+            k = 0.42 * math.sqrt(1 - t / 0.5) if 0 <= t < 0.5 and ex * ex + ey * ey <= 1 else 0.0
+            col = [c + (255 - c) * k for c in q[:3]]
+            if t > 0.6:
+                col = [c * (1 - 0.18 * (t - 0.6) / 0.4) for c in col]
+            row.append(tuple(round(c) for c in col) + (q[3],))
+        out.append(row)
+    return out
+
+
 # ---- the sets: the icon of each Switch button
 
 PAD = {
@@ -663,7 +695,8 @@ class Painter:
                                                                   letters=BRAND.get(name, INK), scale=size / 64))
 
     def palette(self, button, size, w=None, h=None):
-        """The battle palette's style: a solid button in its brand's colour (teal for the rest) with white letters."""
+        """The battle palette's style: a solid button in its brand's colour (teal for the rest) with white
+        letters and a sheen (gloss)."""
         name = self.names[button]
         face = BRAND.get(name, TEAL)
 
@@ -671,7 +704,7 @@ class Painter:
             src = source(self.kit, name, size)
             if w:
                 src = resample(src, w, h)
-            return styled(src, face=face, letters=WHITE, rim=darker(face), scale=size / 64, glow=False)
+            return gloss(styled(src, face=face, letters=WHITE, rim=darker(face), scale=size / 64, glow=False))
         return self._get(('palette', name, size, w, h), make)
 
     def _get(self, key, make):
