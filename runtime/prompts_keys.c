@@ -385,10 +385,11 @@ static Rgb rgb565(unsigned v) {
     return (Rgb){(int)(r << 3 | r >> 2), (int)(g << 2 | g >> 4), (int)(b << 3 | b >> 2)};
 }
 
-static void bc1_palette(unsigned c0, unsigned c1, Rgb pal[4]) {
+// four: the colour half of a BC3 block, which always has four colours, whatever the endpoints' order.
+static void bc1_palette(unsigned c0, unsigned c1, Rgb pal[4], int four) {
     Rgb a = rgb565(c0), b = rgb565(c1);
     pal[0] = a, pal[1] = b;
-    if (c0 > c1) {
+    if (four || c0 > c1) {
         pal[2] = (Rgb){(2 * a.r + b.r + 1) / 3, (2 * a.g + b.g + 1) / 3, (2 * a.b + b.b + 1) / 3};
         pal[3] = (Rgb){(a.r + 2 * b.r + 1) / 3, (a.g + 2 * b.g + 1) / 3, (a.b + 2 * b.b + 1) / 3};
     } else {
@@ -407,14 +408,14 @@ static void alpha_palette(int a0, int a1, int pal[8]) {
     }
 }
 
-static void bc1_decode(const uint8_t *el, Rgba out[16]) {
+static void bc1_decode(const uint8_t *el, Rgba out[16], int four) {
     unsigned c0 = el[0] | el[1] << 8, c1 = el[2] | el[3] << 8;
     uint32_t bits = (uint32_t)el[4] | (uint32_t)el[5] << 8 | (uint32_t)el[6] << 16 | (uint32_t)el[7] << 24;
     Rgb pal[4];
-    bc1_palette(c0, c1, pal);
+    bc1_palette(c0, c1, pal, four);
     for (int i = 0; i < 16; i++) {
         int k = (bits >> 2 * i) & 3;
-        out[i] = (Rgba){(uint8_t)pal[k].r, (uint8_t)pal[k].g, (uint8_t)pal[k].b, c0 <= c1 && k == 3 ? 0 : 255};
+        out[i] = (Rgba){(uint8_t)pal[k].r, (uint8_t)pal[k].g, (uint8_t)pal[k].b, !four && c0 <= c1 && k == 3 ? 0 : 255};
     }
 }
 
@@ -450,7 +451,7 @@ enum { BC1_TOP = 4 };   // xc2_prompts.py BC1_TOP
 // (xc2_prompts.py bc1_error).
 static int64_t bc1_error(const Rgb px[16], const int alpha[16], unsigned c0, unsigned c1) {
     Rgb pal[4];
-    bc1_palette(c0, c1, pal);
+    bc1_palette(c0, c1, pal, 0);
     int64_t sum = 0;
     for (int i = 0; i < 16; i++) {
         if (!alpha[i]) continue;
@@ -551,7 +552,7 @@ static void bc1_encode(const Rgb px[16], const double wts[16], uint8_t out[8]) {
     uint32_t bits = 0;
     if (c0 != c1) {
         Rgb pal[4];
-        bc1_palette(c0, c1, pal);
+        bc1_palette(c0, c1, pal, 0);   // c0 > c1: the four colours in a BC1 block and a BC3 one alike
         for (int i = 0; i < 16; i++) {
             int best = 0, bd = -1;
             for (int k = 0; k < 4; k++) {
@@ -611,7 +612,7 @@ static int tex_decode(Tex *t, const uint8_t *blob, size_t len) {
             }
             Rgba cols[16];
             uint8_t alpha[16];
-            bc1_decode(t->kind == K_BC3 ? el + 8 : el, cols);
+            bc1_decode(t->kind == K_BC3 ? el + 8 : el, cols, t->kind == K_BC3);
             if (t->kind == K_BC3) bc3_alpha_decode(el, alpha);
             else
                 for (int i = 0; i < 16; i++) alpha[i] = cols[i].a;

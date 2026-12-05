@@ -203,18 +203,20 @@ def rgb565(v):
     return (r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2)
 
 
-def bc1_palette(c0, c1):
+def bc1_palette(c0, c1, four=False):
+    """four: the colour half of a BC3 block, which always has four colours, whatever the endpoints' order."""
     a, b = rgb565(c0), rgb565(c1)
-    if c0 > c1:
+    if four or c0 > c1:
         return [a, b, tuple((2 * x + y + 1) // 3 for x, y in zip(a, b)), tuple((x + 2 * y + 1) // 3 for x, y in zip(a, b))]
     return [a, b, tuple((x + y) // 2 for x, y in zip(a, b)), (0, 0, 0)]
 
 
-def bc1_decode(block):
-    """16 RGBA pixels; index 3 of a block with c0 <= c1 is transparent."""
+def bc1_decode(block, four=False):
+    """16 RGBA pixels; index 3 of a BC1 block with c0 <= c1 is transparent (four: a BC3 block's colours)."""
     c0, c1, bits = struct.unpack_from('<HHI', block, 0)
-    pal = bc1_palette(c0, c1)
-    return [pal[k] + ((0,) if c0 <= c1 and k == 3 else (255,)) for k in ((bits >> 2 * i) & 3 for i in range(16))]
+    pal = bc1_palette(c0, c1, four)
+    return [pal[k] + ((0,) if not four and c0 <= c1 and k == 3 else (255,))
+            for k in ((bits >> 2 * i) & 3 for i in range(16))]
 
 
 def alpha_palette(a0, a1):
@@ -315,7 +317,7 @@ class Image:
             if tex.kind == 'rgba8':
                 self.px[by][bx] = tuple(el)
                 continue
-            cols = bc1_decode(el[8:] if tex.kind == 'bc3' else el)
+            cols = bc1_decode(el[8:], four=True) if tex.kind == 'bc3' else bc1_decode(el)
             alpha = bc3_alpha_decode(el) if tex.kind == 'bc3' else [c[3] for c in cols]
             for i in range(16):
                 x, y = bx * 4 + i % 4, by * 4 + i // 4
