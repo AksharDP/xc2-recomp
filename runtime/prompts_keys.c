@@ -1140,6 +1140,14 @@ int prompts_pad_draw(const char *prompts_dir, const char *kit_name, int layout, 
     char why[96];
     snprintf(why, sizeof why, "the %s prompts of the layout's default buttons", kit_name);
     if (!bank_open(prompts_dir, why)) return 0;
+    // A setup from before the pad icons joined the bank has the keyboard's alone: every pad button would find no icon
+    // and keep the game's Switch art, so the set's own default buttons are the better picture.
+    if (!bank_find(pad_icon_names[kit][PAD_SOUTH])) {
+        rt_log("prompts: %s/keys/keys.bin has no %s icons (a setup before redrawn controller prompts: run it again); %s",
+               prompts_dir, kit_name, why);
+        bank_free();
+        return 0;
+    }
     shown_pads_resolve(kit, defaults);
     int ok = draw_set(prompts_dir, out_dir, why);
     bank_free();
