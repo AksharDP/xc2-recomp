@@ -1054,11 +1054,12 @@ def main():
             lines.append(f'{kit_set}\t{path.lstrip("/")}\t{len(new)}\t{hashlib.sha256(new).hexdigest()}')
         print(f'{path}: {len(painters)} sets')
     atlas_px = Image(arc.read('/menu/image/button.wilay'), textures(arc.read('/menu/image/button.wilay'))[-1]).px
-    pages = help_pages(arc)
+    pages, helps = help_pages(arc), []
     for path in pages:
         blob = arc.read(path)
         name = Path(path).stem
         img, labels = help_page(blob, atlas_px, name)
+        helps.append((path, blob, labels))
         base = img.px
         for kit_set, painter in painters.items():
             img.px, img.dirty = [row[:] for row in base], set()
@@ -1079,39 +1080,67 @@ def main():
         dst.write_bytes(new)
         lines.append(f'{TEXT_SET}\t{path.lstrip("/")}\t{len(new)}\t{hashlib.sha256(new).hexdigest()}')
         print(f'{path}: click prompts')
-    lines += key_bank(arc, out)
+    lines += key_bank(arc, out, helps)
     (out / 'manifest.tsv').write_text('\n'.join(lines) + '\n')
 
 
-KEY_SET, BANK_SET, BANK_FILE = 'keyboard', 'keys', 'keys.bin'
-BANK_MAGIC = b'XC2KEYS1'
+KEY_SET, BANK_SET, BANK_FILE, HELP_FILE = 'keyboard', 'keys', 'keys.bin', 'help.bin'
+BANK_MAGIC, HELP_MAGIC = b'XC2KEYS1', b'XC2HELP1'
 
 
-def key_bank(arc, out):
-    """What runtime/prompts_keys.c needs to draw the keyboard set for other keys: the game's own LAYOUTS, the base it
-    draws on, and keys.bin, every icon of KEY_ICONS at its own size. keys.bin: BANK_MAGIC, u32 icon count, u32 key
-    count, each icon as u16 width, u16 height and its RGBA rows, then each key as u8 name length, the name and the u16
-    index of its icon. Both go in the set "keys", which the game is never served. Returns their manifest lines."""
+def pad_icons():
+    """Every icon of the gamepad sets, as (bank name, kit, file): the bank names them by their file."""
+    names = {n for kit in PAD.values() for n in kit.values()} | {n for face in FACE.values() for n in face}
+    return [(n, n.split('_')[0].rstrip('45'), n) for n in sorted(names)]
+
+
+def key_bank(arc, out, helps):
+    """What runtime/prompts_keys.c needs to draw a set again for other bindings, keyboard or gamepad: the game's own
+    LAYOUTS, the base it draws on; keys.bin, every icon of KEY_ICONS and of the gamepad sets (pad_icons) at its own
+    size; and the help pages as the game made them (help/, in xbc1 blocks) with help.bin, their labels. keys.bin:
+    BANK_MAGIC, u32 icon count, u32 name count, each icon as u16 width, u16 height and its RGBA rows, then each name as
+    u8 length, the name and the u16 index of its icon. help.bin: HELP_MAGIC, u32 page count, then per page u8 name
+    length, its path under menu/image/, u16 label count and per label u16 x, y and size, u8 button name length, the
+    button (CELLS) and the size x size RGBA box with the game's label taken out (help_clear). All go in the set
+    "keys", which the game is never served. Returns their manifest lines."""
     files, icons, index = [], [], {}
     for path in LAYOUTS:
         files.append((path.lstrip('/'), arc.read(path)))
-    keys = bytearray()
+    keys, names = bytearray(), 0
+
+    def add(name, kit, kenney):
+        nonlocal keys, names
+        if (kit, kenney) not in index:
+            index[(kit, kenney)] = len(icons)
+            icons.append(read_png(ICONS / kit / f'{kenney}.png'))
+        keys += bytes((len(name),)) + name.encode() + struct.pack('<H', index[(kit, kenney)])
+        names += 1
+
     for name, kenney in KEY_ICONS.items():
-        if kenney not in index:
-            index[kenney] = len(icons)
-            icons.append(read_png(ICONS / KEY_SET / f'{kenney}.png'))
-        keys += bytes((len(name),)) + name.encode() + struct.pack('<H', index[kenney])
-    bank = bytearray(BANK_MAGIC + struct.pack('<II', len(icons), len(KEY_ICONS)))
+        add(name, KEY_SET, kenney)
+    for name, kit, kenney in pad_icons():
+        add(name, kit, kenney)
+    bank = bytearray(BANK_MAGIC + struct.pack('<II', len(icons), names))
     for px in icons:
         bank += struct.pack('<HH', len(px[0]), len(px)) + bytes(c for row in px for p in row for c in p)
     files.append((BANK_FILE, bytes(bank + keys)))
+    help_bin = bytearray(HELP_MAGIC + struct.pack('<I', len(helps)))
+    for path, blob, labels in helps:
+        rel = path[len(HELP_DIR):]
+        help_bin += bytes((len(rel),)) + rel.encode() + struct.pack('<H', len(labels))
+        for x, y, size, button, box in labels:
+            help_bin += struct.pack('<HHH', x, y, size) + bytes((len(button),)) + button.encode()
+            help_bin += bytes(c for row in box for p in row for c in p)
+        files.append(('help/' + rel, xbc1(Path(path).name, blob)))
+    files.append((HELP_FILE, bytes(help_bin)))
     lines = []
     for rel, data in files:
         dst = out / BANK_SET / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_bytes(data)
         lines.append(f'{BANK_SET}\t{rel}\t{len(data)}\t{hashlib.sha256(data).hexdigest()}')
-    print(f'{BANK_SET}: {len(icons)} icons for {len(KEY_ICONS)} keys, {len(LAYOUTS)} layouts')
+    print(f'{BANK_SET}: {len(icons)} icons for {names} keys and gamepad inputs, {len(LAYOUTS)} layouts, '
+          f'{len(helps)} help pages')
     return lines
 
 
