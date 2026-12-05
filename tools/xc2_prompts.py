@@ -658,14 +658,41 @@ def palette(imgs, p):
         img.paste(k * 72, 0, p.palette(button, 72))
 
 
+def opaque_box(px, threshold=128):
+    """x0, y0, x1, y1 (inclusive) of the pixels of px (rows of RGBA) with at least threshold alpha; None if none."""
+    ys = [y for y, row in enumerate(px) if any(q[3] >= threshold for q in row)]
+    xs = [x for x in range(len(px[0])) if any(row[x][3] >= threshold for row in px)]
+    return (xs[0], ys[0], xs[-1], ys[-1]) if xs and ys else None
+
+
+PUSH_SIDE = 7   # the raised disc's side below its face, in pixels; the pressed disc shows what is left of it
+
+
 def push(imgs, p):
-    """mnu032_button_push_main.wilay: textures 2 to 9 are A A B B X X Y Y as discs tilted away (96x80), each over
-    its rim; the button lies flat at 56x34 over a darker copy 7 pixels lower."""
+    """mnu032_button_push_main.wilay: textures 2 to 9 are A A B B X X Y Y as discs tilted away (96x80), each pair
+    raised, then pressed: the game's pressed disc has the same face 4 pixels lower, over a side that much shorter,
+    and the button challenge swaps to it on a press. Each of ours is drawn over the box the game's disc fills in the
+    same texture (opaque_box), its face over a darker copy of it, so ours goes down on a press and stays in the hole
+    (texture 0) as the game's does. A face drawn the same in both textures did not move on a press and stood 7
+    pixels below the game's disc (issue 306)."""
+    boxes = [opaque_box(img.px) for img in imgs[2:10]]
+    if None in boxes:
+        sys.exit('mnu032_button_push_main.wilay: a disc texture is empty')
     for k, button in enumerate('AABBXXYY'):
-        img = imgs[2 + k]
-        top = p.palette(button, 56, 56, 34)
+        img, (x0, y0, x1, y1) = imgs[2 + k], boxes[k]
+        raised = boxes[k - k % 2]
+        fw, fh = x1 - x0 + 1, raised[3] - raised[1] + 1 - PUSH_SIDE   # the face is the raised disc's less its side
+        side_h = y1 - y0 + 1 - fh
+        if fw < 8 or fh < 8 or side_h < 0:
+            sys.exit(f'mnu032_button_push_main.wilay: texture {2 + k} is not a disc ({x0},{y0})-({x1},{y1})')
+        # the icon's own margin: size the canvas so the opaque face is fw x fh
+        first = opaque_box(p.palette(button, fw, fw, fh))
+        cw = round(fw * fw / (first[2] - first[0] + 1))
+        ch = round(fh * fh / (first[3] - first[1] + 1))
+        top = p.palette(button, cw, cw, ch)
+        tx0, ty0, _, _ = opaque_box(top)
         side = [[darker(q[:3], 0.6) + (q[3],) for q in row] for row in top]
-        canvas = over(over(blank(img.w, img.h), side, (img.w - 56) // 2, 26), top, (img.w - 56) // 2, 19)
+        canvas = over(over(blank(img.w, img.h), side, x0 - tx0, y0 - ty0 + side_h), top, x0 - tx0, y0 - ty0)
         img.paste(0, 0, canvas)
 
 

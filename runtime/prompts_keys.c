@@ -638,21 +638,54 @@ static int redraw_palette(Tex *imgs, int n) {
     return 1;
 }
 
-// mnu032_button_push_main.wilay: textures 2 to 9 are A A B B X X Y Y as discs tilted away, each over its rim; the
-// button lies flat at 56x34 over a darker copy 7 pixels lower.
+// The box (x0, y0, x1, y1, inclusive) of the pixels of p with alpha 128 or more (xc2_prompts.py opaque_box); 0 when
+// there are none.
+static int opaque_box(const Pix *p, int box[4]) {
+    box[0] = p->w, box[1] = p->h, box[2] = -1, box[3] = -1;
+    for (int y = 0; y < p->h; y++)
+        for (int x = 0; x < p->w; x++)
+            if (p->p[y * p->w + x].a >= 128) {
+                if (x < box[0]) box[0] = x;
+                if (y < box[1]) box[1] = y;
+                if (x > box[2]) box[2] = x;
+                if (y > box[3]) box[3] = y;
+            }
+    return box[2] >= 0;
+}
+
+enum { PUSH_SIDE = 7 };   // xc2_prompts.py PUSH_SIDE: the raised disc's side below its face
+
+// mnu032_button_push_main.wilay (xc2_prompts.py push): textures 2 to 9 are A A B B X X Y Y as discs tilted away, each
+// pair raised, then pressed, the pressed face 4 pixels lower over a shorter side. Each disc is drawn over the box the
+// game's disc fills in the same texture, its face over a darker copy, so it goes down on a press as the game's does.
 static int redraw_push(Tex *imgs, int n) {
     if (n < 10) return 0;
+    int boxes[8][4];
     for (int k = 0; k < 8; k++)
-        if (imgs[2 + k].px.w < 56 || imgs[2 + k].px.h < 26 + 34) return 0;
+        if (!opaque_box(&imgs[2 + k].px, boxes[k])) return 0;
     for (int k = 0; k < 8; k++) {
         int b = face_buttons[k / 2];
+        const int *bx = boxes[k], *raised = boxes[k - k % 2];
+        int fw = bx[2] - bx[0] + 1, fh = raised[3] - raised[1] + 1 - PUSH_SIDE, side_h = bx[3] - bx[1] + 1 - fh;
+        if (fw < 8 || fh < 8 || side_h < 0) return 0;
         if (!has(b)) continue;
         Tex *img = &imgs[2 + k];
-        Pix top = palette_icon(b, 56, 56, 34), side = blank(top.w, top.h);
+        // the icon's own margin: size the canvas so the opaque face is fw x fh
+        int fb[4], tb[4];
+        Pix first = palette_icon(b, fw, fw, fh);
+        int ok = opaque_box(&first, fb);
+        pix_free(&first);
+        if (!ok) return 0;
+        int cw = rnd((double)fw * fw / (fb[2] - fb[0] + 1)), ch = rnd((double)fh * fh / (fb[3] - fb[1] + 1));
+        Pix top = palette_icon(b, cw, cw, ch), side = blank(top.w, top.h);
+        if (!opaque_box(&top, tb)) {
+            pix_free(&top), pix_free(&side);
+            return 0;
+        }
         for (int i = 0; i < top.w * top.h; i++) side.p[i] = darker(top.p[i], 0.6), side.p[i].a = top.p[i].a;
         Pix canvas = blank(img->px.w, img->px.h);
-        over(&canvas, &side, (img->px.w - 56) / 2, 26);
-        over(&canvas, &top, (img->px.w - 56) / 2, 19);
+        over(&canvas, &side, bx[0] - tb[0], bx[1] - tb[1] + side_h);
+        over(&canvas, &top, bx[0] - tb[0], bx[1] - tb[1]);
         paste(img, 0, 0, &canvas);
         pix_free(&top);
         pix_free(&side);
