@@ -391,10 +391,10 @@ typedef struct {
 static void tex_layout(Tex *t, uint64_t *used) {
     t->wb = (int)((t->w + t->blk - 1) / t->blk);
     t->hb = (int)((t->h + t->blk - 1) / t->blk);
-    int half = t->hb + t->hb / 2;
+    int64_t half = (int64_t)t->hb + t->hb / 2;   // 64 bits: a damaged footer's height cannot overflow the sums
     t->bh = half >= 128 ? 16 : half >= 64 ? 8 : half >= 32 ? 4 : half >= 16 ? 2 : 1;
     uint64_t gobs_x = ((uint64_t)t->wb * t->bpe + 63) / 64;
-    uint64_t gobs_y = ((uint64_t)(t->hb + 7) / 8 + t->bh - 1) / t->bh * t->bh;
+    uint64_t gobs_y = (((uint64_t)t->hb + 7) / 8 + t->bh - 1) / t->bh * t->bh;
     *used = gobs_x * gobs_y * 512;
 }
 
@@ -892,7 +892,10 @@ static int xbc1_write(const char *out_dir, const char *rel, const char *name, co
     uint8_t *z = zlib_compress(data, (size_t)size, &zn);
     if (!z) return 0;
     uint8_t *file = malloc(48 + zn);
-    if (!file) rt_fatal("prompts_keys: out of memory");
+    if (!file) {   // a failed page, as a failed compression is: help_draw_all clears the pages already written
+        free(z);
+        return 0;
+    }
     uint32_t hdr[4] = {1, (uint32_t)size, (uint32_t)zn, 0};
     memcpy(file, "xbc1", 4);
     memcpy(file + 4, hdr, sizeof hdr);
@@ -933,8 +936,9 @@ static int help_page_seen(const char *name, int kind, uint64_t size, void *ctx) 
 
 // Deletes every controls page (mnu103_*.wilay) from out_dir/menu/image/, whatever keys/help.bin holds or whether it
 // can be read: after a failed redraw none is left from an earlier start with other bindings, and every page comes from
-// the set (prompts.c). out_dir is the bound set this file writes, never the setup's.
-static void help_clear_bound(const char *out_dir) {
+// the set (prompts.c). out_dir is the bound set this file writes, never the setup's. 1 when no page is left; 0 when one
+// could not be deleted (listed again after the deletions).
+static int help_clear_bound(const char *out_dir) {
     char dir[1400], path[1600];
     snprintf(dir, sizeof dir, "%s/menu/image", out_dir);
     PageList l = {0};
@@ -944,10 +948,15 @@ static void help_clear_bound(const char *out_dir) {
         plat_file_delete(path);
     }
     free(l.names);
+    PageList left = {0};
+    plat_fs_list(dir, help_page_seen, &left);
+    free(left.names);
+    if (left.n) rt_log("prompts: cannot delete %d help pages from %s", left.n, dir);
+    return !left.n;
 }
 
 // Draws every page of keys/help.bin for the prompts in shown into out_dir/menu/image/. 1 when all were written; on
-// failure none of the pages is left in out_dir.
+// failure none of the pages is left in out_dir (0), or -1 when one could not be deleted (help_clear_bound).
 static int help_draw_all(const char *prompts_dir, const char *out_dir) {
     char path[1400];
     snprintf(path, sizeof path, "%s/keys/help.bin", prompts_dir);
@@ -955,8 +964,7 @@ static int help_draw_all(const char *prompts_dir, const char *out_dir) {
     uint8_t *d = plat_file_read(path, &size);
     if (!d) {
         rt_log("prompts: no %s (a setup before redrawn help pages: run it again); the help pages keep the set's", path);
-        help_clear_bound(out_dir);
-        return 0;
+        return help_clear_bound(out_dir) ? 0 : -1;
     }
     int ok = size >= 12 && !memcmp(d, "XC2HELP1", 8);
     uint32_t pages = 0;
@@ -1033,10 +1041,11 @@ static int help_draw_all(const char *prompts_dir, const char *out_dir) {
         free(t[0].dirty);
         free(blob);
     }
+    if (ok && (!pages || at != size)) ok = 0;   // an index that does not list exactly the records it holds
     if (!ok) {
         rt_log("prompts: %s/keys/help.bin is not the expected list of help pages; the help pages keep the set's",
                prompts_dir);
-        help_clear_bound(out_dir);
+        if (!help_clear_bound(out_dir)) ok = -1;
     }
     free(d);
     return ok;
@@ -1061,8 +1070,12 @@ static int draw_set(const char *prompts_dir, const char *out_dir, const char *wh
         }
     }
     // The help pages are drawn on their own: if they fail, out_dir holds none of them and prompts.c serves the set's
-    // pages for the layout's default buttons, while the layouts above still show the bindings.
-    help_draw_all(prompts_dir, out_dir);
+    // pages for the layout's default buttons, while the layouts above still show the bindings. A page left from an
+    // earlier start that cannot be deleted would be served before the set's, so then the whole bound set is refused.
+    if (help_draw_all(prompts_dir, out_dir) < 0) {
+        rt_log("prompts: stale help pages left in %s; %s", out_dir, why);
+        return 0;
+    }
     return 1;
 }
 
