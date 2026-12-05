@@ -14,10 +14,11 @@ int prompts_keys_draw(const char *prompts_dir, const char *out_dir);
 
 // The gamepad set of kit ("xbox" or "playstation") for the controller buttons bound in layout (PAD_LAYOUT_*, the one in
 // effect): every prompt of a Switch button shows the icon of the first gamepad input it is bound to, so face buttons
-// moved with bind_ lines or the Controls tab show where they now are. Built from prompts_dir/<kit>/ and
-// prompts_dir/<kit>_nintendo/ by copying encoded icon blocks between cells, into out_dir/<path>. 1 when every layout
-// was written; 0 when the bindings are the layout's defaults (its set fits), or on a missing or unexpected file or a
-// write error, which are logged. A button bound only to a paddle or to nothing keeps the layout set's icon, as do the
-// battle palette's buttons bound to a shoulder, trigger or D-pad input (it has face button icons only). Any thread,
-// one call at a time.
+// moved with bind_ lines or the Controls tab show where they now are, shoulder, trigger and D-pad inputs included.
+// Drawn as the keyboard set is, from the layouts, controls pages and the kit's icons in prompts_dir/keys/, into
+// out_dir/<path>. 1 when every layout was written; 0 when the bindings are the layout's defaults (its set fits), when
+// prompts/keys/ lacks the kit's icons (a setup before them), or on a missing or unexpected file or a write error, which
+// are logged. A button bound only to a paddle or to nothing shows the icon of its default input. The controls pages
+// are drawn after the layouts: when they fail, out_dir holds none of them and the set's are served. Any thread, one
+// call at a time.
 int prompts_pad_draw(const char *prompts_dir, const char *kit, int layout, const char *out_dir);
