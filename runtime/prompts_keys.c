@@ -144,8 +144,18 @@ static Pix styled(const Pix *src, Rgba face, Rgba letters, Rgba rim, double scal
         double t = p.a / 255.0;
         int cc[3] = {col.r, col.g, col.b}, rc[3] = {rim.r, rim.g, rim.b}, lc[3] = {letters.r, letters.g, letters.b};
         if (!outside[i]) {   // the face, and the letters cut out of it
-            out.p[i] = (Rgba){(uint8_t)rnd(lc[0] + (cc[0] - lc[0]) * t), (uint8_t)rnd(lc[1] + (cc[1] - lc[1]) * t),
-                              (uint8_t)rnd(lc[2] + (cc[2] - lc[2]) * t), 255};
+            // a partly transparent pixel beside the outside is the shape's own soft edge and fades to the rim, a
+            // letter's edge to the letters (xc2_prompts.py styled)
+            int x = i % w, y = i / w, edge = 0;
+            for (int dy = -1; dy <= 1 && !edge; dy++)
+                for (int dx = -1; dx <= 1; dx++)
+                    if (x + dx >= 0 && x + dx < w && y + dy >= 0 && y + dy < h && outside[(y + dy) * w + x + dx]) {
+                        edge = 1;
+                        break;
+                    }
+            const int *uc = edge ? rc : lc;
+            out.p[i] = (Rgba){(uint8_t)rnd(uc[0] + (cc[0] - uc[0]) * t), (uint8_t)rnd(uc[1] + (cc[1] - uc[1]) * t),
+                              (uint8_t)rnd(uc[2] + (cc[2] - uc[2]) * t), 255};
             continue;
         }
         double d = dist[i];
@@ -375,10 +385,11 @@ static Rgb rgb565(unsigned v) {
     return (Rgb){(int)(r << 3 | r >> 2), (int)(g << 2 | g >> 4), (int)(b << 3 | b >> 2)};
 }
 
-static void bc1_palette(unsigned c0, unsigned c1, Rgb pal[4]) {
+// four: the colour half of a BC3 block, which always has four colours, whatever the endpoints' order.
+static void bc1_palette(unsigned c0, unsigned c1, Rgb pal[4], int four) {
     Rgb a = rgb565(c0), b = rgb565(c1);
     pal[0] = a, pal[1] = b;
-    if (c0 > c1) {
+    if (four || c0 > c1) {
         pal[2] = (Rgb){(2 * a.r + b.r + 1) / 3, (2 * a.g + b.g + 1) / 3, (2 * a.b + b.b + 1) / 3};
         pal[3] = (Rgb){(a.r + 2 * b.r + 1) / 3, (a.g + 2 * b.g + 1) / 3, (a.b + 2 * b.b + 1) / 3};
     } else {
@@ -397,14 +408,14 @@ static void alpha_palette(int a0, int a1, int pal[8]) {
     }
 }
 
-static void bc1_decode(const uint8_t *el, Rgba out[16]) {
+static void bc1_decode(const uint8_t *el, Rgba out[16], int four) {
     unsigned c0 = el[0] | el[1] << 8, c1 = el[2] | el[3] << 8;
     uint32_t bits = (uint32_t)el[4] | (uint32_t)el[5] << 8 | (uint32_t)el[6] << 16 | (uint32_t)el[7] << 24;
     Rgb pal[4];
-    bc1_palette(c0, c1, pal);
+    bc1_palette(c0, c1, pal, four);
     for (int i = 0; i < 16; i++) {
         int k = (bits >> 2 * i) & 3;
-        out[i] = (Rgba){(uint8_t)pal[k].r, (uint8_t)pal[k].g, (uint8_t)pal[k].b, c0 <= c1 && k == 3 ? 0 : 255};
+        out[i] = (Rgba){(uint8_t)pal[k].r, (uint8_t)pal[k].g, (uint8_t)pal[k].b, !four && c0 <= c1 && k == 3 ? 0 : 255};
     }
 }
 
@@ -434,8 +445,30 @@ static void bc3_alpha_encode(const uint8_t alpha[16], uint8_t out[8]) {
     for (int i = 0; i < 6; i++) out[2 + i] = (uint8_t)(bits >> 8 * i);
 }
 
+enum { BC1_TOP = 4 };   // xc2_prompts.py BC1_TOP
+
+// The alpha-weighted squared distance of each pixel to the nearest colour of the 4-colour palette of c0 > c1
+// (xc2_prompts.py bc1_error).
+static int64_t bc1_error(const Rgb px[16], const int alpha[16], unsigned c0, unsigned c1) {
+    Rgb pal[4];
+    bc1_palette(c0, c1, pal, 0);
+    int64_t sum = 0;
+    for (int i = 0; i < 16; i++) {
+        if (!alpha[i]) continue;
+        int64_t bd = -1;
+        for (int k = 0; k < 4; k++) {
+            int64_t dr = px[i].r - pal[k].r, dg = px[i].g - pal[k].g, db = px[i].b - pal[k].b;
+            int64_t d = dr * dr + dg * dg + db * db;
+            if (bd < 0 || d < bd) bd = d;
+        }
+        sum += alpha[i] * bd;
+    }
+    return sum;
+}
+
 // 16 RGB pixels to a 4-colour BC1 block: the endpoints are the extremes of the pixels along their principal axis,
-// weighted by alpha; every pixel takes the nearest of the four colours (xc2_prompts.py bc1_encode).
+// weighted by alpha, or a pair of the block's most weighted colours that fits it better; every pixel takes the
+// nearest of the four colours (xc2_prompts.py bc1_encode).
 static void bc1_encode(const Rgb px[16], const double wts[16], uint8_t out[8]) {
     double total = 0;
     for (int i = 0; i < 16; i++) total += wts[i];
@@ -481,15 +514,45 @@ static void bc1_encode(const Rgb px[16], const double wts[16], uint8_t out[8]) {
     ((unsigned)rnd((p).r * 31 / 255.0) << 11 | (unsigned)rnd((p).g * 63 / 255.0) << 5 |                               \
      (unsigned)rnd((p).b * 31 / 255.0))
     unsigned c0 = Q(px[e0]), c1 = Q(px[e1]);
-#undef Q
     if (c0 < c1) {
         unsigned t = c0;
         c0 = c1, c1 = t;
     }
+    // Pairs of the block's BC1_TOP most weighted colours compete with the extremes on the alpha-weighted squared error
+    // (xc2_prompts.py bc1_encode: the extremes alone leave a rimmed face in-between shades, 4-pixel steps at the edge).
+    if (c0 != c1) {
+        int alpha[16], nd = 0;
+        unsigned col[16];
+        int64_t wsum[16];
+        for (int i = 0; i < 16; i++) {
+            alpha[i] = rnd(wts[i] * 255);
+            if (!alpha[i]) continue;
+            unsigned c = Q(px[i]);
+            int d = 0;
+            while (d < nd && col[d] != c) d++;
+            if (d == nd) col[nd] = c, wsum[nd++] = 0;
+            wsum[d] += alpha[i];
+        }
+        for (int i = 1; i < nd; i++)   // stable, by weight down: first seen first among equals
+            for (int j = i; j > 0 && wsum[j] > wsum[j - 1]; j--) {
+                unsigned tc = col[j];
+                int64_t tw = wsum[j];
+                col[j] = col[j - 1], wsum[j] = wsum[j - 1], col[j - 1] = tc, wsum[j - 1] = tw;
+            }
+        if (nd > BC1_TOP) nd = BC1_TOP;
+        int64_t best = bc1_error(px, alpha, c0, c1);
+        for (int i = 0; i < nd; i++)
+            for (int j = i + 1; j < nd; j++) {
+                unsigned a0 = col[i] > col[j] ? col[i] : col[j], a1 = col[i] > col[j] ? col[j] : col[i];
+                int64_t err = bc1_error(px, alpha, a0, a1);
+                if (err < best) best = err, c0 = a0, c1 = a1;
+            }
+    }
+#undef Q
     uint32_t bits = 0;
     if (c0 != c1) {
         Rgb pal[4];
-        bc1_palette(c0, c1, pal);
+        bc1_palette(c0, c1, pal, 0);   // c0 > c1: the four colours in a BC1 block and a BC3 one alike
         for (int i = 0; i < 16; i++) {
             int best = 0, bd = -1;
             for (int k = 0; k < 4; k++) {
@@ -549,7 +612,7 @@ static int tex_decode(Tex *t, const uint8_t *blob, size_t len) {
             }
             Rgba cols[16];
             uint8_t alpha[16];
-            bc1_decode(t->kind == K_BC3 ? el + 8 : el, cols);
+            bc1_decode(t->kind == K_BC3 ? el + 8 : el, cols, t->kind == K_BC3);
             if (t->kind == K_BC3) bc3_alpha_decode(el, alpha);
             else
                 for (int i = 0; i < 16; i++) alpha[i] = cols[i].a;
@@ -638,21 +701,54 @@ static int redraw_palette(Tex *imgs, int n) {
     return 1;
 }
 
-// mnu032_button_push_main.wilay: textures 2 to 9 are A A B B X X Y Y as discs tilted away, each over its rim; the
-// button lies flat at 56x34 over a darker copy 7 pixels lower.
+// The box (x0, y0, x1, y1, inclusive) of the pixels of p with alpha 128 or more (xc2_prompts.py opaque_box); 0 when
+// there are none.
+static int opaque_box(const Pix *p, int box[4]) {
+    box[0] = p->w, box[1] = p->h, box[2] = -1, box[3] = -1;
+    for (int y = 0; y < p->h; y++)
+        for (int x = 0; x < p->w; x++)
+            if (p->p[y * p->w + x].a >= 128) {
+                if (x < box[0]) box[0] = x;
+                if (y < box[1]) box[1] = y;
+                if (x > box[2]) box[2] = x;
+                if (y > box[3]) box[3] = y;
+            }
+    return box[2] >= 0;
+}
+
+enum { PUSH_SIDE = 7 };   // xc2_prompts.py PUSH_SIDE: the raised disc's side below its face
+
+// mnu032_button_push_main.wilay (xc2_prompts.py push): textures 2 to 9 are A A B B X X Y Y as discs tilted away, each
+// pair raised, then pressed: the game's second disc has its face 4 pixels lower over a shorter side. Each disc is drawn
+// over the box the game's disc fills in the same texture, its face over a darker copy, so both sit where the game's do.
 static int redraw_push(Tex *imgs, int n) {
     if (n < 10) return 0;
+    int boxes[8][4];
     for (int k = 0; k < 8; k++)
-        if (imgs[2 + k].px.w < 56 || imgs[2 + k].px.h < 26 + 34) return 0;
+        if (!opaque_box(&imgs[2 + k].px, boxes[k])) return 0;
     for (int k = 0; k < 8; k++) {
         int b = face_buttons[k / 2];
+        const int *bx = boxes[k], *raised = boxes[k - k % 2];
+        int fw = bx[2] - bx[0] + 1, fh = raised[3] - raised[1] + 1 - PUSH_SIDE, side_h = bx[3] - bx[1] + 1 - fh;
+        if (fw < 8 || fh < 8 || side_h < 0) return 0;
         if (!has(b)) continue;
         Tex *img = &imgs[2 + k];
-        Pix top = palette_icon(b, 56, 56, 34), side = blank(top.w, top.h);
+        // the icon's own margin: size the canvas so the opaque face is fw x fh
+        int fb[4], tb[4];
+        Pix first = palette_icon(b, fw, fw, fh);
+        int ok = opaque_box(&first, fb);
+        pix_free(&first);
+        if (!ok) return 0;
+        int cw = rnd((double)fw * fw / (fb[2] - fb[0] + 1)), ch = rnd((double)fh * fh / (fb[3] - fb[1] + 1));
+        Pix top = palette_icon(b, cw, cw, ch), side = blank(top.w, top.h);
+        if (!opaque_box(&top, tb)) {
+            pix_free(&top), pix_free(&side);
+            return 0;
+        }
         for (int i = 0; i < top.w * top.h; i++) side.p[i] = darker(top.p[i], 0.6), side.p[i].a = top.p[i].a;
         Pix canvas = blank(img->px.w, img->px.h);
-        over(&canvas, &side, (img->px.w - 56) / 2, 26);
-        over(&canvas, &top, (img->px.w - 56) / 2, 19);
+        over(&canvas, &side, bx[0] - tb[0], bx[1] - tb[1] + side_h);
+        over(&canvas, &top, bx[0] - tb[0], bx[1] - tb[1]);
         paste(img, 0, 0, &canvas);
         pix_free(&top);
         pix_free(&side);
