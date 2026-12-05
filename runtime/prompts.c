@@ -12,7 +12,7 @@
 #include "platform/platform.h"
 #include "prompts_keys.h"
 
-enum { MAX_FILES = 32 };
+enum { MAX_FILES = 160 };   // a set's 7 layouts and 45 help pages, and the text (18 files in 6 languages)
 // The folder under prompts/ of the keyboard set drawn for the keys bound (prompts_keys.c), outside the manifest: it
 // takes the keyboard set's place for the same paths.
 #define BOUND_SET "keyboard_bound"
@@ -22,6 +22,7 @@ enum { MAX_FILES = 32 };
 
 static PlatOnce once = PLAT_ONCE_INIT;
 static char dir[1200];               // prompts/<set> of the chosen set, "" for the game's own prompts
+static char set_dir[1200];           // prompts/<set> as the setup drew it, for files a redrawn set (dir) lacks
 static char text_dir[1200];          // prompts/text, the text every redrawn set shares
 static struct { char *path; const char *dir; } files[MAX_FILES];   // the paths from the manifest and their folder
 static int nfiles;
@@ -85,6 +86,7 @@ static void init(void *arg) {
     text[size] = 0;
     free(m);
     snprintf(dir, sizeof dir, "%sprompts/%s", base, set);
+    snprintf(set_dir, sizeof set_dir, "%s", dir);
     snprintf(text_dir, sizeof text_dir, "%sprompts/text", base);
     if (!strcmp(set, "keyboard")) {   // the setup drew the default keys: other bind_ lines draw the set again
         char prompts_dir[1200], bound[1200];
@@ -136,6 +138,10 @@ int prompts_file(const char *rel, char *out, size_t cap) {
     for (int i = 0; i < nfiles; i++)
         if (!strcmp(files[i].path, rel)) {
             int n = snprintf(out, cap, "%s/%s", files[i].dir, rel);
+            if (n > 0 && (size_t)n < cap && plat_fs_kind(out) == PLAT_FS_FILE) return 1;
+            if (files[i].dir != dir || !strcmp(dir, set_dir)) return 0;
+            // a set redrawn for the bindings holds what it redraws; the rest is the setup's
+            n = snprintf(out, cap, "%s/%s", set_dir, rel);
             return n > 0 && (size_t)n < cap && plat_fs_kind(out) == PLAT_FS_FILE;
         }
     return 0;

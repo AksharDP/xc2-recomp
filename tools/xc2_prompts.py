@@ -303,18 +303,29 @@ def bc1_encode(pixels, weights):
     return struct.pack('<HHI', c0, c1, bits)
 
 
+BLOCKS = {}   # Image.encode: each encoded block by its kind and pixels; the help pages repeat the same labels
+
+
 class Image:
     """A texture's top level as rows of RGBA tuples, and its encoding back into the layout."""
 
-    def __init__(self, blob, tex):
+    def __init__(self, blob, tex, boxes=None):
+        """boxes: decode only the elements under these (x, y, w, h) pixel boxes; the rest stay transparent black and
+        must not be encoded (the help pages, whose labels are all that changes)."""
         self.tex = tex
         self.w, self.h = tex.w, tex.h
         self.px = [[(0, 0, 0, 0)] * tex.w for _ in range(tex.h)]
         wb, _, offs = tex.offsets()
         data = blob[tex.start:tex.start + tex.size]
+        want = None
+        if boxes is not None:
+            want = {(ex, ey) for x, y, w, h in boxes for ey in range(y // tex.blk, (y + h - 1) // tex.blk + 1)
+                    for ex in range(x // tex.blk, (x + w - 1) // tex.blk + 1)}
         for n, o in enumerate(offs):
-            el = data[o:o + tex.bpe]
             bx, by = n % wb, n // wb
+            if want is not None and (bx, by) not in want:
+                continue
+            el = data[o:o + tex.bpe]
             if tex.kind == 'rgba8':
                 self.px[by][bx] = tuple(el)
                 continue
@@ -342,9 +353,13 @@ class Image:
             if tex.kind == 'rgba8':
                 el = bytes(self.px[by][bx])
             else:
-                pix = [self.px[min(by * 4 + i // 4, self.h - 1)][min(bx * 4 + i % 4, self.w - 1)] for i in range(16)]
-                colour = bc1_encode([p[:3] for p in pix], [p[3] / 255 for p in pix])
-                el = bc3_alpha_encode([p[3] for p in pix]) + colour if tex.kind == 'bc3' else colour
+                pix = tuple(self.px[min(by * 4 + i // 4, self.h - 1)][min(bx * 4 + i % 4, self.w - 1)]
+                            for i in range(16))
+                el = BLOCKS.get((tex.kind, pix))
+                if el is None:
+                    colour = bc1_encode([p[:3] for p in pix], [p[3] / 255 for p in pix])
+                    el = bc3_alpha_encode([p[3] for p in pix]) + colour if tex.kind == 'bc3' else colour
+                    BLOCKS[(tex.kind, pix)] = el
             out[tex.start + offs[n]:tex.start + offs[n] + tex.bpe] = el
         return bytes(out)
 
@@ -680,7 +695,8 @@ class Painter:
                                                                   letters=BRAND.get(name, INK), scale=size / 64))
 
     def palette(self, button, size, w=None, h=None):
-        """The battle palette's style: a solid button in its brand's colour (teal for the rest) with white letters."""
+        """The battle palette's style: a solid button in its brand's colour (teal for the rest) with white
+        letters and a sheen (gloss)."""
         name = self.names[button]
         face = BRAND.get(name, TEAL)
 
@@ -777,6 +793,155 @@ def circle(imgs, p):
 def plus(imgs, p):
     """mnu001_btn.wilay: the plus button, 32x32."""
     imgs[-1].paste(0, 0, p.atlas_cell('plus', 32))
+
+
+# ---- the help pages the D-pad opens in the field (battle, field and camera controls): 1280x720 BC3 pictures of a
+# Switch with labels in the atlas's style baked in, one file per language, the labels in the same places in all but
+# one (HELP_MOVED). Each label is (the atlas cell the game drew, its size, x, y, the button ours shows when it is not
+# that cell's). Found by matching the atlas's cells, scaled, against the English pages (masked normalised cross
+# correlation), and checked on every language by help_check. The Switch drawn on them stays: it shows where the buttons
+# are on the console the pages were made for, and the labels name them.
+
+HELP_DIR = '/menu/image/'
+HELP_LANGS = ('', '_cn', '_fr', '_ge', '_it', '_kr', '_sp', '_tw', '_us')
+HELP_NAV = (('up', 32, 284, 631, None), ('left', 32, 255, 656, None), ('right', 32, 312, 656, None))
+HELP_LABELS = {
+    'mnu103_bhelp_1': (
+        ('plus', 40, 694, 101, None), ('R', 38, 849, 185, None), ('lstick', 64, 365, 195, None),
+        ('X', 38, 901, 260, None), ('Y', 38, 901, 339, None), ('A', 38, 901, 418, None), ('B', 38, 901, 497, None),
+        ('up', 38, 341, 299, None), ('right', 38, 341, 379, None), ('down', 38, 341, 458, None),
+        ('left', 38, 341, 537, None), ('rstick', 64, 842, 577, None)) + HELP_NAV,
+    'mnu103_bhelp_2': (
+        ('ZL2', 38, 323, 125, 'ZL'), ('ZR', 38, 920, 125, None), ('R', 60, 701, 272, None), ('Y', 60, 787, 270, None),
+        ('R', 60, 701, 360, None), ('A', 60, 788, 359, None), ('R', 60, 701, 447, None),
+        ('B', 60, 787, 446, None)) + HELP_NAV,
+    'mnu103_fhelp_1': (
+        ('plus', 40, 694, 101, None), ('minus', 40, 547, 102, None), ('R', 38, 849, 185, None),
+        ('lstick', 64, 365, 195, None), ('X', 38, 901, 260, None), ('Y', 40, 900, 338, None),
+        ('A', 38, 901, 418, None), ('B', 38, 901, 497, None), ('down', 38, 341, 422, None),
+        ('rstick', 64, 842, 577, None)) + HELP_NAV,
+    'mnu103_fhelp_2': (
+        ('ZL2', 38, 323, 124, 'ZL'), ('ZR', 38, 925, 124, None), ('R', 60, 701, 329, None),
+        ('B', 60, 789, 328, None)) + HELP_NAV,
+    # "L + R (Press)": the camera reset is the right stick's click
+    'mnu103_chelp': (
+        ('L', 38, 375, 266, None), ('right', 42, 425, 264, None), ('L', 38, 375, 354, None),
+        ('left', 42, 425, 352, None), ('L', 38, 375, 441, None), ('down', 42, 425, 439, None),
+        ('L', 38, 1031, 485, None), ('rstick', 38, 1084, 486, None), ('L', 38, 1031, 526, None),
+        ('rstick', 38, 1084, 526, 'R3')) + HELP_NAV,
+}
+HELP_MOVED = {('mnu103_chelp_it', 1084, 526): (1167, 526)}   # Italian puts "premi" before the click
+HELP_MATCH = 24   # help_check: the most mean difference per channel from the game's own label
+HELP_SOLID = 100  # help_clear: the template's alpha from which the game's label hides the page under it
+
+
+def help_labels(page):
+    """The labels of a help page file ('mnu103_chelp_it'): (cell, size, x, y, button)."""
+    base = next(b for b in HELP_LABELS if page == b or page[len(b):] in HELP_LANGS and page.startswith(b))
+    out = []
+    for cell, size, x, y, button in HELP_LABELS[base]:
+        x, y = HELP_MOVED.get((page, x, y), (x, y))
+        out.append((cell, size, x, y, button or (cell[:2] if cell in ('ZL2', 'ZR2') else cell)))
+    return out
+
+
+def help_pages(arc):
+    """Every help page file of the archive, as its path."""
+    return [f'{HELP_DIR}{base}{lang}.wilay' for base in HELP_LABELS for lang in HELP_LANGS
+            if arc.lookup(f'{HELP_DIR}{base}{lang}.wilay') is not None]
+
+
+def atlas_template(atlas_px, cell, size):
+    """The game's own label: the atlas cell (64 pixels, button.wilay) at size x size."""
+    col, row = CELLS[cell]
+    return resample([r[col * 64:(col + 1) * 64] for r in atlas_px[row * 64:(row + 1) * 64]], size)
+
+
+def help_check(px, tmpl, x, y):
+    """Whether the page shows the game's label tmpl at x, y: the mean difference per channel over the label's solid
+    pixels is at most HELP_MATCH."""
+    total = n = 0
+    for j, row in enumerate(tmpl):
+        for i, q in enumerate(row):
+            if q[3] > 200:
+                total += sum(abs(a - b) for a, b in zip(px[y + j][x + i][:3], q[:3]))
+                n += 3
+    return n and total / n <= HELP_MATCH
+
+
+def help_clear(px, tmpl, x, y):
+    """The page's pixels around the label tmpl at x, y, with the label taken out: the rows of the box the label
+    spans, each pixel the label hides (alpha HELP_SOLID or more, and one pixel around) filled from the nearest visible
+    pixels left and right on its row and above and below in its column, each pair interpolated by distance, the two
+    averaged. The faint rest of the glow stays; ours lies over it. Returns rows of RGBA tuples."""
+    s = len(tmpl)
+    hide = [[False] * s for _ in range(s)]
+    for j in range(s):
+        for i in range(s):
+            if tmpl[j][i][3] >= HELP_SOLID:
+                for dj in (-1, 0, 1):
+                    for di in (-1, 0, 1):
+                        if 0 <= j + dj < s and 0 <= i + di < s:
+                            hide[j + dj][i + di] = True
+    box = [list(px[y + j][x:x + s]) for j in range(s)]
+    out = [row[:] for row in box]
+
+    def fill(a, b, da, db):   # a visible pixel da before, b one db after (None: no such pixel)
+        if a is None:
+            return b
+        if b is None:
+            return a
+        return tuple((ca * db + cb * da) / (da + db) for ca, cb in zip(a, b))
+
+    for j in range(s):
+        for i in range(s):
+            if not hide[j][i]:
+                continue
+            l = next((k for k in range(i - 1, -1, -1) if not hide[j][k]), None)
+            r = next((k for k in range(i + 1, s) if not hide[j][k]), None)
+            u = next((k for k in range(j - 1, -1, -1) if not hide[k][i]), None)
+            d = next((k for k in range(j + 1, s) if not hide[k][i]), None)
+            row = fill(None if l is None else box[j][l], None if r is None else box[j][r],
+                       0 if l is None else i - l, 0 if r is None else r - i)
+            col = fill(None if u is None else box[u][i], None if d is None else box[d][i],
+                       0 if u is None else j - u, 0 if d is None else d - j)
+            got = [c for c in (row, col) if c is not None]
+            if got:
+                out[j][i] = tuple(round(sum(c) / len(got)) for c in zip(*got))
+    return out
+
+
+def help_page(blob, atlas_px, name):
+    """The page's picture and, per label it shows as the game drew it, (x, y, size, button, the box with the label
+    taken out); the labels it does not show so are left as they are and reported."""
+    tex = textures(blob)
+    if len(tex) != 1 or tex[0].kind != 'bc3' or (tex[0].w, tex[0].h) != (1280, 720):
+        sys.exit(f'{name}: not a 1280x720 BC3 help page')
+    img = Image(blob, tex[0], [(x, y, size, size) for _, size, x, y, _ in help_labels(name)])
+    labels = []
+    for cell, size, x, y, button in help_labels(name):
+        tmpl = atlas_template(atlas_px, cell, size)
+        if help_check(img.px, tmpl, x, y):
+            labels.append((x, y, size, button, help_clear(img.px, tmpl, x, y)))
+        else:
+            print(f'{name}: no {cell} label at {x},{y}; left as the game drew it')
+    return img, labels
+
+
+def help_draw(img, labels, p):
+    """Our label over each cleared box. img.px is changed in place; dirty blocks are marked."""
+    for x, y, size, button, box in labels:
+        if not p.has(button):
+            continue
+        img.paste(x, y, over([row[:] for row in box], p.atlas_cell(button, size), 0, 0))
+
+
+def xbc1(name, data):
+    """data in an xbc1 block as the archive stores it: 'xbc1', u32 1 (zlib), size, compressed size, a u32 the game
+    does not check (0 here), the file name in 28 bytes, then the zlib stream. The help pages go out so, a tenth of
+    their size; the game reads add-on content files through the same loader as the archive's."""
+    body = zlib.compress(data, 9)
+    return b'xbc1' + struct.pack('<IIII', 1, len(data), len(body), 0) + name.encode()[:27].ljust(28, b'\0') + body
 
 
 LAYOUTS = {
@@ -921,6 +1086,23 @@ def main():
             dst.write_bytes(new)
             lines.append(f'{kit_set}\t{path.lstrip("/")}\t{len(new)}\t{hashlib.sha256(new).hexdigest()}')
         print(f'{path}: {len(painters)} sets')
+    atlas_px = Image(arc.read('/menu/image/button.wilay'), textures(arc.read('/menu/image/button.wilay'))[-1]).px
+    pages, helps = help_pages(arc), []
+    for path in pages:
+        blob = arc.read(path)
+        name = Path(path).stem
+        img, labels = help_page(blob, atlas_px, name)
+        helps.append((path, blob, labels))
+        base = img.px
+        for kit_set, painter in painters.items():
+            img.px, img.dirty = [row[:] for row in base], set()
+            help_draw(img, labels, painter)
+            new = xbc1(Path(path).name, img.encode(blob))
+            dst = out / kit_set / path.lstrip('/')
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(new)
+            lines.append(f'{kit_set}\t{path.lstrip("/")}\t{len(new)}\t{hashlib.sha256(new).hexdigest()}')
+    print(f'help pages: {len(pages)} in {len(painters)} sets')
     for path in text_files(arc):
         new = press_text(arc.read(path))
         if new is None:   # the game's own text stays: the wrong icon on a few lines, not a failed setup
@@ -931,39 +1113,67 @@ def main():
         dst.write_bytes(new)
         lines.append(f'{TEXT_SET}\t{path.lstrip("/")}\t{len(new)}\t{hashlib.sha256(new).hexdigest()}')
         print(f'{path}: click prompts')
-    lines += key_bank(arc, out)
+    lines += key_bank(arc, out, helps)
     (out / 'manifest.tsv').write_text('\n'.join(lines) + '\n')
 
 
-KEY_SET, BANK_SET, BANK_FILE = 'keyboard', 'keys', 'keys.bin'
-BANK_MAGIC = b'XC2KEYS1'
+KEY_SET, BANK_SET, BANK_FILE, HELP_FILE = 'keyboard', 'keys', 'keys.bin', 'help.bin'
+BANK_MAGIC, HELP_MAGIC = b'XC2KEYS1', b'XC2HELP1'
 
 
-def key_bank(arc, out):
-    """What runtime/prompts_keys.c needs to draw the keyboard set for other keys: the game's own LAYOUTS, the base it
-    draws on, and keys.bin, every icon of KEY_ICONS at its own size. keys.bin: BANK_MAGIC, u32 icon count, u32 key
-    count, each icon as u16 width, u16 height and its RGBA rows, then each key as u8 name length, the name and the u16
-    index of its icon. Both go in the set "keys", which the game is never served. Returns their manifest lines."""
+def pad_icons():
+    """Every icon of the gamepad sets, as (bank name, kit, file): the bank names them by their file."""
+    names = {n for kit in PAD.values() for n in kit.values()} | {n for face in FACE.values() for n in face}
+    return [(n, n.split('_')[0].rstrip('45'), n) for n in sorted(names)]
+
+
+def key_bank(arc, out, helps):
+    """What runtime/prompts_keys.c needs to draw a set again for other bindings, keyboard or gamepad: the game's own
+    LAYOUTS, the base it draws on; keys.bin, every icon of KEY_ICONS and of the gamepad sets (pad_icons) at its own
+    size; and the help pages as the game made them (help/, in xbc1 blocks) with help.bin, their labels. keys.bin:
+    BANK_MAGIC, u32 icon count, u32 name count, each icon as u16 width, u16 height and its RGBA rows, then each name as
+    u8 length, the name and the u16 index of its icon. help.bin: HELP_MAGIC, u32 page count, then per page u8 name
+    length, its path under menu/image/, u16 label count and per label u16 x, y and size, u8 button name length, the
+    button (CELLS) and the size x size RGBA box with the game's label taken out (help_clear). All go in the set
+    "keys", which the game is never served. Returns their manifest lines."""
     files, icons, index = [], [], {}
     for path in LAYOUTS:
         files.append((path.lstrip('/'), arc.read(path)))
-    keys = bytearray()
+    keys, names = bytearray(), 0
+
+    def add(name, kit, kenney):
+        nonlocal keys, names
+        if (kit, kenney) not in index:
+            index[(kit, kenney)] = len(icons)
+            icons.append(read_png(ICONS / kit / f'{kenney}.png'))
+        keys += bytes((len(name),)) + name.encode() + struct.pack('<H', index[(kit, kenney)])
+        names += 1
+
     for name, kenney in KEY_ICONS.items():
-        if kenney not in index:
-            index[kenney] = len(icons)
-            icons.append(read_png(ICONS / KEY_SET / f'{kenney}.png'))
-        keys += bytes((len(name),)) + name.encode() + struct.pack('<H', index[kenney])
-    bank = bytearray(BANK_MAGIC + struct.pack('<II', len(icons), len(KEY_ICONS)))
+        add(name, KEY_SET, kenney)
+    for name, kit, kenney in pad_icons():
+        add(name, kit, kenney)
+    bank = bytearray(BANK_MAGIC + struct.pack('<II', len(icons), names))
     for px in icons:
         bank += struct.pack('<HH', len(px[0]), len(px)) + bytes(c for row in px for p in row for c in p)
     files.append((BANK_FILE, bytes(bank + keys)))
+    help_bin = bytearray(HELP_MAGIC + struct.pack('<I', len(helps)))
+    for path, blob, labels in helps:
+        rel = path[len(HELP_DIR):]
+        help_bin += bytes((len(rel),)) + rel.encode() + struct.pack('<H', len(labels))
+        for x, y, size, button, box in labels:
+            help_bin += struct.pack('<HHH', x, y, size) + bytes((len(button),)) + button.encode()
+            help_bin += bytes(c for row in box for p in row for c in p)
+        files.append(('help/' + rel, xbc1(Path(path).name, blob)))
+    files.append((HELP_FILE, bytes(help_bin)))
     lines = []
     for rel, data in files:
         dst = out / BANK_SET / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_bytes(data)
         lines.append(f'{BANK_SET}\t{rel}\t{len(data)}\t{hashlib.sha256(data).hexdigest()}')
-    print(f'{BANK_SET}: {len(icons)} icons for {len(KEY_ICONS)} keys, {len(LAYOUTS)} layouts')
+    print(f'{BANK_SET}: {len(icons)} icons for {names} keys and gamepad inputs, {len(LAYOUTS)} layouts, '
+          f'{len(helps)} help pages')
     return lines
 
 
