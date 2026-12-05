@@ -656,8 +656,8 @@ static int opaque_box(const Pix *p, int box[4]) {
 enum { PUSH_SIDE = 7 };   // xc2_prompts.py PUSH_SIDE: the raised disc's side below its face
 
 // mnu032_button_push_main.wilay (xc2_prompts.py push): textures 2 to 9 are A A B B X X Y Y as discs tilted away, each
-// pair raised, then pressed, the pressed face 4 pixels lower over a shorter side. Each disc is drawn over the box the
-// game's disc fills in the same texture, its face over a darker copy, so it goes down on a press as the game's does.
+// pair raised, then pressed: the game's second disc has its face 4 pixels lower over a shorter side. Each disc is drawn
+// over the box the game's disc fills in the same texture, its face over a darker copy, so both sit where the game's do.
 static int redraw_push(Tex *imgs, int n) {
     if (n < 10) return 0;
     int boxes[8][4];

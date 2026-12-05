@@ -670,11 +670,11 @@ PUSH_SIDE = 7   # the raised disc's side below its face, in pixels; the pressed 
 
 def push(imgs, p):
     """mnu032_button_push_main.wilay: textures 2 to 9 are A A B B X X Y Y as discs tilted away (96x80), each pair
-    raised, then pressed: the game's pressed disc has the same face 4 pixels lower, over a side that much shorter,
-    and the button challenge swaps to it on a press. Each of ours is drawn over the box the game's disc fills in the
-    same texture (opaque_box), its face over a darker copy of it, so ours goes down on a press and stays in the hole
-    (texture 0) as the game's does. A face drawn the same in both textures did not move on a press and stood 7
-    pixels below the game's disc (issue 306)."""
+    raised, then pressed: in the game's file the second disc of a pair has the same face 4 pixels lower, over a side
+    that much shorter (the layouts that use them: mnu032_buttonchallenge.uio, mnu032_btnchal.wilay). Each of ours is
+    drawn over the box the game's disc fills in the same texture (opaque_box), its face over a darker copy of it, so
+    both of a pair sit where the game's do. Before, both were drawn alike and reached 7 pixels below the game's disc
+    (looked at for issue 306)."""
     boxes = [opaque_box(img.px) for img in imgs[2:10]]
     if None in boxes:
         sys.exit('mnu032_button_push_main.wilay: a disc texture is empty')
