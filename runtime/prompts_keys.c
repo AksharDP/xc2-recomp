@@ -144,8 +144,18 @@ static Pix styled(const Pix *src, Rgba face, Rgba letters, Rgba rim, double scal
         double t = p.a / 255.0;
         int cc[3] = {col.r, col.g, col.b}, rc[3] = {rim.r, rim.g, rim.b}, lc[3] = {letters.r, letters.g, letters.b};
         if (!outside[i]) {   // the face, and the letters cut out of it
-            out.p[i] = (Rgba){(uint8_t)rnd(lc[0] + (cc[0] - lc[0]) * t), (uint8_t)rnd(lc[1] + (cc[1] - lc[1]) * t),
-                              (uint8_t)rnd(lc[2] + (cc[2] - lc[2]) * t), 255};
+            // a partly transparent pixel beside the outside is the shape's own soft edge and fades to the rim, a
+            // letter's edge to the letters (xc2_prompts.py styled)
+            int x = i % w, y = i / w, edge = 0;
+            for (int dy = -1; dy <= 1 && !edge; dy++)
+                for (int dx = -1; dx <= 1; dx++)
+                    if (x + dx >= 0 && x + dx < w && y + dy >= 0 && y + dy < h && outside[(y + dy) * w + x + dx]) {
+                        edge = 1;
+                        break;
+                    }
+            const int *uc = edge ? rc : lc;
+            out.p[i] = (Rgba){(uint8_t)rnd(uc[0] + (cc[0] - uc[0]) * t), (uint8_t)rnd(uc[1] + (cc[1] - uc[1]) * t),
+                              (uint8_t)rnd(uc[2] + (cc[2] - uc[2]) * t), 255};
             continue;
         }
         double d = dist[i];
@@ -434,8 +444,30 @@ static void bc3_alpha_encode(const uint8_t alpha[16], uint8_t out[8]) {
     for (int i = 0; i < 6; i++) out[2 + i] = (uint8_t)(bits >> 8 * i);
 }
 
+enum { BC1_TOP = 4 };   // xc2_prompts.py BC1_TOP
+
+// The alpha-weighted squared distance of each pixel to the nearest colour of the 4-colour palette of c0 > c1
+// (xc2_prompts.py bc1_error).
+static int64_t bc1_error(const Rgb px[16], const int alpha[16], unsigned c0, unsigned c1) {
+    Rgb pal[4];
+    bc1_palette(c0, c1, pal);
+    int64_t sum = 0;
+    for (int i = 0; i < 16; i++) {
+        if (!alpha[i]) continue;
+        int64_t bd = -1;
+        for (int k = 0; k < 4; k++) {
+            int64_t dr = px[i].r - pal[k].r, dg = px[i].g - pal[k].g, db = px[i].b - pal[k].b;
+            int64_t d = dr * dr + dg * dg + db * db;
+            if (bd < 0 || d < bd) bd = d;
+        }
+        sum += alpha[i] * bd;
+    }
+    return sum;
+}
+
 // 16 RGB pixels to a 4-colour BC1 block: the endpoints are the extremes of the pixels along their principal axis,
-// weighted by alpha; every pixel takes the nearest of the four colours (xc2_prompts.py bc1_encode).
+// weighted by alpha, or a pair of the block's most weighted colours that fits it better; every pixel takes the
+// nearest of the four colours (xc2_prompts.py bc1_encode).
 static void bc1_encode(const Rgb px[16], const double wts[16], uint8_t out[8]) {
     double total = 0;
     for (int i = 0; i < 16; i++) total += wts[i];
@@ -481,11 +513,41 @@ static void bc1_encode(const Rgb px[16], const double wts[16], uint8_t out[8]) {
     ((unsigned)rnd((p).r * 31 / 255.0) << 11 | (unsigned)rnd((p).g * 63 / 255.0) << 5 |                               \
      (unsigned)rnd((p).b * 31 / 255.0))
     unsigned c0 = Q(px[e0]), c1 = Q(px[e1]);
-#undef Q
     if (c0 < c1) {
         unsigned t = c0;
         c0 = c1, c1 = t;
     }
+    // Pairs of the block's BC1_TOP most weighted colours compete with the extremes on the alpha-weighted squared error
+    // (xc2_prompts.py bc1_encode: the extremes alone leave a rimmed face in-between shades, 4-pixel steps at the edge).
+    if (c0 != c1) {
+        int alpha[16], nd = 0;
+        unsigned col[16];
+        int64_t wsum[16];
+        for (int i = 0; i < 16; i++) {
+            alpha[i] = rnd(wts[i] * 255);
+            if (!alpha[i]) continue;
+            unsigned c = Q(px[i]);
+            int d = 0;
+            while (d < nd && col[d] != c) d++;
+            if (d == nd) col[nd] = c, wsum[nd++] = 0;
+            wsum[d] += alpha[i];
+        }
+        for (int i = 1; i < nd; i++)   // stable, by weight down: first seen first among equals
+            for (int j = i; j > 0 && wsum[j] > wsum[j - 1]; j--) {
+                unsigned tc = col[j];
+                int64_t tw = wsum[j];
+                col[j] = col[j - 1], wsum[j] = wsum[j - 1], col[j - 1] = tc, wsum[j - 1] = tw;
+            }
+        if (nd > BC1_TOP) nd = BC1_TOP;
+        int64_t best = bc1_error(px, alpha, c0, c1);
+        for (int i = 0; i < nd; i++)
+            for (int j = i + 1; j < nd; j++) {
+                unsigned a0 = col[i] > col[j] ? col[i] : col[j], a1 = col[i] > col[j] ? col[j] : col[i];
+                int64_t err = bc1_error(px, alpha, a0, a1);
+                if (err < best) best = err, c0 = a0, c1 = a1;
+            }
+    }
+#undef Q
     uint32_t bits = 0;
     if (c0 != c1) {
         Rgb pal[4];

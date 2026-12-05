@@ -244,9 +244,19 @@ def bc3_alpha_encode(alpha):
     return bytes((hi, lo)) + bits.to_bytes(6, 'little')
 
 
+BC1_TOP = 4   # bc1_encode: the most weighted colours of a block whose pairs are tried as endpoints
+
+
+def bc1_error(pixels, alpha, c0, c1):
+    """The alpha-weighted squared distance of each pixel to the nearest colour of the 4-colour palette of c0 > c1."""
+    pal = bc1_palette(c0, c1)
+    return sum(a * min(sum((x - y) ** 2 for x, y in zip(p, k)) for k in pal) for p, a in zip(pixels, alpha) if a)
+
+
 def bc1_encode(pixels, weights):
     """16 RGB triples to a 4-colour BC1 block. The endpoints are the extremes of the pixels along their principal
-    axis (weighted, so pixels the alpha hides count little); every pixel takes the nearest of the four colours."""
+    axis (weighted, so pixels the alpha hides count little), or a pair of the block's most weighted colours that fits
+    it better; every pixel takes the nearest of the four colours."""
     total = sum(weights) or 1.0
     mean = [sum(p[c] * w for p, w in zip(pixels, weights)) / total for c in range(3)]
     cov = [[sum((p[i] - mean[i]) * (p[j] - mean[j]) * w for p, w in zip(pixels, weights)) for j in range(3)]
@@ -262,9 +272,25 @@ def bc1_encode(pixels, weights):
     proj = [sum((p[c] - mean[c]) * axis[c] for c in range(3)) for p in used]
     e0, e1 = used[proj.index(max(proj))], used[proj.index(min(proj))]
     q = lambda c: (round(c[0] * 31 / 255) << 11) | (round(c[1] * 63 / 255) << 5) | round(c[2] * 31 / 255)
-    c0, c1 = q(e0), q(e1)
-    if c0 < c1:
-        c0, c1 = c1, c0
+    c0, c1 = max(q(e0), q(e1)), min(q(e0), q(e1))
+    # The extremes alone miss the block's main colour where a thin light fringe and a dark rim border it: the face
+    # then takes an in-between shade unlike the blocks beside it, and an icon's edge shows 4-pixel steps (issue 306).
+    # So pairs of the block's BC1_TOP most weighted colours compete with them on the alpha-weighted squared error,
+    # summed in integers (round(w * 255) is the alpha again) so runtime/prompts_keys.c bc1_encode picks the same pair.
+    alpha = [round(w * 255) for w in weights]
+    if c0 != c1:
+        weight = {}
+        for p, a in zip(pixels, alpha):
+            if a:
+                weight[q(p)] = weight.get(q(p), 0) + a
+        top = sorted(weight, key=lambda c: -weight[c])[:BC1_TOP]   # stable: first seen first among equals
+        best = bc1_error(pixels, alpha, c0, c1)
+        for i in range(len(top)):
+            for j in range(i + 1, len(top)):
+                a0, a1 = max(top[i], top[j]), min(top[i], top[j])
+                err = bc1_error(pixels, alpha, a0, a1)
+                if err < best:
+                    best, c0, c1 = err, a0, a1
     if c0 == c1:
         return struct.pack('<HHI', c0, c1, 0)
     pal = bc1_palette(c0, c1)
@@ -503,7 +529,13 @@ def styled(src, face=FILL, letters=INK, rim=INK, scale=1.0, glow=True):
             col = face if min(r, g, b) > 180 else rim
             t = a / 255
             if not outside[y][x]:   # the face, and the letters cut out of it
-                row.append(tuple(round(l + (f - l) * t) for l, f in zip(letters, col)) + (255,))
+                # A partly transparent pixel beside the outside is the shape's own soft edge and fades to the rim; a
+                # letter's edge fades to the letters. Fading the shape's edge to the letters drew a light ring inside
+                # the dark rim of the battle palette's buttons, broken into dots once encoded (issue 306).
+                edge = any(outside[y + dy][x + dx] for dy in (-1, 0, 1) for dx in (-1, 0, 1)
+                           if 0 <= y + dy < h and 0 <= x + dx < w)
+                under = rim if edge else letters
+                row.append(tuple(round(l + (f - l) * t) for l, f in zip(under, col)) + (255,))
                 continue
             d = dist[y][x]
             halo = 1.0 if d <= r_in else max(0.0, 1 - (d - r_in) / (r_out - r_in)) ** 1.6 * (0.9 if glow else 1.0)
