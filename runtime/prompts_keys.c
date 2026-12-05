@@ -916,35 +916,34 @@ static int help_name_ok(const char *name) {
     return 1;
 }
 
-// Deletes from out_dir/menu/image/ every page keys/help.bin names, as far as it can be read: after a failed redraw
-// none of them is left from an earlier start with other bindings, and every page comes from the set (prompts.c).
-static void help_clear_bound(const uint8_t *d, uint64_t size, const char *out_dir) {
-    if (size < 12 || memcmp(d, "XC2HELP1", 8)) return;
-    uint32_t pages;
-    memcpy(&pages, d + 8, 4);
-    uint64_t at = 12;
-    for (uint32_t pg = 0; pg < pages; pg++) {
-        char name[128], path[1400];
-        unsigned len = at < size ? d[at++] : 0;
-        if (!len || len >= sizeof name || at + len + 2 > size) return;
-        memcpy(name, d + at, len);
-        name[len] = 0;
-        at += len;
-        uint16_t nl;
-        memcpy(&nl, d + at, 2);
-        at += 2;
-        if (help_name_ok(name)) {
-            snprintf(path, sizeof path, "%s/menu/image/%s", out_dir, name);
-            plat_file_delete(path);
-        }
-        for (unsigned l = 0; l < nl; l++) {
-            uint16_t xyz[3];
-            if (at + 7 > size) return;
-            memcpy(xyz, d + at, 6);
-            at += 6;
-            at += d[at] + 1 + (uint64_t)xyz[2] * xyz[2] * 4;
-        }
+typedef struct { int n, cap; char (*names)[128]; } PageList;
+
+static int help_page_seen(const char *name, int kind, uint64_t size, void *ctx) {
+    (void)size;
+    PageList *l = ctx;
+    if (kind != PLAT_FS_FILE || strncmp(name, "mnu103_", 7) || !help_name_ok(name) || strlen(name) >= 128) return 1;
+    if (l->n == l->cap) {
+        l->cap = l->cap ? l->cap * 2 : 64;
+        l->names = realloc(l->names, sizeof *l->names * (size_t)l->cap);
+        if (!l->names) rt_fatal("prompts_keys: out of memory");
     }
+    snprintf(l->names[l->n++], sizeof l->names[0], "%s", name);
+    return 1;
+}
+
+// Deletes every controls page (mnu103_*.wilay) from out_dir/menu/image/, whatever keys/help.bin holds or whether it
+// can be read: after a failed redraw none is left from an earlier start with other bindings, and every page comes from
+// the set (prompts.c). out_dir is the bound set this file writes, never the setup's.
+static void help_clear_bound(const char *out_dir) {
+    char dir[1400], path[1600];
+    snprintf(dir, sizeof dir, "%s/menu/image", out_dir);
+    PageList l = {0};
+    plat_fs_list(dir, help_page_seen, &l);   // listed first, deleted after: the listing never sees its own deletions
+    for (int i = 0; i < l.n; i++) {
+        snprintf(path, sizeof path, "%s/%s", dir, l.names[i]);
+        plat_file_delete(path);
+    }
+    free(l.names);
 }
 
 // Draws every page of keys/help.bin for the prompts in shown into out_dir/menu/image/. 1 when all were written; on
@@ -956,6 +955,7 @@ static int help_draw_all(const char *prompts_dir, const char *out_dir) {
     uint8_t *d = plat_file_read(path, &size);
     if (!d) {
         rt_log("prompts: no %s (a setup before redrawn help pages: run it again); the help pages keep the set's", path);
+        help_clear_bound(out_dir);
         return 0;
     }
     int ok = size >= 12 && !memcmp(d, "XC2HELP1", 8);
@@ -1036,7 +1036,7 @@ static int help_draw_all(const char *prompts_dir, const char *out_dir) {
     if (!ok) {
         rt_log("prompts: %s/keys/help.bin is not the expected list of help pages; the help pages keep the set's",
                prompts_dir);
-        help_clear_bound(d, size, out_dir);
+        help_clear_bound(out_dir);
     }
     free(d);
     return ok;
@@ -1078,7 +1078,10 @@ static int bank_open(const char *prompts_dir, const char *why) {
     }
     int ok = bank_load(d, size);
     free(d);
-    if (!ok) rt_log("prompts: %s is not an icon bank; %s", path, why);
+    if (!ok) {
+        rt_log("prompts: %s is not an icon bank; %s", path, why);
+        bank_free();   // what bank_load read before it stopped
+    }
     return ok;
 }
 
