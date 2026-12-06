@@ -8,8 +8,9 @@
 // folder is named after an add-on content title (<title>/romfs moved into mods/ alone). A mod is listed whatever it
 // holds; what the port cannot use is its problem, shown in the menu and logged, and never stops the start. romfs.c
 // serves the base RomFS files of the enabled mods and fs_host.c their add-on content files (mods_top_file), the top mod
-// winning a path whichever pack each mod put it under (aoc_conflicts counts what the lower ones lose). Two mods' ExeFS
-// patches at one code site are not ranked: TotK Recomp's rt_patch_pick needs a generator change this port lacks.
+// winning a path whichever pack each mod put it under (aoc_conflicts counts what the lower ones lose). The order also
+// decides a code site two mods' ExeFS patches change: each mod's sets are ranked by its place (set_on, rt_patch_rank),
+// and patches.c runs the highest one's code there (code_conflicts logs and counts the others).
 //
 // Why add-on content: XC2 keeps its data in bf2.arh / bf2.ard and reads a file of that archive straight from bf2.ard,
 // without looking for a loose file in the RomFS. Before it does, it looks the file up in each add-on content pack
@@ -680,21 +681,58 @@ void mods_rescan(void) {
 
 static void aoc_build(void);
 
-// Switches the patch set mod_<key> on; 0 when this build lacks it (logged).
-static int set_on(const ModInfo *m, uint32_t key) {
+// Switches the patch set mod_<key> on, ranked by the mod's place in the order (rank, 0 top: rt_patch_rank decides the
+// code sites it patches with other mods); 0 when this build lacks it (logged).
+static int set_on(const ModInfo *m, uint32_t key, int rank) {
     char name[32];
     snprintf(name, sizeof name, "mod_%08x", key);
     int set = rt_patch_set(name);
     modcode_use(set);
-    if (set >= 0) rt_patch_switch(set, 1);
-    else rt_log("mods: %s: patch set %s is not in this build", m->name, name);
+    if (set >= 0) {
+        rt_patch_rank(set, rank);
+        rt_patch_switch(set, 1);
+    } else {
+        rt_log("mods: %s: patch set %s is not in this build", m->name, name);
+    }
     return set >= 0;
+}
+
+// The enabled mod whose ExeFS patch file has switch set, or NULL.
+static ModInfo *set_owner(int set) {
+    for (int i = 0; i < nmods; i++)
+        for (int k = 0; k < mods[i].nsets; k++) {
+            char name[32];
+            snprintf(name, sizeof name, "mod_%08x", mods[i].sets[k]);
+            if (rt_patch_set(name) == set) return &mods[i];
+        }
+    return NULL;
+}
+
+// The code sites two enabled mods' patches change (the library's contested sites): which mod's code runs there, the
+// higher one's, and the others' lost sites, counted as overridden as a lost file is.
+static void code_conflicts(void) {
+    for (int i = 0; i < rt_patch_pick_count(); i++) {
+        const char *module;
+        uint32_t offset;
+        const uint16_t *sets;
+        int n = rt_patch_pick_site(i, &module, &offset, &sets), w = rt_patch_pick_winner(i);
+        if (w < 0) continue;
+        ModInfo *top = set_owner(sets[w]);
+        for (int j = 0; j < n; j++) {
+            ModInfo *m = j == w || !rt_patch_enabled(sets[j]) ? NULL : set_owner(sets[j]);
+            if (!m || m == top) continue;
+            m->overridden++;
+            if (!m->overridden_by[0] && top) snprintf(m->overridden_by, sizeof m->overridden_by, "%s", top->name);
+            rt_log("mods: code at %s+%#x: %s's patch runs, %s's does not (the higher mod in the list wins)", module,
+                   offset, top ? top->name : "?", m->name);
+        }
+    }
 }
 
 void mods_exefs_apply(uint64_t base, uint64_t size, uint64_t code_end,
                       int (*store)(uint64_t addr, const uint8_t *bytes, int n)) {
     // bottom first: the top mod's data writes land last and win, as its RomFS files do. Patch sets are only switches
-    // (rt_patch_switch): where two mods patch one code site, the order does not pick one (see the top of this file).
+    // (rt_patch_switch); their ranks, not this loop's order, pick the code that runs where two mods patch one site.
     int failed = 0;
     for (int i = nmods - 1; i >= 0; i--) {
         ModInfo *m = &mods[i];
@@ -710,7 +748,7 @@ void mods_exefs_apply(uint64_t base, uint64_t size, uint64_t code_end,
             failed = 1;
             continue;
         }
-        for (int k = 0; k < m->nsets; k++) set_on(m, m->sets[k]);
+        for (int k = 0; k < m->nsets; k++) set_on(m, m->sets[k], i);
         char over[256];
         snprintf(over, sizeof over, "%s", m->overrides);
         for (char *s = strtok(over, ","); s; s = strtok(NULL, ",")) {
@@ -721,6 +759,8 @@ void mods_exefs_apply(uint64_t base, uint64_t size, uint64_t code_end,
         rt_log("mods: %s: %d ExeFS patch files on, %ld bytes of main's data stored", m->name, m->nsets + m->ndata,
                stored);
     }
+    rt_patch_picks();
+    code_conflicts();
     if (!failed) return;
     if (!probe_text) modcode_discard("build-cache/exefs.data does not fit");   // the next start makes it again
     aoc_free();   // without the add-on content files of the mods that failed

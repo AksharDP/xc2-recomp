@@ -44,8 +44,10 @@ On the Mods tab:
   different add-on content titles (`0100E95004039001` and `...9002`) or one of them in a bare `romfs\` folder. A
   Switch and the emulators decide such a pair by the pack number instead, which the player cannot change. The lower
   mod's row on the tab says how many of its files a higher mod overrides, and which mod; the log has the same line.
-- Two mods' code patches (`.ips`, `.pchtxt`) that change the same instruction are not ranked by the order: keep only
-  one of them on.
+- The same goes for code: where two mods' code patches (`.ips`, `.pchtxt`) change the same instruction, the higher
+  mod's runs there, and the log says `mods: code at main+<offset>: <mod>'s patch runs, <other>'s does not`. Each mod's
+  other instructions run as before. A mod whose patch only works as a whole may break where it loses an instruction:
+  turn one of the two off. A code cheat that changes the instruction still goes first while it is on.
 - Changes take effect the next time you start the game.
 
 The menu saves the list to `xc2.ini`:
@@ -259,6 +261,7 @@ To find the log, open the Advanced tab and choose **Open log folder**. At start 
 | `... its ExeFS patches are for another game version` | the patch is not for 3.0.1 |
 | `... has a code module (subsdk or main), not supported` | the mod needs a code plugin the port cannot load |
 | `mods: <name>: N add-on content files (...), M overridden by <other>` | a higher mod replaces M of these files, under any pack |
+| `mods: code at main+<offset>: <mod>'s patch runs, <other>'s does not` | two mods change one instruction; the higher one's runs |
 | `mods: <name>: its files for add-on content pack N are not used` | install that pack, or move the files under an installed pack's title |
 | `mods: <name>: left out <folder>` | a title id folder holds several emulator mod folders: put each into `mods` on its own |
 | `cheats: ... N not built` | code cheats that could not be built |

@@ -233,14 +233,18 @@ class Emitter:
     """C for the functions of one module. starts is the set of every function start of the module. A new input of
     the C (an argument here, or anything else it reads) must go into the lift cache's key: chunk_key."""
 
-    def __init__(self, mod, starts, patched=None, reg_locals=regs.LOCALS, callee_saved=True, spins=None):
+    def __init__(self, mod, starts, patched=None, reg_locals=regs.LOCALS, callee_saved=True, spins=None, picks=None):
         self.mod = mod
         self.starts = starts
         self.patched = patched or {}   # {address: [(set index, [replacement words])]} (recomp/patches.py)
         self.spins = spins or {}       # {spin wait back-edge: its head} (recomp/patches.py `spin`)
+        # {contested site: (pick index, {set index: the value that runs it})}: sites several mods' sets patch, which
+        # only a mod library has (tools/mod_code.py contested_sites); the game's own lift passes none, so its chunks
+        # and their cache key (chunk_key) do not depend on it
+        self.picks = picks or {}
         self.reg_locals = reg_locals   # recomp/regs.py: registers per function in C locals
         self.kept = regs.CALLEE_SAVED if callee_saved else frozenset()   # not reloaded after a call
-        self.uses_patches = False
+        self.uses_patches = self.uses_picks = False
         self.stats = Counter()
         self.unsupported = Counter()
 
@@ -453,13 +457,18 @@ class Emitter:
             raise patches.PatchError(f'{a:#x}: patched instruction is a {r.kind}')
 
         def patch(i, ins, a):
-            """if (switch) { replacement } else if ... else { original } for a patched site (recomp/patches.py)."""
+            """if (switch) { replacement } else if ... else { original } for a patched site (recomp/patches.py). At a
+            contested site a mod's set tests the site's pick byte instead of its switch, so the Mods tab's order, not
+            the file order, decides which mod's code runs there (runtime/patches.c rt_patch_picks)."""
             if ins.kind not in ('op', 'bl', 'b', 'bcond'):
                 raise patches.PatchError(f'{a:#x}: patched instruction is a {ins.kind}')
             line = '   '
+            n, values = self.picks.get(a, (None, {}))
             for (k, _), words in zip(self.patched[a], self.replacements(a)):
-                line += f' if (rt_patch_on[{k}]) {{ {" ".join(one(i, r, a) for r in words)} }} else'
+                test = f'rt_patch_pick[{n}] == {values[k]}' if k in values else f'rt_patch_on[{k}]'
+                line += f' if ({test}) {{ {" ".join(one(i, r, a) for r in words)} }} else'
             self.uses_patches = True
+            self.uses_picks |= bool(values)
             self.stats['patched_sites'] += 1
             return f'{line} {{ {one(i, ins, a)} }}'
 
@@ -534,7 +543,7 @@ class Emitter:
 def chunk_text(name, number, emitter, fns):
     """C text of one chunk. fns: [(entry, end)]."""
     body, refs = [], set()
-    emitter.uses_patches = False
+    emitter.uses_patches = emitter.uses_picks = False
     for entry, end in fns:
         lines, r = emitter.function(entry, end)
         body.append('\n'.join(lines))
@@ -543,6 +552,8 @@ def chunk_text(name, number, emitter, fns):
     protos = ''.join(f'void {fname(r)}(Cpu *c);\n' for r in sorted(refs))
     if emitter.uses_patches:
         protos += 'extern uint8_t rt_patch_on[];\n'
+    if emitter.uses_picks:
+        protos += 'extern uint8_t rt_patch_pick[];\n'
     return (header(f'{name} chunk {number:04d}') + '#include "cpu.h"\n#include "simd.h"\n\n' + protos + '\n'
             + '\n\n'.join(body) + '\n')
 
