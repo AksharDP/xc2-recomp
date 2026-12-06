@@ -1075,7 +1075,9 @@ static const char *chinese_menu_lang(const char *tag) {
 // ui_text_lang's Switch-code mapping is unchanged.
 const char *ui_text_menu_lang(const char *locale) {
     const char *lang = ui_text_lang(locale && *locale ? locale : "en");
-    if (ui_text_defined(lang, UI_MENU_TITLE)) return lang;
+    // The catalog row's own name, not the caller's string: menu_text_lang keeps the result, and the setting or
+    // environment string it came from may not outlive it.
+    if (ui_text_defined(lang, UI_MENU_TITLE)) return find_row(lang)->lang;
     const char *chinese = chinese_menu_lang(lang);
     if (chinese) return chinese;
     return "en";
