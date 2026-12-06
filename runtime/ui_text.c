@@ -2,9 +2,9 @@
 // string gets an id in ui_text.h and an entry in every language that has one (a missing entry falls back to English).
 // The software keyboard has each game language (runtime/ov_system.c game_codes); the menu and the overlay have
 // English, Simplified Chinese and Traditional Chinese.
+#include <ctype.h>
 #include <stdatomic.h>
 #include <string.h>
-#include <strings.h>
 
 #include "cfg.h"
 #include "ov.h"
@@ -1048,26 +1048,37 @@ const char *ui_text_in(const char *lang, UiTextId id) {
 
 const char *ui_text(UiTextId id) { return ui_text_in(ui_text_lang(ov_language()), id); }
 
-static int has_ci(const char *hay, const char *needle) {
-    size_t n = strlen(needle);
-    for (; *hay; hay++)
-        if (!strncasecmp(hay, needle, n)) return 1;
-    return 0;
+// Chinese locale tags can name both script and region. The script is explicit (zh-Hans-TW still means Simplified);
+// only without one does the region choose it. Subtags after a singleton belong to an extension or private use.
+static const char *chinese_menu_lang(const char *tag) {
+    size_t n = strcspn(tag, "-_.@");
+    if (n != 2 || tolower((unsigned char)tag[0]) != 'z' || tolower((unsigned char)tag[1]) != 'h') return NULL;
+    char script[5] = "", region[3] = "";
+    for (const char *p = tag + n; *p && *p != '.' && *p != '@';) {
+        p += strspn(p, "-_");
+        size_t k = strcspn(p, "-_.@");
+        if (k == 1) break;
+        if (k == 4 && !*script) {
+            for (size_t i = 0; i < k; i++) script[i] = (char)tolower((unsigned char)p[i]);
+        } else if (k == 2 && !*region) {
+            for (size_t i = 0; i < k; i++) region[i] = (char)tolower((unsigned char)p[i]);
+        }
+        p += k;
+    }
+    if (!strcmp(script, "hans")) return "zh-Hans";
+    return !strcmp(script, "hant") || !strcmp(region, "tw") || !strcmp(region, "hk") || !strcmp(region, "mo")
+               ? "zh-Hant"
+               : "zh-Hans";
 }
 
-// The menu language, re-read when cfg_version changes. XC2_MENU_LANG "zh-Hans", "zh-Hant" or "en"; unset follows the
-// system UI language (Traditional Chinese for TW/HK/MO/Hant, Simplified Chinese for other zh*, else English).
-static const char *resolve_menu_lang(void) {
-    const char *v = cfg_value("XC2_MENU_LANG");
-    if (v && !strcmp(v, "zh-Hans")) return "zh-Hans";
-    if (v && !strcmp(v, "zh-Hant")) return "zh-Hant";
-    if (v && !strcmp(v, "en")) return "en";
-    const char *sys = plat_ui_language();
-    if (!sys || strncasecmp(sys, "zh", 2) || (sys[2] && sys[2] != '-' && sys[2] != '_')) return "en";
-    if (has_ci(sys, "hant") || has_ci(sys, "-tw") || has_ci(sys, "_tw") ||
-        has_ci(sys, "-hk") || has_ci(sys, "_hk") || has_ci(sys, "-mo") || has_ci(sys, "_mo"))
-        return "zh-Hant";
-    return "zh-Hans";
+// A menu setting and the system UI locale use the same selection. A tag without menu text falls back to English;
+// ui_text_lang's Switch-code mapping is unchanged.
+const char *ui_text_menu_lang(const char *locale) {
+    const char *lang = ui_text_lang(locale && *locale ? locale : "en");
+    if (ui_text_defined(lang, UI_MENU_TITLE)) return lang;
+    const char *chinese = chinese_menu_lang(lang);
+    if (chinese) return chinese;
+    return "en";
 }
 
 static atomic_int no_chinese;
@@ -1080,7 +1091,9 @@ const char *menu_text_lang(void) {
     static _Atomic unsigned seen = ~0u;
     unsigned v = cfg_version();
     if (v != atomic_load_explicit(&seen, memory_order_relaxed)) {
-        atomic_store_explicit(&lang, resolve_menu_lang(), memory_order_relaxed);
+        const char *setting = cfg_value("XC2_MENU_LANG");
+        atomic_store_explicit(&lang, ui_text_menu_lang(setting && *setting ? setting : plat_ui_language()),
+                              memory_order_relaxed);
         atomic_store_explicit(&seen, v, memory_order_relaxed);
     }
     return atomic_load_explicit(&lang, memory_order_relaxed);

@@ -968,16 +968,34 @@ static void probe_menu_text(void) {
         CHECK(strstr(ui_text_in(menu_langs[i], UI_MENU_OV_GAME_PCT), "%.0f%%") &&
               strstr(ui_text_in(menu_langs[i], UI_MENU_OV_MAX_MS), "%.1f"),
               "overlay format lost its conversion in %s", menu_langs[i]);
-    // menu_text follows the setting live
+    // menu_text follows the setting live and resolves Chinese script/region tags like the system UI language
     cfg_set("XC2_MENU_LANG", "zh-Hans");
     CHECK(menu_text(UI_MENU_CONTINUE) == ui_text_in("zh-Hans", UI_MENU_CONTINUE), "menu_text ignores MENU_LANG=zh-Hans");
     cfg_set("XC2_MENU_LANG", "zh-Hant");
     CHECK(menu_text(UI_MENU_CONTINUE) == ui_text_in("zh-Hant", UI_MENU_CONTINUE), "menu_text ignores MENU_LANG=zh-Hant");
     cfg_set("XC2_MENU_LANG", "en");
     CHECK(menu_text(UI_MENU_CONTINUE) == ui_text_in("en", UI_MENU_CONTINUE), "menu_text ignores MENU_LANG=en");
+    static const struct { const char *locale, *want; } menu_locales[] = {
+        {"zh-Hant-TW", "zh-Hant"}, {"zh-Hant-CN", "zh-Hant"}, {"zh-Hans-TW", "zh-Hans"},
+        {"zh-Hans-HK", "zh-Hans"}, {"zh-Hans-MO", "zh-Hans"}, {"ZH_hAnS_tw", "zh-Hans"},
+        {"zh_TW.UTF-8", "zh-Hant"}, {"zh_CN.UTF-8", "zh-Hans"},
+        {"zh-CN-u-nu-hant", "zh-Hans"}, {"zh-TW-u-ca-gregory", "zh-Hant"},
+        {"zh-CN-x-tw", "zh-Hans"}, {"zh-CN-x-hant", "zh-Hans"}, {"zh_CN.UTF-8@hant", "zh-Hans"},
+        {"zh-cmn-Hans-TW", "zh-Hans"}, {"zh-yue-HK", "zh-Hant"},
+        {"zh", "zh-Hans"}, {"zhxx", "en"}, {"de-DE", "en"}, {"fr", "en"}, {"xx", "en"}, {"", "en"},
+    };
+    for (size_t i = 0; i < sizeof menu_locales / sizeof *menu_locales; i++) {
+        const char *locale = menu_locales[i].locale, *want = menu_locales[i].want;
+        CHECK(!strcmp(ui_text_menu_lang(locale), want), "menu catalog for locale %s is not %s", locale, want);
+        cfg_set("XC2_MENU_LANG", locale);
+        if (*locale)   // an empty setting follows the actual system UI locale, checked below
+            CHECK(!strcmp(menu_text_lang(), want) && menu_text(UI_MENU_CONTINUE) == ui_text_in(want, UI_MENU_CONTINUE),
+                  "menu text for MENU_LANG=%s is not %s", locale, want);
+    }
     cfg_set("XC2_MENU_LANG", "");
-    const char *ml = menu_text_lang();
-    CHECK(!strcmp(ml, "en") || !strcmp(ml, "zh-Hans") || !strcmp(ml, "zh-Hant"), "bad auto menu language %s", ml);
+    const char *auto_lang = ui_text_menu_lang(plat_ui_language());
+    CHECK(!strcmp(menu_text_lang(), auto_lang) && menu_text(UI_MENU_CONTINUE) == ui_text_in(auto_lang, UI_MENU_CONTINUE),
+          "menu_text auto ignores the system language");
     cfg_reset(menu_key, 1);
     if (file_keep) cfg_set("XC2_MENU_LANG", file_keep);
     set_env("XC2_MENU_LANG", env_keep);

@@ -222,6 +222,8 @@ const char *ui_text_in(const char *lang, UiTextId id);
 int ui_text_defined(const char *lang, UiTextId id);
 // The catalog language for a Switch language code ("en-GB" -> "en", "zh-CN" -> "zh-Hans", ...).
 const char *ui_text_lang(const char *switch_code);
+// The menu catalog for a system UI locale or menu language tag; English when it has no menu text.
+const char *ui_text_menu_lang(const char *locale);
 
 // Menu and overlay text: ui_text_in(menu language, id). Follows XC2_MENU_LANG ("zh-Hans" / "zh-Hant" / "en"), or the
 // system UI language when unset.
