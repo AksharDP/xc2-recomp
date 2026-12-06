@@ -194,6 +194,12 @@ place of `xc2.exe`. `build_game.py` takes clang, lld and Ninja from PATH (or the
 `build_hactool.py` builds `hactool` with make. `tools/prepare_shaders.py` reads the shader list from
 `refs/MacNativeGames` at `origin/HEAD`, which must be the pinned commit with its history (the list format changed later).
 
+`--make-runtime-lib` checks that an archiver runs successfully with `--version` before compiling (a five-second
+timeout bounds each check). It prefers `llvm-ar`. If LLVM is missing or cannot run, it tries GNU `ar` from
+MSYS2 UCRT64 on Windows or PATH on Linux. The runtime library contains native objects; generated ThinLTO
+objects are linked separately. With an explicit `--toolchain`, install `llvm-ar` in that toolchain's `bin/`;
+the build does not substitute a host archiver. Executable builds and `--compile-only` do not require an archiver.
+
 Memory: on Windows the GPU imports guest memory and `GetWriteWatch` tracks the CPU's writes to it. On Linux,
 re-protecting imported memory invalidates the driver's userptr buffer on every submit (about 1.3 ms per 16 MiB on
 amdgpu), and importing pins the pages, which drops their write protection. Each CPU-visible pool therefore gets a
@@ -257,6 +263,13 @@ version that ran: the one the FSR libraries next to `xc2.exe` pick (see below), 
 with `XC2_FSR_BUILTIN=1`. The built-in effects come from AMD's FidelityFX SDK 1.1.4: the first runtime build fetches
 the folders it needs with git, applies `tools\ffx_sdk.patch` and compiles the shaders with glslangValidator
 (`tools\ffx_sdk.py`, into `toolchain\`).
+
+`--probe-draw-stats` checks omitted-draw accounting without game data or Vulkan device commands. The run summary's
+`draws skipped` counts nonempty replay draw commands that record no Vulkan draw because of the replay: missing
+shaders, pending pipelines and unsupported inputs. `culled` counts the ones the game asked to leave out (render
+disabled or a failed render condition, an empty scissor) and the ones `XC2_ONLY_PROG` leaves out, so a rise in
+`draws skipped` points at the replay. Empty direct draws and dispatches are in neither. An indirect draw is counted as recorded even if its GPU-side count is zero. This measures
+replay command omission, not fragment coverage, GPU-side culling, or rendering correctness.
 
 AMD's FSR libraries: `tools\build_game.py` copies what it finds next to `xc2.exe` for a developer build, from
 `build\ffx-sdk-2.4.0\Kits\FidelityFX\signedbin\` or `build\ffx-dlls\`: `amd_fidelityfx_loader_vk.dll`,

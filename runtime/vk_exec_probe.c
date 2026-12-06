@@ -49,6 +49,49 @@ static void write_word(void *arg) {
 
 static long ran_now(void) { return __atomic_load_n(&nran, __ATOMIC_ACQUIRE); }
 
+// No device or game data: these replay paths return before recording Vulkan commands.
+int probe_draw_stats(void) {
+    VkExec ex = {.render_disabled = 1};
+    GfxStats initial = gfx_stats();
+    p_draw direct = {.prim = NVN_DRAW_PRIMITIVE_TRIANGLES, .count = 0, .instances = 1};
+    p_draw_idx indexed = {.prim = NVN_DRAW_PRIMITIVE_TRIANGLES, .count = 0,
+                         .itype = NVN_INDEX_TYPE_UNSIGNED_SHORT, .instances = 1};
+    vk_exec_op_draw(&ex, OP_DRAW, &direct);
+    vk_exec_op_draw(&ex, OP_DRAW_IDX, &indexed);
+    GfxStats now = gfx_stats();
+    if (now.draws_skipped != initial.draws_skipped || now.draws_culled != initial.draws_culled) {
+        printf("probe-draw-stats: FAILED (empty direct draws counted)\n");
+        return 1;
+    }
+    // With rendering disabled, nonempty draws reach prepare_draw_once and are culled: the game asked for no output.
+    direct.count = indexed.count = 3;
+    vk_exec_op_draw(&ex, OP_DRAW, &direct);
+    vk_exec_op_draw(&ex, OP_DRAW_IDX, &indexed);
+    // An unknown index type and byte indices in an indirect draw are turned down before it: skipped.
+    indexed.itype = 7;
+    vk_exec_op_draw(&ex, OP_DRAW_IDX, &indexed);
+    p_draw_idx_ind indirect = {.prim = NVN_DRAW_PRIMITIVE_TRIANGLES, .itype = NVN_INDEX_TYPE_UNSIGNED_BYTE};
+    vk_exec_op_draw(&ex, OP_DRAW_IDX_IND, &indirect);
+    uint64_t want_skipped = initial.draws_skipped + 2, want_culled = initial.draws_culled + 2;
+    now = gfx_stats();
+    if (now.draws_skipped != want_skipped || now.draws_culled != want_culled) {
+        printf("probe-draw-stats: FAILED (expected %llu skipped and %llu culled commands, got %llu and %llu)\n",
+               (unsigned long long)want_skipped, (unsigned long long)want_culled,
+               (unsigned long long)now.draws_skipped, (unsigned long long)now.draws_culled);
+        return 1;
+    }
+    p_dispatch empty_dispatch = {0};
+    vk_exec_op_draw(&ex, OP_DISPATCH, &empty_dispatch);
+    now = gfx_stats();
+    if (now.draws_skipped != want_skipped || now.draws_culled != want_culled) {
+        printf("probe-draw-stats: FAILED (dispatch changed a draw counter)\n");
+        return 1;
+    }
+    printf("probe-draw-stats: passed (2 empty draws excluded, 2 culled and 2 skipped draw commands counted, dispatch "
+           "excluded; no GPU commands)\n");
+    return 0;
+}
+
 static int test_sync(const GfxBackend *b, uint8_t *guest, uint64_t *first, uint64_t *last) {
     // An empty recording as the front end hands it over: {OP_BEGIN, OP_END}.
     static op_hdr empty[2] = {{OP_BEGIN, sizeof(op_hdr)}, {OP_END, sizeof(op_hdr)}};

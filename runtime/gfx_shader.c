@@ -1091,7 +1091,7 @@ int gfx_shader_raw_request(const char *line, char *reply, size_t reply_size) {
     return ok;
 }
 
-uint64_t gfx_shader_failures(void) { return (uint64_t)n_failures; }
+uint64_t gfx_shader_failures(void) { return (uint64_t)__atomic_load_n(&n_failures, __ATOMIC_RELAXED); }
 uint64_t gfx_shader_requests(void) { return (uint64_t)n_requests; }   // lines sent to the service
 uint64_t gfx_shader_cache_hits(void) { return (uint64_t)n_hits; }     // gets answered from memory or disk
 

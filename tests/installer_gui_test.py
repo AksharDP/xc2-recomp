@@ -22,6 +22,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -33,8 +34,10 @@ from installer import state as statefile  # noqa: E402
 from installer.events import Reporter  # noqa: E402
 from installer.runner import Context  # noqa: E402
 from installer.steps import all_steps  # noqa: E402
+from installer import guilogic  # noqa: E402
 from installer.guilogic import (DONE, FAILED, PENDING, RUNNING, SKIPPED, Catalog, Form, Model, Process,  # noqa: E402
-                                amount, describe_event, parse_line, parse_probe, probe_command, probe_inputs)
+                                amount, describe_event, parse_line, parse_probe, probe_command, probe_inputs,
+                                system_ui_language, ui_language_for_locale)
 from installer import ini  # noqa: E402
 from installer.runner import InstallError  # noqa: E402
 from installer.steps import Check  # noqa: E402
@@ -811,6 +814,25 @@ class CatalogTest(unittest.TestCase):
         line = describe_event(cat, {'type': 'step', 'step': 'check', 'state': 'done', 'seconds': 1.5})
         self.assertIn('1.5 s', line)
         self.assertEqual(describe_event(cat, {'type': 'start'}), '')
+
+    def test_ui_language_for_locale_and_system_ui_language(self):
+        cases = (
+            ('zh_CN.UTF-8', 'zh-Hans'), ('zh_TW.UTF-8', 'zh-Hant'), ('zh_HK', 'zh-Hant'),
+            ('zh_MO.UTF-8', 'zh-Hant'), ('zh_SG.UTF-8', 'zh-Hans'), ('zh_Hant_TW', 'zh-Hant'),
+            ('zh_Hant_CN.UTF-8', 'zh-Hant'), ('zh_Hans_TW.UTF-8', 'zh-Hans'),
+            ('zh-Hans-TW', 'zh-Hans'), ('zh_Hans_HK', 'zh-Hans'), ('zh_Hans_MO', 'zh-Hans'),
+            ('ZH_hAnS_tw', 'zh-Hans'), ('zh_CN_u_nu_hant', 'zh-Hans'), ('zh-CN-u-nu-hant', 'zh-Hans'),
+            ('zh_TW_u_ca_gregory', 'zh-Hant'), ('zh_CN_x_tw', 'zh-Hans'), ('zh_CN_x_hant', 'zh-Hans'),
+            ('zh_CN.UTF-8@hant', 'zh-Hans'), ('zh@hant', 'zh-Hans'), ('zh-cmn-Hans-TW', 'zh-Hans'),
+            ('zh-yue-HK', 'zh-Hant'), ('zh', 'zh-Hans'), ('zhxx', 'en'),
+            ('en_US.UTF-8', 'en'), ('de_AT.UTF-8', 'en'), ('C.UTF-8', 'en'), ('', 'en'),
+        )
+        for loc, lang in cases:
+            with self.subTest(loc=loc):
+                self.assertEqual(ui_language_for_locale(loc), lang)
+                with mock.patch.object(guilogic.os, 'name', 'posix'), \
+                     mock.patch.dict(os.environ, {'LC_ALL': loc, 'LC_MESSAGES': '', 'LANG': ''}, clear=False):
+                    self.assertEqual(system_ui_language(), lang)
 
 
 BREAK_CHILD = 'import time\nprint("ready", flush=True)\ntime.sleep(60)\n'

@@ -79,13 +79,29 @@ def flat(value):
     return ', '.join(str(v) for v in value) if isinstance(value, (list, tuple)) else value
 
 
+def ui_language_for_locale(loc):
+    """'zh-Hans', 'zh-Hant' or 'en' from a POSIX/BCP-47 locale string."""
+    loc = (loc or '').strip().lower().replace('-', '_')
+    parts = loc.split('.')[0].split('@')[0].split('_')
+    if parts[0] != 'zh':
+        return 'en'
+    script, region = '', ''
+    for part in parts[1:]:
+        if len(part) == 1:   # extensions and private use do not change the locale's script or region
+            break
+        if len(part) == 4 and not script:
+            script = part
+        elif len(part) == 2 and not region:
+            region = part
+    if script in ('hans', 'hant'):
+        return 'zh-Hans' if script == 'hans' else 'zh-Hant'
+    return 'zh-Hant' if region in ('tw', 'hk', 'mo') else 'zh-Hans'
+
+
 def system_ui_language():
     """'zh-Hans', 'zh-Hant' or 'en' from the OS display language (Windows; elsewhere LC_ALL, LC_MESSAGES or LANG)."""
     if os.name != 'nt':
-        loc = (os.environ.get('LC_ALL') or os.environ.get('LC_MESSAGES') or os.environ.get('LANG') or '').lower()
-        if not loc.startswith('zh'):
-            return 'en'
-        return 'zh-Hant' if ('hant' in loc or any(t in loc for t in ('_tw', '-tw', '_hk', '-hk', '_mo', '-mo'))) else 'zh-Hans'
+        return ui_language_for_locale(os.environ.get('LC_ALL') or os.environ.get('LC_MESSAGES') or os.environ.get('LANG') or '')
     try:
         langid = ctypes.windll.kernel32.GetUserDefaultUILanguage()
     except (AttributeError, OSError):

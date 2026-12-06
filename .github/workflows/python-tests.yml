@@ -40,6 +40,8 @@ jobs:
           sudo apt-get install -y clang llvm binutils
       - name: Check instruction auditing without running the fixtures
         run: python tests/check_isa_test.py
+      - name: Check runtime archive selection and native linking
+        run: python tests/runtime_archiver_test.py
 
   check:
     runs-on: ubuntu-latest
@@ -78,3 +80,7 @@ jobs:
           CC: clang
           XC2_TEST_REQUIRE_DEPS: "1"
         run: python tests/input_script_test.py
+      - name: Check graphics summary failure counts without a GPU
+        env:
+          CC: clang
+        run: python tests/gfx_stats_test.py
