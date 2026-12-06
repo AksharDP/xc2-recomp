@@ -194,8 +194,9 @@ place of `xc2.exe`. `build_game.py` takes clang, lld and Ninja from PATH (or the
 `build_hactool.py` builds `hactool` with make. `tools/prepare_shaders.py` reads the shader list from
 `refs/MacNativeGames` at `origin/HEAD`, which must be the pinned commit with its history (the list format changed later).
 
-`--make-runtime-lib` checks for an archiver before compiling. It prefers `llvm-ar`, falling back to GNU `ar`
-from MSYS2 UCRT64 on Windows or PATH on Linux. The runtime library contains native objects; generated ThinLTO
+`--make-runtime-lib` checks that an archiver runs successfully with `--version` before compiling (a five-second
+timeout bounds each check). It prefers `llvm-ar`. If LLVM is missing or cannot run, it tries GNU `ar` from
+MSYS2 UCRT64 on Windows or PATH on Linux. The runtime library contains native objects; generated ThinLTO
 objects are linked separately. With an explicit `--toolchain`, install `llvm-ar` in that toolchain's `bin/`;
 the build does not substitute a host archiver. Executable builds and `--compile-only` do not require an archiver.
 

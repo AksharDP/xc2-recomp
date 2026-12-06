@@ -287,9 +287,13 @@ def runtime_archiver():
         candidates.append(UCRT / 'ar.exe' if WIN else on_path('ar'))
     for candidate in candidates:
         if candidate.is_file():
+            try:
+                subprocess.run([str(candidate), '--version'], check=True, capture_output=True, timeout=5)
+            except (OSError, subprocess.SubprocessError):
+                continue
             return candidate
     searched = ', '.join(str(p) for p in candidates)
-    sys.exit(f'runtime archiver not found (checked {searched}): install llvm-ar'
+    sys.exit(f'runtime archiver not found or not runnable (checked {searched}): install llvm-ar'
              + (' in the selected toolchain' if TOOLCHAIN_BIN else ' or GNU ar (binutils)')
              + ' before building --make-runtime-lib (docs/building.md)')
 
