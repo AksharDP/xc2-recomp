@@ -2367,6 +2367,9 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info) {
 // The replay records draws under the submit lock, as it does the other binding state in this file.
 // Count commands that record no Vulkan draw; GPU-side indirect counts and fragment coverage are not observable here.
 static uint64_t draw_calls_recorded;
+// Set by prepare_draw_once when it leaves a draw out because the game asked for no output (or XC2_ONLY_PROG did);
+// vk_exec_op_draw then counts the draw in draws_culled rather than draws_skipped.
+static int draw_culled;
 
 static void bind_pipeline(VkExec *ex, VkPipelineBindPoint bp, VkPipeline p) {
     int k = bp == VK_PIPELINE_BIND_POINT_COMPUTE;
@@ -2564,6 +2567,7 @@ static int prepare_draw_once(VkExec *ex, int prim, int32_t count, int restart) {
         if (vk_dump_armed)
             vk_dump_note("draw skipped (render disabled): program %llu prim %d count %d",
                          (unsigned long long)(ex->prog ? ex->prog->serial : 0), prim, count);
+        draw_culled = 1;
         return 0;
     }
     // XC2_ONLY_PROG=<program serial> (diagnostic): in the dump frame only that program's draws are made, so a pass's
@@ -2574,7 +2578,10 @@ static int prepare_draw_once(VkExec *ex, int prim, int32_t count, int restart) {
             const char *e = cfg_get("XC2_ONLY_PROG");
             only = e && *e ? atoll(e) : -1;
         }
-        if (only >= 0 && (!ex->prog || (long long)ex->prog->serial != only) && vk_dump_active()) return 0;
+        if (only >= 0 && (!ex->prog || (long long)ex->prog->serial != only) && vk_dump_active()) {
+            draw_culled = 1;
+            return 0;
+        }
     }
     cb_res(ex);
     dummies_init();
@@ -2589,6 +2596,7 @@ static int prepare_draw_once(VkExec *ex, int prim, int32_t count, int restart) {
     VkRect2D sc = vk_exec_scissor(ex);
     if ((!sc.extent.width || !sc.extent.height) && !ex->xfb_active) {   // a scissor does not limit stored vertices
         if (vk_dump_armed) vk_dump_note("draw skipped (empty scissor): count %d", count);
+        draw_culled = 1;
         return 0;
     }
     if (!ex->prog) return warn_once(W_PROGRAM, "a draw without a bound program is skipped"), 0;
@@ -3255,6 +3263,7 @@ static void bind_handles(uint64_t *dst, int cap, const p_bind_handles *b) {
 
 void vk_exec_op_draw(VkExec *ex, uint32_t op, const void *payload) {
     uint64_t before = draw_calls_recorded;
+    draw_culled = 0;
     int draw = op == OP_DRAW ? ((const p_draw *)payload)->count > 0
              : op == OP_DRAW_IDX ? ((const p_draw_idx *)payload)->count > 0
              : op == OP_DRAW_IDX_IND;
@@ -3381,5 +3390,5 @@ void vk_exec_op_draw(VkExec *ex, uint32_t op, const void *payload) {
     default: rt_fatal("vk: op %s is not a draw op", nvn_op_name(op));
     }
     if (draw && before == draw_calls_recorded)
-        __atomic_fetch_add(&gfx_counters.draws_skipped, 1, __ATOMIC_RELAXED);
+        __atomic_fetch_add(draw_culled ? &gfx_counters.draws_culled : &gfx_counters.draws_skipped, 1, __ATOMIC_RELAXED);
 }

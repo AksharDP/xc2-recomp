@@ -160,10 +160,12 @@ uint64_t nvn_proc_address(const char *name);               // synthetic host add
 
 // ---- statistics and frames (nvn_api_*.c, vk_*.c; boot.c prints them)
 typedef struct { uint64_t frames, nvn_calls, nvn_distinct, unimplemented, validation_errors, shader_failures,
-                 draws_skipped; } GfxStats;
-// draws_skipped counts nonempty replay draw commands that recorded no Vulkan draw, including intentional render
-// disable/scissor culls, unavailable shaders/pipelines and unsupported inputs. Empty direct draws are excluded;
-// an indirect command that records a Vulkan draw is not skipped even when its GPU-side count is zero.
+                 draws_skipped, draws_culled; } GfxStats;
+// Nonempty replay draw commands that recorded no Vulkan draw fall in one of two counters. draws_culled: the game asked
+// for no output (render disabled by OP_RENDER_ENABLE or a failed OP_RENDER_COND, an empty scissor) or the
+// XC2_ONLY_PROG diagnostic left the draw out. draws_skipped: every other omission, such as unavailable
+// shaders/pipelines and unsupported inputs. Empty direct draws are in neither; an indirect command that records a
+// Vulkan draw is not skipped even when its GPU-side count is zero.
 GfxStats gfx_stats(void);
 void rt_frame_presented(const tex_t *t, uint64_t n);       // boot.c: --frames N ends the run after the Nth present
                                                            // (saves --shot first through read_texels)

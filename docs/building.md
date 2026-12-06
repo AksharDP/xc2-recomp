@@ -265,9 +265,10 @@ the folders it needs with git, applies `tools\ffx_sdk.patch` and compiles the sh
 (`tools\ffx_sdk.py`, into `toolchain\`).
 
 `--probe-draw-stats` checks omitted-draw accounting without game data or Vulkan device commands. The run summary's
-`draws skipped` counts nonempty replay draw commands that record no Vulkan draw: intentional render-disable or
-scissor culls count too, as do missing shaders, pending pipelines and unsupported inputs. Empty direct draws and
-dispatches are excluded. An indirect draw is counted as recorded even if its GPU-side count is zero. This measures
+`draws skipped` counts nonempty replay draw commands that record no Vulkan draw because of the replay: missing
+shaders, pending pipelines and unsupported inputs. `culled` counts the ones the game asked to leave out (render
+disabled or a failed render condition, an empty scissor) and the ones `XC2_ONLY_PROG` leaves out, so a rise in
+`draws skipped` points at the replay. Empty direct draws and dispatches are in neither. An indirect draw is counted as recorded even if its GPU-side count is zero. This measures
 replay command omission, not fragment coverage, GPU-side culling, or rendering correctness.
 
 AMD's FSR libraries: `tools\build_game.py` copies what it finds next to `xc2.exe` for a developer build, from
