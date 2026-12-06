@@ -171,6 +171,7 @@ static int top_is(const char *rel, const char *tail) {
 // The add-on content packs the scans of probe_title_folders take as installed, whatever the install has.
 static int probe_packs_12(int index) { return index == 1 || index == 2; }
 static int probe_packs_1(int index) { return index == 1; }
+static int probe_packs_all(int index) { return index > 0; }
 
 // A third scan: mod folders named after a title id, as players put an SD card mod's <title id> folder into mods/ alone
 // (issue 97). An add-on content title's romfs serves that pack; the base title's stays the base RomFS.
@@ -233,7 +234,7 @@ static void probe_title_folders(const char *root) {
     mods_scan();
     low = by_name("Low");
     CHECK(low && low->overridden == 0, "a file under a pack that is not installed overrides nothing");
-    mods_probe_packs(NULL);
+    mods_probe_packs(probe_packs_all);
     remove_tree(root);
 }
 
@@ -266,6 +267,7 @@ int probe_mods(void) {
     cfg_set("XC2_MODS_DIR", root);
     cfg_set("XC2_MODS_ORDER", "B|A|Gone");
     cfg_set("XC2_MODS_DISABLED", "C");
+    mods_probe_packs(probe_packs_all);   // the fixtures' packs, whatever add-on content the install has
     mods_scan();
 
     static const char *const order[] = {"B", "A", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
@@ -337,6 +339,10 @@ int probe_mods(void) {
     }
     probe_data(root);
     probe_title_folders(root);
+    CHECK(mods_pack_searched(1) && mods_pack_searched(MODS_BASE_ROMFS) && !mods_pack_searched(MODS_PACK_UNSEARCHED) &&
+              !mods_pack_searched(MODS_PACK_PORT) && !mods_pack_searched(MODS_PACK_MAX),
+          "packs the game never asks are not searched, installed or not");
+    mods_probe_packs(NULL);
     printf("mods: %s\n", fails ? "FAIL" : "ok");
     return fails ? 1 : 0;
 }

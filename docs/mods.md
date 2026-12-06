@@ -43,7 +43,8 @@ On the Mods tab:
 - If two mods change the same file, the higher one wins. That holds even when the two mods put the file under
   different add-on content titles (`0100E95004039001` and `...9002`) or one of them in a bare `romfs\` folder. A
   Switch and the emulators decide such a pair by the pack number instead, which the player cannot change. The lower
-  mod's row on the tab says how many of its files a higher mod overrides, and which mod; the log has the same line.
+  mod's row on the tab says how many of its files higher mods override, and names the first of them; the log has a
+  line for each.
 - The same goes for code: where two mods' code patches (`.ips`, `.pchtxt`) change the same instruction, the higher
   mod's runs there, and the log says `mods: code at main+<offset>: <mod>'s patch runs, <other>'s does not`. Each mod's
   other instructions run as before. A mod whose patch only works as a whole may break where it loses an instruction:
@@ -91,6 +92,9 @@ PlayStation and keyboard prompts. It unlocks nothing, and the log shows it as `a
 port's empty pack for the button prompts`. A mod's copy of one of those files, under any pack's title or in its base
 `romfs\` folder, replaces the port's: a translation of `bdat\gb\common_ms.bdat` under pack 2, for example. Do not make
 a mod for title `0100E95004039062`: that number is the port's.
+
+The game mounts pack 5 (`0100E95004039005`) but never asks it for an archived file, so a mod's files under that title
+are not used either; the log says `... are not used: the game does not look for files in that pack`.
 
 A mod's base `romfs\` folder works for files the game opens directly:
 

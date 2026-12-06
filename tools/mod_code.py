@@ -98,6 +98,7 @@ def changed_sites(base, new, module):
 
 MOD_SET = 'mod_'   # an ExeFS patch file's set (tools/exefs_patches.py): the ones the Mods tab's order ranks
 PICK_MAX = 255     # mods' sets at one site: rt_patch_pick is a byte, 0 for none
+PICK_SITES = 65536   # contested sites: runtime/patches.c PICK_SITES_MAX, past which rt_patches_add refuses the library
 
 
 def contested_sites(table):
@@ -203,6 +204,9 @@ def lift(args, base, new, mods):
         raise SystemExit(f'mod_code: {len(added)} patch sets are too many (runtime/patches.c PATCH_MAX)')
     names = [n for n, _, _ in new.sets]
     contested = contested_sites(new)
+    if len(contested) > PICK_SITES:
+        raise SystemExit(f'mod_code: {len(contested)} instructions two mods patch are too many '
+                         f'(runtime/patches.c PICK_SITES_MAX)')
     picks = [(m, off, [numbers[k] for k in sets]) for m, off, sets in contested]
     parts, reads = {}, {}
     for name, mbase, _ in mods:

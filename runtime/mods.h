@@ -105,6 +105,11 @@ int mods_top_file(const char *rel, int (*ok)(int index, void *ctx), void *ctx, c
 
 // 1 when add-on content pack index is installed (the base RomFS, MODS_BASE_ROMFS, always is).
 int mods_pack_installed(int index);
+// The packs the game never asks for a file, whatever is installed: MODS_PACK_UNSEARCHED it mounts but leaves out of
+// its list, MODS_PACK_PORT is the port's own (fs_host.c AOC_PORT_PACK); indices from MODS_PACK_MAX up are not looked at.
+enum { MODS_PACK_UNSEARCHED = 5, MODS_PACK_PORT = 98, MODS_PACK_MAX = 256 };
+// 1 when pack index (or MODS_BASE_ROMFS) is installed and one the game asks for files: where a mod's files are used.
+int mods_pack_searched(int index);
 // --probe-mods: which packs count as installed (NULL: the install's aoc folders), for the next scan.
 void mods_probe_packs(int (*installed)(int index));
 

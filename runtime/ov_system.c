@@ -103,7 +103,7 @@ static int mod_has_text(const char *code) {
         char dir[2200];
         if (!m || !mods_started(i)) continue;
         for (int k = -1; k < m->naoc && !has; k++) {
-            if (k >= 0 && !mods_pack_installed(m->aoc[k].index)) continue;   // the game never asks that pack
+            if (k >= 0 && !mods_pack_searched(m->aoc[k].index)) continue;   // the game never asks that pack
             const char *root = k < 0 ? m->romfs : m->aoc[k].root;
             has = *root && snprintf(dir, sizeof dir, "%s/bdat/%s", root, folder) < (int)sizeof dir &&
                   plat_dir_exists(dir);

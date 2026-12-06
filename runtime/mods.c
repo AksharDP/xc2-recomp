@@ -43,6 +43,7 @@
 #include "modcode.h"
 #include "mods.h"
 #include "platform/platform.h"
+#include "prompts.h"
 
 // The title id folders are the release's (rt_title_id, host.h): 0100E95004038000 and its add-on content
 // 0100E95004039NNN in the Americas and Europe, 0100F3400332C000 and 0100F3400332DNNN in Japan.
@@ -102,28 +103,32 @@ static int aoc_index(const char *name) {
     return v;
 }
 
-// The first subfolder of title (by the listing's order) that holds a romfs folder, as <sub>/romfs into out; 0 none.
-// yuzu's and Ryujinx's own layout: load/<title id>/<mod name>/romfs, which mod archives copy for the emulators. One
-// mod folder is one mod: the others such a title folder holds (a whole emulator load folder) are logged as left out.
-typedef struct { const char *mod, *title; char *out; size_t cap; int found; } SubRoot;
+// The subfolder of title that holds a romfs folder and sorts first by name (listings come in no fixed order), as
+// <sub>/romfs into out; 0 none. yuzu's and Ryujinx's own layout: load/<title id>/<mod name>/romfs, which mod archives
+// copy for the emulators. One mod folder is one mod: the others such a title folder holds (a whole emulator load
+// folder) are logged as left out.
+typedef struct { const char *mod, *title; char *out; size_t cap; char best[256]; int logging; } SubRoot;
 static int sub_root_cb(const char *name, int kind, uint64_t size, void *ctx) {
     (void)size;
     SubRoot *s = ctx;
     char p[2300];
-    if (kind != PLAT_FS_DIR || snprintf(p, sizeof p, "%s/%s/romfs", s->title, name) >= (int)sizeof p ||
-        !plat_dir_exists(p))
+    if (kind != PLAT_FS_DIR || strlen(name) >= sizeof s->best ||
+        snprintf(p, sizeof p, "%s/%s/romfs", s->title, name) >= (int)sizeof p || !plat_dir_exists(p))
         return 1;
-    if (!s->found) {
-        s->found = snprintf(s->out, s->cap, "%s", p) < (int)s->cap;
-    } else {
-        rt_log("mods: %s: left out %s; put each mod folder into mods on its own", s->mod, p);
+    if (s->logging) {
+        if (strcmp(name, s->best)) rt_log("mods: %s: left out %s; put each mod folder into mods on its own", s->mod, p);
+    } else if (!s->best[0] || strcmp(name, s->best) < 0) {
+        snprintf(s->best, sizeof s->best, "%s", name);
     }
     return 1;
 }
 static int sub_root(const char *mod, const char *title, char *out, size_t cap) {
-    SubRoot s = {mod, title, out, cap, 0};
+    SubRoot s = {mod, title, out, cap, "", 0};
     plat_fs_list(title, sub_root_cb, &s);
-    return s.found;
+    if (!s.best[0]) return 0;
+    s.logging = 1;
+    plat_fs_list(title, sub_root_cb, &s);
+    return snprintf(out, cap, "%s/%s/romfs", title, s.best) < (int)cap;
 }
 
 // The <title>/romfs folders of add-on content titles under folder (a place of mod m), added to m->aoc; for a title
@@ -763,15 +768,16 @@ void mods_exefs_apply(uint64_t base, uint64_t size, uint64_t code_end,
                stored);
     }
     rt_patch_picks();
-    code_conflicts();
-    if (!failed) return;
-    if (!probe_text) modcode_discard("build-cache/exefs.data does not fit");   // the next start makes it again
-    aoc_free();   // without the add-on content files of the mods that failed
-    for (int i = 0; i < nmods; i++) {
-        mods[i].aoc_replaced = mods[i].aoc_added = mods[i].overridden = 0;
-        mods[i].overridden_by[0] = 0;
+    if (failed) {
+        if (!probe_text) modcode_discard("build-cache/exefs.data does not fit");   // the next start makes it again
+        aoc_free();   // without the add-on content files of the mods that failed
+        for (int i = 0; i < nmods; i++) {
+            mods[i].aoc_replaced = mods[i].aoc_added = mods[i].overridden = 0;
+            mods[i].overridden_by[0] = 0;
+        }
+        aoc_build();
     }
-    aoc_build();
+    code_conflicts();   // after the recount above, which clears every mod's overridden
 }
 
 void mods_exefs_switch(void) {
@@ -863,6 +869,22 @@ int mods_pack_installed(int index) {
     return snprintf(p, sizeof p, "%s/../aoc/%d", rt_config()->romfs, index) < (int)sizeof p && plat_dir_exists(p);
 }
 
+// A pack index fs_host.c aoc_accept may take a mod's files from (installed or not).
+static int pack_asked(int index) {
+    return index > 0 && index < MODS_PACK_MAX && index != MODS_PACK_UNSEARCHED && index != MODS_PACK_PORT;
+}
+
+int mods_pack_searched(int index) {
+    return index == MODS_BASE_ROMFS || (pack_asked(index) && mods_pack_installed(index));
+}
+
+// 1 when the game gets row f's file from some pack: as fs_host.c aoc_accept takes it, from a searched pack, or for a
+// file the button prompts serve, from any pack the game asks.
+static int aoc_used(const AocFile *f) {
+    char own[4200];
+    return mods_pack_searched(f->index) || (pack_asked(f->index) && prompts_file(f->rel, own, sizeof own));
+}
+
 // By path ignoring ASCII case, then the higher mod first: the rows of one path across every pack.
 static int by_path(const void *a, const void *b) {
     const AocFile *x = *(const AocFile *const *)a, *y = *(const AocFile *const *)b;
@@ -872,14 +894,15 @@ static int by_path(const void *a, const void *b) {
 
 // The files a mod loses: a path several mods give, under one pack, under different packs or in their base RomFS, is
 // the highest mod's (mods_top_file), and each other mod counts it once as overridden, however many places it gives it
-// in. Rows of packs that are not installed take no part, as the game never gets them; a mod that loses a base RomFS
+// in. Rows the game never gets (aoc_used: a pack not installed or not searched, but for button prompt files) take no
+// part; a mod that loses a base RomFS
 // file to another mod's base RomFS file romfs.c counts. Called on every row, before aoc_build keeps one per pack.
 static void aoc_conflicts(void) {
     const AocFile **rows = malloc((naoc_files ? naoc_files : 1) * sizeof *rows);
     if (!rows) rt_fatal("mods: out of memory");
     size_t n = 0;
     for (size_t k = 0; k < naoc_files; k++)
-        if (mods_pack_installed(aoc_files[k].index)) rows[n++] = &aoc_files[k];
+        if (aoc_used(&aoc_files[k])) rows[n++] = &aoc_files[k];
     qsort(rows, n, sizeof *rows, by_path);
     for (size_t a = 0, b; a < n; a = b) {
         for (b = a + 1; b < n && !strcasecmp(rows[a]->rel, rows[b]->rel); b++) {}
@@ -936,10 +959,15 @@ static void aoc_build(void) {
             packs[npacks++] = aoc_files[k].index;
     for (int i = 0; i < nmods; i++) {
         if (!mods_started(i)) continue;
-        for (int k = 0; k < mods[i].naoc; k++)   // fs_host.c aoc_accept serves the prompts' files from any pack
-            if (!mods_pack_installed(mods[i].aoc[k].index))
+        for (int k = 0; k < mods[i].naoc; k++) {   // fs_host.c aoc_accept serves the prompts' files from any pack asked
+            int index = mods[i].aoc[k].index;
+            if (!pack_asked(index))
+                rt_log("mods: %s: its files for add-on content pack %d are not used: the game does not look for files "
+                       "in that pack", mods[i].name, index);
+            else if (!mods_pack_installed(index))
                 rt_log("mods: %s: its files for add-on content pack %d are not used, but for button prompt files: the "
-                       "pack is not installed", mods[i].name, mods[i].aoc[k].index);
+                       "pack is not installed", mods[i].name, index);
+        }
         if (mods[i].kind & MOD_AOC)
             rt_log("mods: %s: %u add-on content files (%u replace a pack's own), %u overridden%s%s", mods[i].name,
                    mods[i].aoc_replaced + mods[i].aoc_added, mods[i].aoc_replaced, mods[i].overridden,
