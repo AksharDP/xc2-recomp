@@ -44,7 +44,8 @@ static const ModPick *picks;   // the library's contested sites
 static int npicks;
 static uint16_t rank[PATCH_MAX];   // rank + 1; 0 unranked (below every ranked set)
 
-// The place in p's sets of the one that runs: on, the lowest rank, a tie to the later one; -1 when none is on.
+// The place in p's sets of the one that runs: on, the lowest rank; a tie (two patch files of one mod) to the earlier
+// one, the file order an uncontested site keeps (TotK Recomp gives it to the later one); -1 when none is on.
 static int winner(const ModPick *p) {
     int best = -1;
     unsigned best_key = 0;
@@ -52,7 +53,7 @@ static int winner(const ModPick *p) {
         int s = p->sets[j];
         if (s >= total || !rt_patch_on[s]) continue;
         unsigned key = rank[s] ? rank[s] : 0x10000u;
-        if (best < 0 || key <= best_key) best = j, best_key = key;
+        if (best < 0 || key < best_key) best = j, best_key = key;
     }
     return best;
 }

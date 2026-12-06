@@ -848,13 +848,19 @@ static int aoc_relative(const char *colon, char *rel, size_t cap) {
 // the game searches; for a file the prompts serve, every searched pack.
 typedef struct { int prompts; } AocAccept;
 static int aoc_accept(int index, void *ctx) {
-    static volatile int8_t installed[AOC_MAX];   // 0 not looked, 1 no, 2 yes: the install does not change while running
+    // 0 not looked, 1 no, 2 yes: the install does not change while running. Game threads look packs up at once, so the
+    // byte is read and written atomically; two threads that both look write the same value.
+    static int8_t installed[AOC_MAX];
     const AocAccept *a = ctx;
     if (index == MODS_BASE_ROMFS) return 1;
     if (index <= 0 || index >= AOC_MAX || index == AOC_UNSEARCHED || index == AOC_PORT_PACK) return 0;
     if (a->prompts) return 1;
-    if (!installed[index]) installed[index] = (int8_t)(aoc_installed(index) ? 2 : 1);
-    return installed[index] == 2;
+    int8_t v = __atomic_load_n(&installed[index], __ATOMIC_RELAXED);
+    if (!v) {
+        v = (int8_t)(aoc_installed(index) ? 2 : 1);
+        __atomic_store_n(&installed[index], v, __ATOMIC_RELAXED);
+    }
+    return v == 2;
 }
 
 // A player mod's file for an add-on content path (mods.c mods_top_file): the game looks a file up in each pack before

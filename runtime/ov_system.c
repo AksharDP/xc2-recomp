@@ -83,8 +83,9 @@ static const char *text_folder(const char *code) {
     return NULL;
 }
 
-// Whether an enabled mod brings the text of code: a bdat/<folder> folder in its base RomFS or under an add-on content
-// title (the game asks every pack for its text files first), which the game reads for a language its archive lacks.
+// Whether an enabled mod brings the text of code: a bdat/<folder> folder in its base RomFS or under an installed add-on
+// content title (the game asks every pack for its text files first), which the game reads for a language its archive
+// lacks.
 // Translation mods for the western Switch release ship Japanese this way (bdat/jp), and a console, which does not
 // filter the languages, runs them once set to Japanese.
 static int mod_has_text(const char *code) {
@@ -102,6 +103,7 @@ static int mod_has_text(const char *code) {
         char dir[2200];
         if (!m || !mods_started(i)) continue;
         for (int k = -1; k < m->naoc && !has; k++) {
+            if (k >= 0 && !mods_pack_installed(m->aoc[k].index)) continue;   // the game never asks that pack
             const char *root = k < 0 ? m->romfs : m->aoc[k].root;
             has = *root && snprintf(dir, sizeof dir, "%s/bdat/%s", root, folder) < (int)sizeof dir &&
                   plat_dir_exists(dir);

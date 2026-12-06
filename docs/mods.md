@@ -84,7 +84,7 @@ highest mod that has it, under any installed pack, so the Mods tab's order decid
 goes before the game's own.
 
 Such a mod needs that pack installed: without it the game never asks the pack, as on a Switch, and the log says
-`mods: <mod>: its files for add-on content pack N are not used: the pack is not installed`. The one exception is a
+`mods: <mod>: its files for add-on content pack N are not used, but for button prompt files: the pack is not installed`. The one exception is a
 file of the button prompts (the `menu\image` layouts and the `bdat` text the setup lists in `prompts\manifest.tsv`).
 With no add-on content installed the port gives the game an empty pack of its own, numbered 98, to deliver the Xbox,
 PlayStation and keyboard prompts. It unlocks nothing, and the log shows it as `aoc: 0 add-on content present, and the

@@ -168,6 +168,10 @@ static int top_is(const char *rel, const char *tail) {
     return *tail ? !dir && ends_with(out, tail) : dir == 1;
 }
 
+// The add-on content packs the scans of probe_title_folders take as installed, whatever the install has.
+static int probe_packs_12(int index) { return index == 1 || index == 2; }
+static int probe_packs_1(int index) { return index == 1; }
+
 // A third scan: mod folders named after a title id, as players put an SD card mod's <title id> folder into mods/ alone
 // (issue 97). An add-on content title's romfs serves that pack; the base title's stays the base RomFS.
 static void probe_title_folders(const char *root) {
@@ -184,6 +188,7 @@ static void probe_title_folders(const char *root) {
     cfg_set("XC2_MODS_DIR", root);
     cfg_set("XC2_MODS_ORDER", "");
     cfg_set("XC2_MODS_DISABLED", "");
+    mods_probe_packs(probe_packs_12);
     mods_rescan();
     mods_scan();
     ModInfo *pack2 = by_name("0100e95004039002"), *base = by_name("0100E95004038000");
@@ -197,12 +202,9 @@ static void probe_title_folders(const char *root) {
                   top_is("bdat/gb/y_ms.bdat", "Bare/romfs/bdat/gb/y_ms.bdat") && top_is("bdat/gb", "") &&
                   top_is("bdat/none.bdat", NULL),
               "the Mods tab's order decides a file two mods give under different packs or the base RomFS");
-        char p1[2048], p2[2048];
-        snprintf(p1, sizeof p1, "%s/../aoc/1", rt_config()->romfs);
-        snprintf(p2, sizeof p2, "%s/../aoc/2", rt_config()->romfs);
-        if (plat_dir_exists(p1) && plat_dir_exists(p2))   // conflicts count between installed packs only
-            CHECK(low->overridden == 1 && EQ(low->overridden_by, "0100e95004039002"),   // base vs base: romfs.c's
-                  "the lower mod's file under another pack is counted as overridden, by the higher mod");
+        // packs 1 and 2 installed (probe_packs_12); base vs base (y_ms.bdat) is romfs.c's to count
+        CHECK(low->overridden == 1 && EQ(low->overridden_by, "0100e95004039002"),
+              "the lower mod's file under another pack is counted as overridden, by the higher mod");
         CHECK(pack6->kind == MOD_AOC && pack6->naoc == 1 && pack6->aoc[0].index == 6 &&
                   ends_with(pack6->aoc[0].root, "0100E95004039006/Blade Pity/romfs") &&
                   yuzu->kind == MOD_AOC && yuzu->naoc == 1 && yuzu->aoc[0].index == 3 &&
@@ -226,6 +228,12 @@ static void probe_title_folders(const char *root) {
               "a folder named after the base title stays a base RomFS mod");
         CHECK(none->problem == MOD_EMPTY && !none->naoc, "an add-on content title folder without romfs is empty");
     }
+    mods_probe_packs(probe_packs_1);   // pack 2 not installed: its copy serves nothing, so Low loses no file to it
+    mods_rescan();
+    mods_scan();
+    low = by_name("Low");
+    CHECK(low && low->overridden == 0, "a file under a pack that is not installed overrides nothing");
+    mods_probe_packs(NULL);
     remove_tree(root);
 }
 

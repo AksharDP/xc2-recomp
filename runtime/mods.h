@@ -103,6 +103,11 @@ int mods_aoc_file(int index, const char *rel, char *out, size_t cap, int *is_dir
 // when rel is a folder of an accepted place; 0 when neither.
 int mods_top_file(const char *rel, int (*ok)(int index, void *ctx), void *ctx, char *out, size_t cap, int *is_dir);
 
+// 1 when add-on content pack index is installed (the base RomFS, MODS_BASE_ROMFS, always is).
+int mods_pack_installed(int index);
+// --probe-mods: which packs count as installed (NULL: the install's aoc folders), for the next scan.
+void mods_probe_packs(int (*installed)(int index));
+
 #ifdef __cplusplus
 }
 #endif
