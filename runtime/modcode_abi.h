@@ -9,7 +9,7 @@
 #pragma once
 #include "cpu.h"
 
-#define MOD_ABI_VERSION 1
+#define MOD_ABI_VERSION 2
 
 typedef struct {
     void (*dispatch)(Cpu *);
@@ -18,10 +18,16 @@ typedef struct {
     void (*brk)(Cpu *, uint32_t, uint64_t) __attribute__((noreturn));
     void (*udf)(Cpu *, uint64_t) __attribute__((noreturn));
     uint64_t (*ticks)(void);
-    uint8_t *patch_on;   // the switches of the build's patch sets, then those of the library's
+    uint8_t *patch_on;     // the switches of the build's patch sets, then those of the library's
+    uint8_t *patch_pick;   // per contested site of the library (ModPick): the place + 1 of the set that runs, 0 none
 } ModRt;
 
 typedef struct { const char *name, *env; int on; } ModSet;   // a patch set the build lacks; its switch is first_set + i
+
+// A site two or more mods' ExeFS patch sets patch (tools/mod_code.py contested_sites): its C runs sets[j] where
+// patch_pick[its index] is j + 1. sets: switch numbers in the order the C tests them. The runtime picks the set of the
+// highest mod in the Mods tab's order that is on (patches.c rt_patch_picks).
+typedef struct { const char *module; uint32_t offset; const uint16_t *sets; int nsets; } ModPick;
 
 // A function the library replaces. sets: the switches (indices into patch_on) whose sites it holds; nsets 0: sites of the
 // build itself that changed (a developer's edited patch table), which run whether or not a mod is on.
@@ -44,12 +50,15 @@ typedef struct {
     const ModPart *const *parts;
     int nparts;
     ModRt *rt;         // the game fills it
+    const ModPick *picks;
+    int npicks;
 } ModLib;
 
 #ifndef MOD_LIBRARY
-extern uint8_t rt_patch_on[];   // patches.c
-// patches.c: adds a library's sets after the build's, each with its setting; 0 when they do not fit this build.
-int rt_patches_add(int first, const ModSet *sets, int n);
+extern uint8_t rt_patch_on[], rt_patch_pick[];   // patches.c
+// patches.c: adds a library's sets after the build's, each with its setting, and its contested sites; 0 when they do
+// not fit this build.
+int rt_patches_add(int first, const ModSet *sets, int n, const ModPick *picks, int npicks);
 #endif
 
 #define MOD_ENTRY "xc2_mod_lib"

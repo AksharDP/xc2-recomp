@@ -231,7 +231,7 @@ void modcode_load(void) {
     ModEntry entry = (ModEntry)plat_lib_sym(h, MOD_ENTRY);
     const ModLib *lib = entry ? entry() : NULL;
     if (!lib || lib->version != MOD_ABI_VERSION || strcmp(lib->key, rt_mod_abi) ||
-        !rt_patches_add(lib->first_set, lib->sets, lib->nsets)) {
+        !rt_patches_add(lib->first_set, lib->sets, lib->nsets, lib->picks, lib->npicks)) {
         plat_lib_close(h);   // a loaded DLL cannot be deleted
         modcode_discard(!lib ? "the library did not load" : "the library is of another build");
         rt_log("modcode: %s: %s", path, g_error);
@@ -278,7 +278,7 @@ void modcode_hook(void) {
     if (!g_lib) return;
     for (int i = 0; i < g_lib->nsets; i++)
         if (!g_used[i]) rt_patch_disable(g_lib->first_set + i);
-    *g_lib->rt = (ModRt){rt_dispatch, rt_spin_gate, rt_svc, rt_brk, rt_udf, rt_ticks, rt_patch_on};
+    *g_lib->rt = (ModRt){rt_dispatch, rt_spin_gate, rt_svc, rt_brk, rt_udf, rt_ticks, rt_patch_on, rt_patch_pick};
     int fns = 0, hooked = 0;
     for (int p = 0; p < g_lib->nparts; p++) {
         const ModPart *part = g_lib->parts[p];

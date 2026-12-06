@@ -18,7 +18,11 @@ bare instruction word (8 hex digits), which the XCX-era patch files still use. E
 The replacement words are lifted at the site's address in place of the original instruction, and the generated C reads
 `if (rt_patch_on[<set>]) { replacement } else { original }`: one byte load and a branch per executed site. Several
 sets may patch one address (cheats that write different values there): `if (a) {..} else if (b) {..} else {..}`, the
-first set in file order wins. The original may be any instruction but br, blr and ret; a replacement's last word may be
+first set in file order wins. Where two or more mods' ExeFS patch sets patch one address (a contested site, which only
+a mod library has: tools/mod_code.py contested_sites), each of them tests the site's byte rt_patch_pick[<n>] == <j>
+instead, and the runtime sets that byte to the set of the highest mod in the Mods tab's order (runtime/patches.c
+rt_patch_picks; after totk-pc-recomp recomp/patches.py Table.picks, MIT, Copyright (c) 2026 Valiantsin Dzerakh). The
+original may be any instruction but br, blr and ret; a replacement's last word may be
 a bl (lifted with the site's return address), a b or b.cond / cbz / tbz (its target joins the function's labels when
 inside it) or a ret; earlier words must not branch. Every alternative of a site writes the same flags. The generator
 writes patches.h (set names, switches, the page address) next to layout.h for the runtime. (Several sets per site and

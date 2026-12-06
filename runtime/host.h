@@ -328,6 +328,12 @@ void rt_patch_switch(int set, int on);                     // at run time (live 
                                                            // the next time it runs; a held set stays off
 void rt_patch_hold(int set);                               // off for good: a mod's ExeFS patch replaces it (mods.c)
 int rt_patch_held(int set);                                // rt_patch_hold was called for the set
+void rt_patch_rank(int set, int rank);                     // a mod's set: its Mods tab position (0 top) decides the
+                                                           // contested sites it patches with other mods' sets
+void rt_patch_picks(void);                                 // every contested site's pick from the sets on and their ranks
+int rt_patch_pick_count(void);                             // contested sites of the mods' library
+int rt_patch_pick_site(int i, const char **module, uint32_t *offset, const uint16_t **sets);   // its sets' count
+int rt_patch_pick_winner(int i);                           // place in its sets of the one that runs, -1 none
 void *rt_patch_page(void);                                // the page the patched code reads (NULL without the table)
 void frame_step_init(void);                                // after rt_patches_init: the real-time step's first value
 int frame_step_realtime(void);                             // the real-time step is on: presents ignore the interval

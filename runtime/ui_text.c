@@ -315,7 +315,7 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_OPEN] = "Open mods folder",
     [UI_MENU_MODS_OPEN_DESC] = "Shows the folder the game loads mods from. It is created if it is missing.",
     [UI_MENU_MODS_ROW_DESC] = "Game files it replaces: %u. New files it adds: %u.",
-    [UI_MENU_MODS_OVERRIDDEN] = "%u of its files come from %s, which is higher in the list.",
+    [UI_MENU_MODS_OVERRIDDEN] = "%u of its files or code changes come from mods higher in the list, such as %s.",
     [UI_MENU_MODS_MOVE_HINT] = "The top face button or Ctrl+Up moves it up, the left face button or Ctrl+Down moves it "
                                "down. When two mods change one file, the higher one wins. Changes apply after a "
                                "restart.",
@@ -640,7 +640,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_OPEN] = "打开 mods 目录",
     [UI_MENU_MODS_OPEN_DESC] = "打开游戏加载 Mod 的文件夹；若目录不存在则会自动创建。",
     [UI_MENU_MODS_ROW_DESC] = "替换游戏文件：%u 个。新增文件：%u 个。",
-    [UI_MENU_MODS_OVERRIDDEN] = "其中 %u 个文件已被列表中更靠前的「%s」覆盖。",
+    [UI_MENU_MODS_OVERRIDDEN] = "其中 %u 个文件或代码改动已被列表中更靠前的模组（如「%s」）覆盖。",
     [UI_MENU_MODS_MOVE_HINT] = "按手柄上方按键或 Ctrl+上 可上移，按左侧按键或 Ctrl+下 可下移。若两个 Mod 修改同一个文件，排在上方者优先。更改后需重启游戏生效。",
     [UI_MENU_MODS_EMPTY] = "此文件夹内未找到可用的 romfs、exefs 或 cheats 文件。",
     [UI_MENU_MODS_SUBSDK] = "此 Mod 携带了自带的游戏代码模块（subsdk 插件或替换的 main）。本移植版无法加载此类代码模块，整个 Mod 已禁用。",
@@ -948,7 +948,7 @@ static const char *const text_zh_hant[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_OPEN] = "開啟 mods 資料夾",
     [UI_MENU_MODS_OPEN_DESC] = "顯示遊戲載入 Mod 的資料夾；若不存在會自動建立。",
     [UI_MENU_MODS_ROW_DESC] = "取代遊戲檔案：%u 個。新增檔案：%u 個。",
-    [UI_MENU_MODS_OVERRIDDEN] = "其中 %u 個檔案來自清單中順位更高的「%s」。",
+    [UI_MENU_MODS_OVERRIDDEN] = "其中 %u 個檔案或程式碼改動來自清單中順位更高的模組（如「%s」）。",
     [UI_MENU_MODS_MOVE_HINT] = "按上方按鍵或 Ctrl+上 往上移動，按左側按鍵或 Ctrl+下 往下移動。當兩個 Mod 修改同一個檔案時，順位較高者生效。變更於重新啟動後套用。",
     [UI_MENU_MODS_EMPTY] = "此資料夾沒有 romfs、exefs 或 cheats 檔案。",
     [UI_MENU_MODS_SUBSDK] = "此 Mod 夾帶了專屬的遊戲程式碼（subsdk 外掛或取代的 main）。本移植版無法載入程式碼模組，因此整個 Mod 保持停用。",

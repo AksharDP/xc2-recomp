@@ -131,6 +131,48 @@ int prompts_possible(void) {
     return plat_fs_kind(path) == PLAT_FS_FILE;
 }
 
+// Every path of the manifest, of any set (prompts_listed).
+static PlatOnce listed_once = PLAT_ONCE_INIT;
+static char *listed[MAX_FILES * 8];
+static int nlisted;
+
+static void list_init(void *arg) {
+    (void)arg;
+    char base[1100], path[1200];
+    if (!prompts_possible() || !exe_dir(base, sizeof base)) return;
+    snprintf(path, sizeof path, "%sprompts/manifest.tsv", base);
+    uint64_t size = 0;
+    char *m = (char *)plat_file_read(path, &size);
+    if (!m) return;
+    char *text = malloc(size + 1);
+    if (!text) rt_fatal("prompts manifest");
+    memcpy(text, m, size);
+    text[size] = 0;
+    free(m);
+    for (char *line = text, *next; *line && nlisted < (int)(sizeof listed / sizeof *listed); line = next) {
+        next = line + strcspn(line, "\r\n");
+        if (*next) *next++ = 0;
+        char *tab = strchr(line, '\t');
+        if (!tab) continue;
+        tab[1 + strcspn(tab + 1, "\t")] = 0;
+        int seen = 0;   // the sets list the same paths
+        for (int i = 0; i < nlisted && !seen; i++) seen = !strcmp(listed[i], tab + 1);
+        if (seen) continue;
+        if (!(listed[nlisted] = strdup(tab + 1))) rt_fatal("prompts manifest");
+        nlisted++;
+    }
+    free(text);
+}
+
+int prompts_listed(const char *rel) {
+    plat_once(&listed_once, list_init, NULL);
+    if (!rel) return 0;
+    while (*rel == '/') rel++;
+    for (int i = 0; i < nlisted; i++)
+        if (!strcmp(listed[i], rel)) return 1;
+    return 0;
+}
+
 int prompts_file(const char *rel, char *out, size_t cap) {
     plat_once(&once, init, NULL);
     if (!rel) return 0;
