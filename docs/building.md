@@ -258,6 +258,12 @@ with `XC2_FSR_BUILTIN=1`. The built-in effects come from AMD's FidelityFX SDK 1.
 the folders it needs with git, applies `tools\ffx_sdk.patch` and compiles the shaders with glslangValidator
 (`tools\ffx_sdk.py`, into `toolchain\`).
 
+`--probe-draw-stats` checks omitted-draw accounting without game data or Vulkan device commands. The run summary's
+`draws skipped` counts nonempty replay draw commands that record no Vulkan draw: intentional render-disable or
+scissor culls count too, as do missing shaders, pending pipelines and unsupported inputs. Empty direct draws and
+dispatches are excluded. An indirect draw is counted as recorded even if its GPU-side count is zero. This measures
+replay command omission, not fragment coverage, GPU-side culling, or rendering correctness.
+
 AMD's FSR libraries: `tools\build_game.py` copies what it finds next to `xc2.exe` for a developer build, from
 `build\ffx-sdk-2.4.0\Kits\FidelityFX\signedbin\` or `build\ffx-dlls\`: `amd_fidelityfx_loader_vk.dll`,
 `amd_fidelityfx_upscaler_vk.dll`, `amd_fidelityfx_framegeneration_vk.dll`. `tools\make_release.py` downloads the same
