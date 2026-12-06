@@ -984,7 +984,7 @@ static void probe_menu_text(void) {
         {"zh-cmn-Hans-TW", "zh-Hans"}, {"zh-yue-HK", "zh-Hant"},
         {"zh", "zh-Hans"}, {"zhxx", "en"}, {"de-DE", "en"}, {"fr", "en"}, {"xx", "en"}, {"", "en"},
     };
-    char setting_copy[] = "zh-Hant";   // menu_text_lang keeps the result: it must be the catalog's, not this buffer
+    char setting_copy[] = "zh-Hant";   // ui_text.c menu_text_lang keeps the result: it must be the catalog's, not this buffer
     CHECK(ui_text_menu_lang(setting_copy) != setting_copy, "ui_text_menu_lang returned the caller's string");
     for (size_t i = 0; i < sizeof menu_locales / sizeof *menu_locales; i++) {
         const char *locale = menu_locales[i].locale, *want = menu_locales[i].want;
