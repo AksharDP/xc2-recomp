@@ -78,3 +78,7 @@ jobs:
           CC: clang
           XC2_TEST_REQUIRE_DEPS: "1"
         run: python tests/input_script_test.py
+      - name: Check graphics summary failure counts without a GPU
+        env:
+          CC: clang
+        run: python tests/gfx_stats_test.py
