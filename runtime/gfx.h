@@ -161,6 +161,9 @@ uint64_t nvn_proc_address(const char *name);               // synthetic host add
 // ---- statistics and frames (nvn_api_*.c, vk_*.c; boot.c prints them)
 typedef struct { uint64_t frames, nvn_calls, nvn_distinct, unimplemented, validation_errors, shader_failures,
                  draws_skipped; } GfxStats;
+// draws_skipped counts nonempty replay draw commands that recorded no Vulkan draw, including intentional render
+// disable/scissor culls, unavailable shaders/pipelines and unsupported inputs. Empty direct draws are excluded;
+// an indirect command that records a Vulkan draw is not skipped even when its GPU-side count is zero.
 GfxStats gfx_stats(void);
 void rt_frame_presented(const tex_t *t, uint64_t n);       // boot.c: --frames N ends the run after the Nth present
                                                            // (saves --shot first through read_texels)

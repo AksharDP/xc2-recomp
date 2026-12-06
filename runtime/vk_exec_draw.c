@@ -2364,6 +2364,10 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info) {
 
 // ---- draws
 
+// The replay records draws under the submit lock, as it does the other binding state in this file.
+// Count commands that record no Vulkan draw; GPU-side indirect counts and fragment coverage are not observable here.
+static uint64_t draw_calls_recorded;
+
 static void bind_pipeline(VkExec *ex, VkPipelineBindPoint bp, VkPipeline p) {
     int k = bp == VK_PIPELINE_BIND_POINT_COMPUTE;
     if (B.pipe[k] == p) return;
@@ -2890,6 +2894,7 @@ static int quad_split(VkExec *ex, const uint32_t *corner, uint32_t q, uint32_t i
     vkCmdBindVertexBuffers2(ex->cb, va.stream, 1, &vb, &vo, &sz, vk_pipeline_vertex_input_dynamic() ? NULL : &st);
     vkCmdBindIndexBuffer(ex->cb, ib, io_, VK_INDEX_TYPE_UINT32);
     vkCmdDrawIndexed(ex->cb, ni, 1, 0, 0, base_instance);
+    draw_calls_recorded++;
     ex->recorded += 3;
     B.vb_valid = 0;   // the next draw binds the game's vertex buffers again
     static int told;
@@ -2912,6 +2917,7 @@ static void op_draw(VkExec *ex, const p_draw *d) {
         uint64_t bytes = xfb_begin(ex, (uint64_t)n * inst, &sp);
         if (!bytes) return;
         vkCmdDraw(ex->cb, n, inst, first, (uint32_t)d->base_instance);
+        draw_calls_recorded++;
         ex->recorded++;
         xfb_end(ex, &sp, bytes);
         return;
@@ -2933,6 +2939,7 @@ static void op_draw(VkExec *ex, const p_draw *d) {
         bind_index(ex, ix, sizeof *ix * 6 * q, VK_INDEX_TYPE_UINT32);
         free(ix);
         vkCmdDrawIndexed(ex->cb, 6 * q, inst, 0, 0, (uint32_t)d->base_instance);
+        draw_calls_recorded++;
     } else if (d->prim == NVN_DRAW_PRIMITIVE_LINE_LOOP && n >= 2) {   // a strip that returns to its first vertex
         uint32_t *ix = malloc(sizeof *ix * (n + 1));
         if (!ix) rt_fatal("vk: out of memory");
@@ -2941,8 +2948,10 @@ static void op_draw(VkExec *ex, const p_draw *d) {
         bind_index(ex, ix, sizeof *ix * (n + 1), VK_INDEX_TYPE_UINT32);
         free(ix);
         vkCmdDrawIndexed(ex->cb, n + 1, inst, 0, 0, (uint32_t)d->base_instance);
+        draw_calls_recorded++;
     } else {
         vkCmdDraw(ex->cb, n, inst, first, (uint32_t)d->base_instance);
+        draw_calls_recorded++;
     }
     ex->recorded++;
 }
@@ -3013,6 +3022,7 @@ static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
         free(ix);
         vkCmdDrawIndexed(ex->cb, 6 * q, d->instances > 0 ? (uint32_t)d->instances : 1, 0, d->base_vertex,
                          (uint32_t)d->base_instance);
+        draw_calls_recorded++;
         ex->recorded++;
         return;
     }
@@ -3115,6 +3125,7 @@ static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
     }
     vkCmdDrawIndexed(ex->cb, (uint32_t)d->count, d->instances > 0 ? (uint32_t)d->instances : 1, 0, d->base_vertex,
                      (uint32_t)d->base_instance);
+    draw_calls_recorded++;
     ex->recorded++;
 }
 
@@ -3146,6 +3157,7 @@ static void op_draw_idx_ind(VkExec *ex, const p_draw_idx_ind *d) {
     VK_MEM_USE(ib, ib.avail);   // the index count is the GPU's: the rest of the pool
     vkCmdBindIndexBuffer(ex->cb, ib.buffer, ib.offset, d->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
     vkCmdDrawIndexedIndirect(ex->cb, ip.buffer, ip.offset, 1, sizeof(VkDrawIndexedIndirectCommand));
+    draw_calls_recorded++;
     ex->recorded += 2;
     vk_mem_count(ip.cls, VK_MUSE_IND, sizeof(VkDrawIndexedIndirectCommand));
     VK_MEM_BOUND(ip);
@@ -3242,6 +3254,10 @@ static void bind_handles(uint64_t *dst, int cap, const p_bind_handles *b) {
 }
 
 void vk_exec_op_draw(VkExec *ex, uint32_t op, const void *payload) {
+    uint64_t before = draw_calls_recorded;
+    int draw = op == OP_DRAW ? ((const p_draw *)payload)->count > 0
+             : op == OP_DRAW_IDX ? ((const p_draw_idx *)payload)->count > 0
+             : op == OP_DRAW_IDX_IND;
     switch (op) {
     case OP_BIND_PROGRAM: {
         const p_bind_program *b = payload;
@@ -3364,4 +3380,6 @@ void vk_exec_op_draw(VkExec *ex, uint32_t op, const void *payload) {
     case OP_DISPATCH_IND: op_dispatch_ind(ex, payload); break;
     default: rt_fatal("vk: op %s is not a draw op", nvn_op_name(op));
     }
+    if (draw && before == draw_calls_recorded)
+        __atomic_fetch_add(&gfx_counters.draws_skipped, 1, __ATOMIC_RELAXED);
 }
