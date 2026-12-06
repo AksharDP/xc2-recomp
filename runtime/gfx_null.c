@@ -22,6 +22,7 @@ GfxStats gfx_stats(void) {
     s.validation_errors = __atomic_load_n(&gfx_counters.validation_errors, __ATOMIC_RELAXED);
     s.shader_failures = gfx_shader_failures();
     s.draws_skipped = __atomic_load_n(&gfx_counters.draws_skipped, __ATOMIC_RELAXED);
+    s.draws_culled = __atomic_load_n(&gfx_counters.draws_culled, __ATOMIC_RELAXED);
     return s;
 }
 
