@@ -15,6 +15,11 @@
 // picks no set, so it can run at boot, before the gamepads are open. Any thread.
 int prompts_possible(void);
 
+// 1 when prompts_possible and some set or the shared text of prompts/manifest.tsv lists rel: a file prompts_file may
+// serve, whichever set it picks. Like prompts_possible it picks no set (mods.c counts mod conflicts with it at boot).
+// Any thread.
+int prompts_listed(const char *rel);
+
 // The host file of the chosen set for rel (a path inside an add-on content mount, "menu/image/button.wilay"); 0 when
 // the set has no such file or no set is chosen. The set is picked at the first call (the game loads its layouts at
 // start, so a change of XC2_PROMPTS or of the gamepad takes a restart): XC2_PROMPTS=auto takes the open gamepad's

@@ -879,10 +879,10 @@ int mods_pack_searched(int index) {
 }
 
 // 1 when the game gets row f's file from some pack: as fs_host.c aoc_accept takes it, from a searched pack, or for a
-// file the button prompts serve, from any pack the game asks.
+// file the button prompts may serve, from any pack the game asks. prompts.c prompts_listed, not prompts_file: this runs
+// at boot, and prompts_file would pick the prompt set before the gamepads are open.
 static int aoc_used(const AocFile *f) {
-    char own[4200];
-    return mods_pack_searched(f->index) || (pack_asked(f->index) && prompts_file(f->rel, own, sizeof own));
+    return mods_pack_searched(f->index) || (pack_asked(f->index) && prompts_listed(f->rel));
 }
 
 // By path ignoring ASCII case, then the higher mod first: the rows of one path across every pack.
