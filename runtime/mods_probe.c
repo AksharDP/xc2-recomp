@@ -153,6 +153,21 @@ static int aoc_is(int index, const char *rel, const char *tail) {
     return *tail ? !dir && ends_with(out, tail) : dir == 1;
 }
 
+// The file mods_top_file gives for rel from every place ends in tail ("" for a folder, NULL for none).
+static int any_place(int index, void *ctx) {
+    (void)index;
+    (void)ctx;
+    return 1;
+}
+static int top_is(const char *rel, const char *tail) {
+    char out[2048];
+    int dir = -1;
+    int found = mods_top_file(rel, any_place, NULL, out, sizeof out, &dir);
+    if (!tail) return !found;
+    if (!found) return 0;
+    return *tail ? !dir && ends_with(out, tail) : dir == 1;
+}
+
 // A third scan: mod folders named after a title id, as players put an SD card mod's <title id> folder into mods/ alone
 // (issue 97). An add-on content title's romfs serves that pack; the base title's stays the base RomFS.
 static void probe_title_folders(const char *root) {
@@ -162,7 +177,8 @@ static void probe_title_folders(const char *root) {
         "0100e95004039002/romfs/bdat/gb/bf01030100_ms.bdat", "0100e95004039002/romfs/menu/image/a.wilay",
         "0100E95004038000/romfs/stream/bgm/x.nop", "0100E95004039009/notromfs/x.bin",
         "0100E95004039006/Blade Pity/romfs/bdat/common.bdat", "0100E95004039006/Other Mod/romfs/bdat/o.bdat", "Yuzu/0100E95004039003/Blade Pity/romfs/bdat/x.bdat",
-        "Bare/romfs/bdat/gb/y_ms.bdat",
+        "Bare/romfs/bdat/gb/y_ms.bdat", "0100e95004039002/romfs/bdat/order.bdat",
+        "Low/atmosphere/contents/0100E95004039001/romfs/bdat/order.bdat", "Low/romfs/bdat/gb/y_ms.bdat",
     };
     for (size_t i = 0; i < sizeof files / sizeof *files; i++) put(root, files[i]);
     cfg_set("XC2_MODS_DIR", root);
@@ -172,9 +188,21 @@ static void probe_title_folders(const char *root) {
     mods_scan();
     ModInfo *pack2 = by_name("0100e95004039002"), *base = by_name("0100E95004038000");
     ModInfo *none = by_name("0100E95004039009"), *pack6 = by_name("0100E95004039006"), *yuzu = by_name("Yuzu");
-    ModInfo *bare = by_name("Bare");
-    CHECK(mods_count() == 6 && pack2 && base && none && pack6 && yuzu && bare, "third scan: six mod folders");
-    if (pack2 && base && none && pack6 && yuzu && bare) {
+    ModInfo *bare = by_name("Bare"), *low = by_name("Low");
+    CHECK(mods_count() == 7 && pack2 && base && none && pack6 && yuzu && bare && low, "third scan: seven mod folders");
+    if (pack2 && base && none && pack6 && yuzu && bare && low) {
+        // by name: the title id folders (digits first), then Bare, Low, Yuzu. The pack 2 mod sits above Low's pack 1
+        // copy of bdat/order.bdat and wins it, though the game asks pack 1 first; Bare's base file wins over Low's.
+        CHECK(top_is("bdat/order.bdat", "0100e95004039002/romfs/bdat/order.bdat") &&
+                  top_is("bdat/gb/y_ms.bdat", "Bare/romfs/bdat/gb/y_ms.bdat") && top_is("bdat/gb", "") &&
+                  top_is("bdat/none.bdat", NULL),
+              "the Mods tab's order decides a file two mods give under different packs or the base RomFS");
+        char p1[2048], p2[2048];
+        snprintf(p1, sizeof p1, "%s/../aoc/1", rt_config()->romfs);
+        snprintf(p2, sizeof p2, "%s/../aoc/2", rt_config()->romfs);
+        if (plat_dir_exists(p1) && plat_dir_exists(p2))   // conflicts count between installed packs only
+            CHECK(low->overridden == 1 && EQ(low->overridden_by, "0100e95004039002"),   // base vs base: romfs.c's
+                  "the lower mod's file under another pack is counted as overridden, by the higher mod");
         CHECK(pack6->kind == MOD_AOC && pack6->naoc == 1 && pack6->aoc[0].index == 6 &&
                   ends_with(pack6->aoc[0].root, "0100E95004039006/Blade Pity/romfs") &&
                   yuzu->kind == MOD_AOC && yuzu->naoc == 1 && yuzu->aoc[0].index == 3 &&

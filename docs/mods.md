@@ -40,7 +40,12 @@ On the Mods tab:
 
 - A, a click, or left / right turns a mod on or off.
 - The top face button or Ctrl+Up moves a mod up. The left face button or Ctrl+Down moves it down.
-- If two mods change the same file, the higher one wins.
+- If two mods change the same file, the higher one wins. That holds even when the two mods put the file under
+  different add-on content titles (`0100E95004039001` and `...9002`) or one of them in a bare `romfs\` folder. A
+  Switch and the emulators decide such a pair by the pack number instead, which the player cannot change. The lower
+  mod's row on the tab says how many of its files a higher mod overrides, and which mod; the log has the same line.
+- Two mods' code patches (`.ips`, `.pchtxt`) that change the same instruction are not ranked by the order: keep only
+  one of them on.
 - Changes take effect the next time you start the game.
 
 The menu saves the list to `xc2.ini`:
@@ -72,16 +77,18 @@ mods\
 ```
 
 When the game asks pack 1 for `bdat/common.bdat`, it gets this file. A Switch and the emulators behave the same way, so
-mods made for them work without changes.
+mods made for them work without changes. The port answers whichever pack the game asks first with the file of the
+highest mod that has it, under any installed pack, so the Mods tab's order decides between mods and every mod's file
+goes before the game's own.
 
-Such a mod needs that pack installed: without it the game never asks the pack, as on a Switch. The one exception is a
+Such a mod needs that pack installed: without it the game never asks the pack, as on a Switch, and the log says
+`mods: <mod>: its files for add-on content pack N are not used: the pack is not installed`. The one exception is a
 file of the button prompts (the `menu\image` layouts and the `bdat` text the setup lists in `prompts\manifest.tsv`).
 With no add-on content installed the port gives the game an empty pack of its own, numbered 98, to deliver the Xbox,
 PlayStation and keyboard prompts. It unlocks nothing, and the log shows it as `aoc: 0 add-on content present, and the
 port's empty pack for the button prompts`. A mod's copy of one of those files, under any pack's title or in its base
-`romfs\` folder, replaces the port's, even when the port's file is on an earlier pack than the mod's. A translation of
-`bdat\gb\common_ms.bdat` under pack 2, for example, replaces the port's copy that the game would otherwise take from
-pack 1. Do not make a mod for title `0100E95004039062`: that number is the port's.
+`romfs\` folder, replaces the port's: a translation of `bdat\gb\common_ms.bdat` under pack 2, for example. Do not make
+a mod for title `0100E95004039062`: that number is the port's.
 
 A mod's base `romfs\` folder works for files the game opens directly:
 
@@ -93,7 +100,7 @@ A mod's base `romfs\` folder works for files the game opens directly:
 Some mods are made to go under any installed add-on content title ("extract to `atmosphere\contents\{DLC_ID}\romfs`")
 and ship only a `romfs\` folder: name translations and button prompt sets, for example. Put such a folder in as it is,
 `mods\<mod>\romfs\`: when the game asks the packs for a file, the port gives it the mod's base `romfs\` copy, as the
-pack's title folder would. A mod's file under a pack's title goes before it. The port's own empty pack (98) takes
+pack's title folder would, by the same order as every other mod's file. The port's own empty pack (98) takes
 these files only where it serves the button prompts, so with no add-on content installed such a mod still needs a pack,
 as on a Switch.
 
@@ -251,7 +258,9 @@ To find the log, open the Advanced tab and choose **Open log folder**. At start 
 | `... ExeFS patches could not be built` | `mods_build` is off, or the lines after `modcode:` say why |
 | `... its ExeFS patches are for another game version` | the patch is not for 3.0.1 |
 | `... has a code module (subsdk or main), not supported` | the mod needs a code plugin the port cannot load |
-| `mods: <name>: N add-on content files (...), M overridden by <other>` | a higher mod replaces M of these files |
+| `mods: <name>: N add-on content files (...), M overridden by <other>` | a higher mod replaces M of these files, under any pack |
+| `mods: <name>: its files for add-on content pack N are not used` | install that pack, or move the files under an installed pack's title |
+| `mods: <name>: left out <folder>` | a title id folder holds several emulator mod folders: put each into `mods` on its own |
 | `cheats: ... N not built` | code cheats that could not be built |
 | `modcode: ... exit code N` | the compile of new or changed code ran; the lines after it are its output |
 | `modcode: N functions and M patch sets of mods loaded, K functions in use` | the game runs these functions of your mods in place of its own |

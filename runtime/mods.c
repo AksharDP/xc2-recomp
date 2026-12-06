@@ -7,8 +7,9 @@
 // those three places (atmosphere/contents, contents, the mod folder itself), or the mod folder's own romfs when the
 // folder is named after an add-on content title (<title>/romfs moved into mods/ alone). A mod is listed whatever it
 // holds; what the port cannot use is its problem, shown in the menu and logged, and never stops the start. romfs.c
-// serves the base RomFS files of the enabled mods and fs_host.c their add-on content files (mods_aoc_file), the top mod
-// winning a path.
+// serves the base RomFS files of the enabled mods and fs_host.c their add-on content files (mods_top_file), the top mod
+// winning a path whichever pack each mod put it under (aoc_conflicts counts what the lower ones lose). Two mods' ExeFS
+// patches at one code site are not ranked: TotK Recomp's rt_patch_pick needs a generator change this port lacks.
 //
 // Why add-on content: XC2 keeps its data in bf2.arh / bf2.ard and reads a file of that archive straight from bf2.ard,
 // without looking for a loose file in the RomFS. Before it does, it looks the file up in each add-on content pack
@@ -693,7 +694,7 @@ static int set_on(const ModInfo *m, uint32_t key) {
 void mods_exefs_apply(uint64_t base, uint64_t size, uint64_t code_end,
                       int (*store)(uint64_t addr, const uint8_t *bytes, int n)) {
     // bottom first: the top mod's data writes land last and win, as its RomFS files do. Patch sets are only switches
-    // (rt_patch_switch), so their order does not matter.
+    // (rt_patch_switch): where two mods patch one code site, the order does not pick one (see the top of this file).
     int failed = 0;
     for (int i = nmods - 1; i >= 0; i--) {
         ModInfo *m = &mods[i];
@@ -768,6 +769,7 @@ int mods_started(int i) {
 typedef struct { int index, mod; char *rel, *file; } AocFile;
 static AocFile *aoc_files;
 static size_t naoc_files, aoc_cap;
+static int packs[0x1000], npacks;   // the table's distinct indices, base RomFS too, ascending (aoc_index < 0x1000)
 
 typedef struct { int index, mod; const char *dir, *rel; } AocTree;
 static void aoc_tree(int index, int mod, const char *dir, const char *rel);
@@ -806,6 +808,44 @@ static int aoc_order(const void *a, const void *b) {
     return c ? c : x->mod - y->mod;
 }
 
+// 1 when add-on content pack index is installed (fs_host.c aoc_installed); the base RomFS always is.
+static int pack_installed(int index) {
+    if (index == MODS_BASE_ROMFS) return 1;
+    char p[2200];
+    return snprintf(p, sizeof p, "%s/../aoc/%d", rt_config()->romfs, index) < (int)sizeof p && plat_dir_exists(p);
+}
+
+// By path ignoring ASCII case, then the higher mod first: the rows of one path across every pack.
+static int by_path(const void *a, const void *b) {
+    const AocFile *x = *(const AocFile *const *)a, *y = *(const AocFile *const *)b;
+    int c = strcasecmp(x->rel, y->rel);
+    return c ? c : x->mod - y->mod;
+}
+
+// Files two mods give under different packs, or one under a pack and one in its base RomFS: the game gets the higher
+// mod's (mods_top_file), so the lower one's is overridden. Rows of packs that are not installed take no part, as the
+// game never gets them. Base RomFS against base RomFS romfs.c counts.
+static void aoc_conflicts(void) {
+    const AocFile **rows = malloc(naoc_files * sizeof *rows);
+    if (!rows) rt_fatal("mods: out of memory");
+    size_t n = 0;
+    for (size_t k = 0; k < naoc_files; k++)
+        if (pack_installed(aoc_files[k].index)) rows[n++] = &aoc_files[k];
+    qsort(rows, n, sizeof *rows, by_path);
+    // aoc_build kept one row per pack and path and one base RomFS row per path: a path's rows are one per place
+    for (size_t a = 0, b; a < n; a = b) {
+        for (b = a + 1; b < n && !strcasecmp(rows[a]->rel, rows[b]->rel); b++) {}
+        int top = rows[a]->mod;
+        for (size_t k = a + 1; k < b; k++) {
+            if (rows[k]->mod == top || rows[k]->mod == rows[k - 1]->mod) continue;   // one count per mod and path
+            ModInfo *m = &mods[rows[k]->mod];
+            m->overridden++;
+            if (!m->overridden_by[0]) snprintf(m->overridden_by, sizeof m->overridden_by, "%s", mods[top].name);
+        }
+    }
+    free(rows);
+}
+
 static void aoc_build(void) {
     for (int i = 0; i < nmods; i++)
         if (mods_started(i)) {
@@ -841,11 +881,22 @@ static void aoc_build(void) {
         aoc_files[kept++] = *f;
     }
     naoc_files = kept;
-    for (int i = 0; i < nmods; i++)
-        if (mods_started(i) && mods[i].kind & MOD_AOC)
+    npacks = 0;
+    for (size_t k = 0; k < naoc_files; k++)
+        if ((!npacks || packs[npacks - 1] != aoc_files[k].index) && npacks < (int)(sizeof packs / sizeof *packs))
+            packs[npacks++] = aoc_files[k].index;
+    aoc_conflicts();
+    for (int i = 0; i < nmods; i++) {
+        if (!mods_started(i)) continue;
+        for (int k = 0; k < mods[i].naoc; k++)
+            if (!pack_installed(mods[i].aoc[k].index))
+                rt_log("mods: %s: its files for add-on content pack %d are not used: the pack is not installed",
+                       mods[i].name, mods[i].aoc[k].index);
+        if (mods[i].kind & MOD_AOC)
             rt_log("mods: %s: %u add-on content files (%u replace a pack's own), %u overridden%s%s", mods[i].name,
                    mods[i].aoc_replaced + mods[i].aoc_added, mods[i].aoc_replaced, mods[i].overridden,
                    mods[i].overridden ? " by " : "", mods[i].overridden_by);
+    }
 }
 
 // --probe-mods scans a second folder (mods_rescan): the first scan's table goes.
@@ -855,6 +906,7 @@ static void aoc_free(void) {
         free(aoc_files[k].file);
     }
     naoc_files = 0;
+    npacks = 0;
 }
 
 // The first row of pack index at or after rel, or NULL.
@@ -889,6 +941,37 @@ int mods_aoc_file(int index, const char *rel, char *out, size_t cap, int *is_dir
         return 1;
     }
     return 0;
+}
+
+int mods_top_file(const char *rel, int (*ok)(int index, void *ctx), void *ctx, char *out, size_t cap, int *is_dir) {
+    mods_scan();
+    while (*rel == '/') rel++;
+    if (!naoc_files || !*rel) return 0;
+    const AocFile *top = NULL;
+    int dir = 0;
+    char folder[4200];
+    size_t n = (size_t)snprintf(folder, sizeof folder, "%s/", rel);
+    if (n >= sizeof folder) return 0;
+    for (int p = 0; p < npacks; p++) {
+        int index = packs[p];
+        if (ok(index, ctx)) {
+            const AocFile *f = aoc_lower(index, rel);
+            if (f && !strcasecmp(f->rel, rel)) {
+                if (!top || f->mod < top->mod) top = f;
+            } else if (!dir) {
+                f = aoc_lower(index, folder);
+                dir = f && !strncasecmp(f->rel, folder, n);
+            }
+        }
+    }
+    if (top) {
+        *is_dir = 0;
+        return snprintf(out, cap, "%s", top->file) < (int)cap;
+    }
+    if (!dir) return 0;
+    *is_dir = 1;
+    if (cap) out[0] = 0;
+    return 1;
 }
 
 // XC2_MODS_ORDER as every listed name top first; XC2_MODS_DISABLED as the switched-off names. A name holding '|'

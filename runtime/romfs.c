@@ -789,11 +789,6 @@ void romfs_close(uint64_t h) {
     if (of) plat_file_close(of);
 }
 
-int romfs_game_file(const char *rel) {
-    fs_init();
-    return file_index(rel) < file_count;   // a file a mod adds lies at file_count or above
-}
-
 uint32_t romfs_entry_type(int *out, const char *path) {
     if (!out) return FS_R_INVALID;
     char rel[4200];

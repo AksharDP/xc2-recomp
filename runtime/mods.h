@@ -98,6 +98,11 @@ const char *mods_main_build_id(void);
 enum { MODS_BASE_ROMFS = 0 };   // no pack has index 0 (aoc_index)
 int mods_aoc_file(int index, const char *rel, char *out, size_t cap, int *is_dir);
 
+// The file of the highest enabled mod that has rel in any place ok accepts (a pack index, or MODS_BASE_ROMFS), into
+// out, so that the Mods tab's order decides between mods that put one file under different packs; else *is_dir = 1
+// when rel is a folder of an accepted place; 0 when neither.
+int mods_top_file(const char *rel, int (*ok)(int index, void *ctx), void *ctx, char *out, size_t cap, int *is_dir);
+
 #ifdef __cplusplus
 }
 #endif

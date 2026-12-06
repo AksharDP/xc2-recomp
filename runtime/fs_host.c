@@ -844,7 +844,20 @@ static int aoc_relative(const char *colon, char *rel, size_t cap) {
     return romfs_path_normalize(rest, rel, cap);
 }
 
-// A player mod's file for an add-on content path (mods.c mods_aoc_file): the game looks a file up in each pack before
+// The places whose mod files may answer a pack (mods.c mods_top_file): the base romfs folders and the installed packs
+// the game searches; for a file the prompts serve, every searched pack.
+typedef struct { int prompts; } AocAccept;
+static int aoc_accept(int index, void *ctx) {
+    static volatile int8_t installed[AOC_MAX];   // 0 not looked, 1 no, 2 yes: the install does not change while running
+    const AocAccept *a = ctx;
+    if (index == MODS_BASE_ROMFS) return 1;
+    if (index <= 0 || index >= AOC_MAX || index == AOC_UNSEARCHED || index == AOC_PORT_PACK) return 0;
+    if (a->prompts) return 1;
+    if (!installed[index]) installed[index] = (int8_t)(aoc_installed(index) ? 2 : 1);
+    return installed[index] == 2;
+}
+
+// A player mod's file for an add-on content path (mods.c mods_top_file): the game looks a file up in each pack before
 // its base archive, so this is where XC2 mods replace archived files. Into out the host file; 0 when no mod has the
 // path (*is_dir: a folder some mod has files under).
 static int mod_aoc_path(const char *path, char *out, size_t cap, int *is_dir) {
@@ -859,30 +872,23 @@ static int mod_aoc_path(const char *path, char *out, size_t cap, int *is_dir) {
     plat_mutex_unlock_shared(&lock);
     // The game's field BGM paths carry a doubled separator ("aoc1:/stream//bgm/m58.nop"); a mod lists the plain path,
     // which aoc_relative produces.
-    char rel[PATH_CAP];
+    char rel[PATH_CAP], own[PATH_CAP];
     if (!index || !aoc_relative(colon, rel, sizeof rel)) return 0;
-    if (index != AOC_PORT_PACK && mods_aoc_file(index, rel, out, cap, is_dir)) return 1;
-    // A file the prompts serve answers the first pack the game asks, and the game stops at the first pack that has a
-    // file: a mod's copy under a later pack would never be read, where a Switch, without the port's file, reaches it
-    // (issue 97: a translation's bdat/gb/common_ms.bdat under pack 2, hidden by the prompts' copy on pack 1). For such a
-    // file, a mod's copy under any pack the game searches goes first, the lowest pack as the game would find it. No mod
-    // is made for the port's pack, so this is also its only way to a mod's file.
+    // Whichever pack the game asks, the answer is the file of the highest mod in the Mods tab's order that has the
+    // path, under any installed pack or in its base romfs folder (mods.c mods_top_file), so the order decides between
+    // mods, as the menu says, and every mod's file goes before the game's own. The game asks the packs in turn and takes
+    // the first that has a file; answering by pack, as a Switch does, would let the lower pack number win whatever the
+    // order (X2plus-style mods under 0100E95004039001 against a translation under ...9002), and the port's prompts,
+    // which answer pack 1, would hide every mod's copy under a later pack (issue 97: a PT-BR common_ms.bdat on pack 2).
     //
-    // A mod's base romfs file: mods made to go under any installed pack's title (JP name translations, button prompt
-    // sets: "atmosphere/contents/{DLC_ID}/romfs") ship a bare romfs folder, which a player puts into mods/<name>/romfs.
-    // The game never opens an archived file there (it reads bf2.ard), so such a file answers the packs too, below every
-    // mod's file for a pack: the first pack the game asks gets it, as it would have from the pack's title folder. The
-    // port's own pack takes it only where it serves the prompts: other files of such a mod may need a pack's data.
-    char own[PATH_CAP];
-    int prompts = prompts_file(rel, own, sizeof own);
-    int base = mods_aoc_file(MODS_BASE_ROMFS, rel, own, sizeof own, is_dir);
-    if (!prompts && (!base || index == AOC_PORT_PACK)) return 0;
-    for (int i = 1; i < AOC_MAX; i++)
-        if (i != AOC_UNSEARCHED && mods_aoc_file(i, rel, out, cap, is_dir)) return 1;
-    // Only a file the game's RomFS lacks: one it has (stream/ music, voices, movies) a mod replaces there, the game
-    // reads it from rom: once no pack has it, and a pack's own copy (pack 99's streams) stays first, as on a Switch.
-    if (!base || romfs_game_file(rel)) return 0;
-    return mods_aoc_file(MODS_BASE_ROMFS, rel, out, cap, is_dir);
+    // The base romfs folder counts because mods made to go under "any installed DLC's" title (JP name translations,
+    // button prompt sets) ship a bare romfs folder, which players put into mods/<name>/romfs; the game never opens an
+    // archived file from the base RomFS. A pack that is not installed gives nothing, as on a Switch, but for the files
+    // the prompts serve, which the port answers for every pack. The port's own pack (no add-on content installed)
+    // takes only those: a mod's other files may need a pack's data.
+    AocAccept a = {prompts_file(rel, own, sizeof own)};
+    if (index == AOC_PORT_PACK && !a.prompts) return 0;
+    return mods_top_file(rel, aoc_accept, &a, out, cap, is_dir);
 }
 
 // The redrawn button prompt layout for an add-on content path (prompts.c prompts_file): the game asks every pack for
