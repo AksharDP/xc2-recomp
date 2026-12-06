@@ -100,17 +100,25 @@ static int aoc_index(const char *name) {
 }
 
 // The first subfolder of title (by the listing's order) that holds a romfs folder, as <sub>/romfs into out; 0 none.
-// yuzu's and Ryujinx's own layout: load/<title id>/<mod name>/romfs, which mod archives copy for the emulators.
-typedef struct { const char *title; char *out; size_t cap; int found; } SubRoot;
+// yuzu's and Ryujinx's own layout: load/<title id>/<mod name>/romfs, which mod archives copy for the emulators. One
+// mod folder is one mod: the others such a title folder holds (a whole emulator load folder) are logged as left out.
+typedef struct { const char *mod, *title; char *out; size_t cap; int found; } SubRoot;
 static int sub_root_cb(const char *name, int kind, uint64_t size, void *ctx) {
     (void)size;
     SubRoot *s = ctx;
-    if (kind != PLAT_FS_DIR) return 1;
-    s->found = snprintf(s->out, s->cap, "%s/%s/romfs", s->title, name) < (int)s->cap && plat_dir_exists(s->out);
-    return !s->found;
+    char p[2300];
+    if (kind != PLAT_FS_DIR || snprintf(p, sizeof p, "%s/%s/romfs", s->title, name) >= (int)sizeof p ||
+        !plat_dir_exists(p))
+        return 1;
+    if (!s->found) {
+        s->found = snprintf(s->out, s->cap, "%s", p) < (int)s->cap;
+    } else {
+        rt_log("mods: %s: left out %s; put each mod folder into mods on its own", s->mod, p);
+    }
+    return 1;
 }
-static int sub_root(const char *title, char *out, size_t cap) {
-    SubRoot s = {title, out, cap, 0};
+static int sub_root(const char *mod, const char *title, char *out, size_t cap) {
+    SubRoot s = {mod, title, out, cap, 0};
     plat_fs_list(title, sub_root_cb, &s);
     return s.found;
 }
@@ -131,7 +139,7 @@ static int aoc_cb(const char *name, int kind, uint64_t size, void *ctx) {
     if (snprintf(title, sizeof title, "%s/%s", w->folder, name) >= (int)sizeof title ||
         snprintf(root, sizeof root, "%s/romfs", title) >= (int)sizeof root)
         return 1;
-    if (!plat_dir_exists(root) && !sub_root(title, root, sizeof root)) return 1;
+    if (!plat_dir_exists(root) && !sub_root(m->name, title, root, sizeof root)) return 1;
     m->aoc[m->naoc].index = index;
     snprintf(m->aoc[m->naoc].root, sizeof m->aoc[m->naoc].root, "%s", root);
     m->naoc++;

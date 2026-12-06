@@ -879,6 +879,9 @@ static int mod_aoc_path(const char *path, char *out, size_t cap, int *is_dir) {
     if (!prompts && (!base || index == AOC_PORT_PACK)) return 0;
     for (int i = 1; i < AOC_MAX; i++)
         if (i != AOC_UNSEARCHED && mods_aoc_file(i, rel, out, cap, is_dir)) return 1;
+    // Only a file the game's RomFS lacks: one it has (stream/ music, voices, movies) a mod replaces there, the game
+    // reads it from rom: once no pack has it, and a pack's own copy (pack 99's streams) stays first, as on a Switch.
+    if (!base || romfs_game_file(rel)) return 0;
     return mods_aoc_file(MODS_BASE_ROMFS, rel, out, cap, is_dir);
 }
 

@@ -83,9 +83,10 @@ static const char *text_folder(const char *code) {
     return NULL;
 }
 
-// Whether an enabled mod brings the text of code: a bdat/<folder> folder in its base RomFS, which the game reads for a
-// language its archive lacks. Translation mods for the western Switch release ship Japanese this way (bdat/jp), and a
-// console, which does not filter the languages, runs them once set to Japanese.
+// Whether an enabled mod brings the text of code: a bdat/<folder> folder in its base RomFS or under an add-on content
+// title (the game asks every pack for its text files first), which the game reads for a language its archive lacks.
+// Translation mods for the western Switch release ship Japanese this way (bdat/jp), and a console, which does not
+// filter the languages, runs them once set to Japanese.
 static int mod_has_text(const char *code) {
     static const char *const folders[] = {"jp", "gb", "fr", "ge", "it", "sp", "cn", "kr", "tw"};
     static volatile int8_t seen[sizeof folders / sizeof *folders];   // 0 not looked, 1 no, 2 yes: mods are fixed at start
@@ -99,8 +100,12 @@ static int mod_has_text(const char *code) {
     for (int i = 0; i < mods_count() && !has; i++) {
         const ModInfo *m = mods_at(i);
         char dir[2200];
-        if (!m || !m->romfs[0] || !mods_started(i)) continue;
-        has = snprintf(dir, sizeof dir, "%s/bdat/%s", m->romfs, folder) < (int)sizeof dir && plat_dir_exists(dir);
+        if (!m || !mods_started(i)) continue;
+        for (int k = -1; k < m->naoc && !has; k++) {
+            const char *root = k < 0 ? m->romfs : m->aoc[k].root;
+            has = *root && snprintf(dir, sizeof dir, "%s/bdat/%s", root, folder) < (int)sizeof dir &&
+                  plat_dir_exists(dir);
+        }
     }
     if (has) rt_log("oe: an enabled mod brings the game's %s text (bdat/%s)", code, folder);
     seen[k] = (int8_t)(has ? 2 : 1);

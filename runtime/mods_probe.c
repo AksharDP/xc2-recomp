@@ -161,7 +161,7 @@ static void probe_title_folders(const char *root) {
     static const char *const files[] = {
         "0100e95004039002/romfs/bdat/gb/bf01030100_ms.bdat", "0100e95004039002/romfs/menu/image/a.wilay",
         "0100E95004038000/romfs/stream/bgm/x.nop", "0100E95004039009/notromfs/x.bin",
-        "0100E95004039006/Blade Pity/romfs/bdat/common.bdat", "Yuzu/0100E95004039003/Blade Pity/romfs/bdat/x.bdat",
+        "0100E95004039006/Blade Pity/romfs/bdat/common.bdat", "0100E95004039006/Other Mod/romfs/bdat/o.bdat", "Yuzu/0100E95004039003/Blade Pity/romfs/bdat/x.bdat",
         "Bare/romfs/bdat/gb/y_ms.bdat",
     };
     for (size_t i = 0; i < sizeof files / sizeof *files; i++) put(root, files[i]);
@@ -183,6 +183,7 @@ static void probe_title_folders(const char *root) {
         CHECK(aoc_is(6, "bdat/common.bdat", "0100E95004039006/Blade Pity/romfs/bdat/common.bdat") &&
                   aoc_is(3, "bdat/x.bdat", "Yuzu/0100E95004039003/Blade Pity/romfs/bdat/x.bdat"),
               "their files are their packs'");
+        CHECK(aoc_is(6, "bdat/o.bdat", NULL), "a second mod folder under one title folder is left out (logged)");
         CHECK(aoc_is(MODS_BASE_ROMFS, "bdat/gb/y_ms.bdat", "Bare/romfs/bdat/gb/y_ms.bdat") &&
                   aoc_is(MODS_BASE_ROMFS, "stream/bgm/x.nop", "0100E95004038000/romfs/stream/bgm/x.nop") &&
                   aoc_is(1, "bdat/gb/y_ms.bdat", NULL) && !bare->aoc_added && !bare->aoc_replaced,
