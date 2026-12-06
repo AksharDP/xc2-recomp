@@ -277,6 +277,23 @@ AR = UCRT / 'llvm-ar.exe' if WIN else on_path('llvm-ar')
 WINDRES = UCRT / 'windres.exe'   # runtime/xc2.rc: the manifest of xc2.exe
 TOOLCHAIN_BIN = None   # llvm-mingw bin directory, set by main() for --toolchain
 DEPS = None            # the deps directory of an llvm-mingw build
+
+
+def runtime_archiver():
+    """Find the archiver before compiling a runtime library. Its members are native objects, so GNU ar is suitable
+    when LLVM ar is absent. An explicit toolchain stays within that toolchain rather than using a host archiver."""
+    candidates = [AR]
+    if not TOOLCHAIN_BIN:
+        candidates.append(UCRT / 'ar.exe' if WIN else on_path('ar'))
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    searched = ', '.join(str(p) for p in candidates)
+    sys.exit(f'runtime archiver not found (checked {searched}): install llvm-ar'
+             + (' in the selected toolchain' if TOOLCHAIN_BIN else ' or GNU ar (binutils)')
+             + ' before building --make-runtime-lib (docs/building.md)')
+
+
 # tools/data/expected-<display version>.json for each build version name.
 DISPLAY_VERSIONS = {'v0': '1.0.0', 'v112': '1.1.2', 'v121': '1.2.1', 'v143': '1.4.3', 'v301': '3.0.1',
                     'v300jp': '3.0.0'}   # the Japanese release (tools/xc2_titles.py): expected-xc2-jp-3.0.0.json
@@ -1259,6 +1276,8 @@ def main():
         if not tool.is_file():
             sys.exit(f'{tool} not found: install ' + ('MSYS2 UCRT64 clang, lld and ninja' if WIN else 'clang, lld and ninja')
                      + ' (docs/building.md)')
+    if args.make_runtime_lib and not args.compile_only:
+        AR = runtime_archiver()
     use_cpu(args.cpu)
     cpus = os.cpu_count() or 1
     budget = min(MEM_BUDGET, int(total_ram() * 0.8))

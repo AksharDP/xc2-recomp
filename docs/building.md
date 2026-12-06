@@ -194,6 +194,11 @@ place of `xc2.exe`. `build_game.py` takes clang, lld and Ninja from PATH (or the
 `build_hactool.py` builds `hactool` with make. `tools/prepare_shaders.py` reads the shader list from
 `refs/MacNativeGames` at `origin/HEAD`, which must be the pinned commit with its history (the list format changed later).
 
+`--make-runtime-lib` checks for an archiver before compiling. It prefers `llvm-ar`, falling back to GNU `ar`
+from MSYS2 UCRT64 on Windows or PATH on Linux. The runtime library contains native objects; generated ThinLTO
+objects are linked separately. With an explicit `--toolchain`, install `llvm-ar` in that toolchain's `bin/`;
+the build does not substitute a host archiver. Executable builds and `--compile-only` do not require an archiver.
+
 Memory: on Windows the GPU imports guest memory and `GetWriteWatch` tracks the CPU's writes to it. On Linux,
 re-protecting imported memory invalidates the driver's userptr buffer on every submit (about 1.3 ms per 16 MiB on
 amdgpu), and importing pins the pages, which drops their write protection. Each CPU-visible pool therefore gets a
