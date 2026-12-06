@@ -14,7 +14,12 @@ XC2 Recomp loads the same mods as Switch emulators and Atmosphere: replaced game
    | `romfs\`, `exefs\`, `cheats\` | yuzu and Ryujinx mods (`load\<title id>\<mod>\` on the emulator) |
    | `atmosphere\contents\<title id>\romfs\` (also `exefs\`, `cheats\`) | mods for a Switch SD card |
    | `contents\<title id>\romfs\` or `<title id>\romfs\` | SD card mods unpacked one or two levels down |
+   | `<title id>\<mod name>\romfs\` | yuzu and Ryujinx mods for an add-on content title, as their `load` folder holds them |
    | `atmosphere\exefs_patches\<name>\*.ips` | Atmosphere IPS patches |
+
+   A mod's title id folder can also go straight into `mods`, named as it is: `mods\0100E95004039002\romfs\...` (or
+   `mods\0100E95004039002\<mod name>\romfs\...`) is a mod for add-on content pack 2. Archives often hold only that
+   folder, with instructions to copy it into `atmosphere\contents`.
 
 3. Start the game. The Mods tab lists each folder, its switch and what it changes.
 
@@ -73,8 +78,10 @@ Such a mod needs that pack installed: without it the game never asks the pack, a
 file of the button prompts (the `menu\image` layouts and the `bdat` text the setup lists in `prompts\manifest.tsv`).
 With no add-on content installed the port gives the game an empty pack of its own, numbered 98, to deliver the Xbox,
 PlayStation and keyboard prompts. It unlocks nothing, and the log shows it as `aoc: 0 add-on content present, and the
-port's empty pack for the button prompts`. A mod's copy of one of those files, under any pack's title, replaces the
-port's. Do not make a mod for title `0100E95004039062`: that number is the port's.
+port's empty pack for the button prompts`. A mod's copy of one of those files, under any pack's title or in its base
+`romfs\` folder, replaces the port's, even when the port's file is on an earlier pack than the mod's. A translation of
+`bdat\gb\common_ms.bdat` under pack 2, for example, replaces the port's copy that the game would otherwise take from
+pack 1. Do not make a mod for title `0100E95004039062`: that number is the port's.
 
 A mod's base `romfs\` folder works for files the game opens directly:
 
@@ -83,13 +90,17 @@ A mod's base `romfs\` folder works for files the game opens directly:
 - movies: `stream\movie\*.webm`
 - a full replacement of `bf2.arh` and `bf2.ard`
 
+Some mods are made to go under any installed add-on content title ("extract to `atmosphere\contents\{DLC_ID}\romfs`")
+and ship only a `romfs\` folder: name translations and button prompt sets, for example. Put such a folder in as it is,
+`mods\<mod>\romfs\`: when the game asks the packs for a file, the port gives it the mod's base `romfs\` copy, as the
+pack's title folder would. A mod's file under a pack's title goes before it. The port's own empty pack (98) takes
+these files only where it serves the button prompts, so with no add-on content installed such a mod still needs a pack,
+as on a Switch.
+
 A translation mod may bring the text of a language the installed game lacks, as `romfs\bdat\<folder>\` (`jp` for
 Japanese; the western release has none), and ask you to set the game to that language. The port offers a language only
 when the game files or an enabled mod have its text, so such a mod makes the language available: choose it in the menu
 or set `lang` in `xc2.ini` (`ja` for Japanese). The log then says `oe: an enabled mod brings the game's ja text`.
-
-The game never asks for something like `romfs\bdat\common.bdat` under the base title, so a file there does nothing. The
-emulators behave the same.
 
 A pack's mod files load only if you installed that pack. The setup installs every pack you give it. Upper and lower case
 in paths do not matter.

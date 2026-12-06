@@ -94,6 +94,8 @@ int mods_exefs_pending(void);   // those of them that are not built
 const char *mods_main_build_id(void);
 // The host file that add-on content pack index serves at its RomFS path rel (no leading '/'), from the highest enabled
 // mod that has one, into out; 0 when no mod has it. dir: rel names a folder some mod has files under (*is_dir = 1).
+// Index MODS_BASE_ROMFS looks in the enabled mods' base RomFS folders instead (fs_host.c mod_aoc_path).
+enum { MODS_BASE_ROMFS = 0 };   // no pack has index 0 (aoc_index)
 int mods_aoc_file(int index, const char *rel, char *out, size_t cap, int *is_dir);
 
 #ifdef __cplusplus

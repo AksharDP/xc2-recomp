@@ -153,6 +153,53 @@ static int aoc_is(int index, const char *rel, const char *tail) {
     return *tail ? !dir && ends_with(out, tail) : dir == 1;
 }
 
+// A third scan: mod folders named after a title id, as players put an SD card mod's <title id> folder into mods/ alone
+// (issue 97). An add-on content title's romfs serves that pack; the base title's stays the base RomFS.
+static void probe_title_folders(const char *root) {
+    remove_tree(root);
+    plat_file_mkdir_p(root);
+    static const char *const files[] = {
+        "0100e95004039002/romfs/bdat/gb/bf01030100_ms.bdat", "0100e95004039002/romfs/menu/image/a.wilay",
+        "0100E95004038000/romfs/stream/bgm/x.nop", "0100E95004039009/notromfs/x.bin",
+        "0100E95004039006/Blade Pity/romfs/bdat/common.bdat", "Yuzu/0100E95004039003/Blade Pity/romfs/bdat/x.bdat",
+        "Bare/romfs/bdat/gb/y_ms.bdat",
+    };
+    for (size_t i = 0; i < sizeof files / sizeof *files; i++) put(root, files[i]);
+    cfg_set("XC2_MODS_DIR", root);
+    cfg_set("XC2_MODS_ORDER", "");
+    cfg_set("XC2_MODS_DISABLED", "");
+    mods_rescan();
+    mods_scan();
+    ModInfo *pack2 = by_name("0100e95004039002"), *base = by_name("0100E95004038000");
+    ModInfo *none = by_name("0100E95004039009"), *pack6 = by_name("0100E95004039006"), *yuzu = by_name("Yuzu");
+    ModInfo *bare = by_name("Bare");
+    CHECK(mods_count() == 6 && pack2 && base && none && pack6 && yuzu && bare, "third scan: six mod folders");
+    if (pack2 && base && none && pack6 && yuzu && bare) {
+        CHECK(pack6->kind == MOD_AOC && pack6->naoc == 1 && pack6->aoc[0].index == 6 &&
+                  ends_with(pack6->aoc[0].root, "0100E95004039006/Blade Pity/romfs") &&
+                  yuzu->kind == MOD_AOC && yuzu->naoc == 1 && yuzu->aoc[0].index == 3 &&
+                  ends_with(yuzu->aoc[0].root, "Yuzu/0100E95004039003/Blade Pity/romfs"),
+              "the emulators' <title id>/<mod name>/romfs, as the mod folder or inside it");
+        CHECK(aoc_is(6, "bdat/common.bdat", "0100E95004039006/Blade Pity/romfs/bdat/common.bdat") &&
+                  aoc_is(3, "bdat/x.bdat", "Yuzu/0100E95004039003/Blade Pity/romfs/bdat/x.bdat"),
+              "their files are their packs'");
+        CHECK(aoc_is(MODS_BASE_ROMFS, "bdat/gb/y_ms.bdat", "Bare/romfs/bdat/gb/y_ms.bdat") &&
+                  aoc_is(MODS_BASE_ROMFS, "stream/bgm/x.nop", "0100E95004038000/romfs/stream/bgm/x.nop") &&
+                  aoc_is(1, "bdat/gb/y_ms.bdat", NULL) && !bare->aoc_added && !bare->aoc_replaced,
+              "base RomFS files are listed for fs_host.c's fallback only, not as a pack's");
+        CHECK(pack2->kind == MOD_AOC && pack2->problem == MOD_OK && !pack2->romfs[0] && pack2->naoc == 1 &&
+                  pack2->aoc[0].index == 2 && ends_with(pack2->aoc[0].root, "0100e95004039002/romfs"),
+              "a folder named after add-on content title ...9002 serves pack 2, not the base RomFS");
+        CHECK(aoc_is(2, "bdat/gb/bf01030100_ms.bdat", "0100e95004039002/romfs/bdat/gb/bf01030100_ms.bdat") &&
+                  aoc_is(2, "menu/image", "") && aoc_is(1, "bdat/gb/bf01030100_ms.bdat", NULL),
+              "its files are pack 2's only");
+        CHECK(base->kind == MOD_ROMFS && !base->naoc && ends_with(base->romfs, "0100E95004038000/romfs"),
+              "a folder named after the base title stays a base RomFS mod");
+        CHECK(none->problem == MOD_EMPTY && !none->naoc, "an add-on content title folder without romfs is empty");
+    }
+    remove_tree(root);
+}
+
 int probe_mods(void) {
     char root[1024];
     if (!plat_exe_path(root, sizeof root)) return 1;
@@ -252,6 +299,7 @@ int probe_mods(void) {
               "menu changes apply at the next start");
     }
     probe_data(root);
+    probe_title_folders(root);
     printf("mods: %s\n", fails ? "FAIL" : "ok");
     return fails ? 1 : 0;
 }

@@ -861,19 +861,30 @@ static int mod_aoc_path(const char *path, char *out, size_t cap, int *is_dir) {
     // which aoc_relative produces.
     char rel[PATH_CAP];
     if (!index || !aoc_relative(colon, rel, sizeof rel)) return 0;
-    if (index != AOC_PORT_PACK) return mods_aoc_file(index, rel, out, cap, is_dir);
-    // No mod is made for the port's pack, and a mod's other files need the pack they name. Only for a file the prompts
-    // would serve here, a mod's copy under any pack the game searches goes first, as it does with add-on content.
+    if (index != AOC_PORT_PACK && mods_aoc_file(index, rel, out, cap, is_dir)) return 1;
+    // A file the prompts serve answers the first pack the game asks, and the game stops at the first pack that has a
+    // file: a mod's copy under a later pack would never be read, where a Switch, without the port's file, reaches it
+    // (issue 97: a translation's bdat/gb/common_ms.bdat under pack 2, hidden by the prompts' copy on pack 1). For such a
+    // file, a mod's copy under any pack the game searches goes first, the lowest pack as the game would find it. No mod
+    // is made for the port's pack, so this is also its only way to a mod's file.
+    //
+    // A mod's base romfs file: mods made to go under any installed pack's title (JP name translations, button prompt
+    // sets: "atmosphere/contents/{DLC_ID}/romfs") ship a bare romfs folder, which a player puts into mods/<name>/romfs.
+    // The game never opens an archived file there (it reads bf2.ard), so such a file answers the packs too, below every
+    // mod's file for a pack: the first pack the game asks gets it, as it would have from the pack's title folder. The
+    // port's own pack takes it only where it serves the prompts: other files of such a mod may need a pack's data.
     char own[PATH_CAP];
-    if (!prompts_file(rel, own, sizeof own)) return 0;
+    int prompts = prompts_file(rel, own, sizeof own);
+    int base = mods_aoc_file(MODS_BASE_ROMFS, rel, own, sizeof own, is_dir);
+    if (!prompts && (!base || index == AOC_PORT_PACK)) return 0;
     for (int i = 1; i < AOC_MAX; i++)
         if (i != AOC_UNSEARCHED && mods_aoc_file(i, rel, out, cap, is_dir)) return 1;
-    return 0;
+    return mods_aoc_file(MODS_BASE_ROMFS, rel, out, cap, is_dir);
 }
 
 // The redrawn button prompt layout for an add-on content path (prompts.c prompts_file): the game asks every pack for
 // a menu file before its base archive. Into out the host file; 0 for another path or with the game's own prompts. A
-// mod's file for the same path wins (mod_aoc_path after it).
+// mod's file for the same path under any searched pack wins (mod_aoc_path after it).
 static int prompts_aoc_path(const char *path, char *out, size_t cap) {
     const char *colon = path ? strchr(path, ':') : NULL;
     if (!colon || colon[1] != '/') return 0;

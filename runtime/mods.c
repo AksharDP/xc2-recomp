@@ -4,15 +4,18 @@
 // One subfolder per mod, as emulators take them. The base RomFS root is the first of <mod>/romfs,
 // <mod>/atmosphere/contents/<title>/romfs, <mod>/contents/<title>/romfs and <mod>/<title>/romfs that exists; the ExeFS
 // and cheats folders likewise. An add-on content RomFS root is <title>/romfs for an add-on content title in any of
-// those three places (atmosphere/contents, contents, the mod folder itself). A mod is listed whatever it holds; what
-// the port cannot use is its problem, shown in the menu and logged, and never stops the start. romfs.c serves the base
-// RomFS files of the enabled mods and fs_host.c their add-on content files (mods_aoc_file), the top mod winning a path.
+// those three places (atmosphere/contents, contents, the mod folder itself), or the mod folder's own romfs when the
+// folder is named after an add-on content title (<title>/romfs moved into mods/ alone). A mod is listed whatever it
+// holds; what the port cannot use is its problem, shown in the menu and logged, and never stops the start. romfs.c
+// serves the base RomFS files of the enabled mods and fs_host.c their add-on content files (mods_aoc_file), the top mod
+// winning a path.
 //
 // Why add-on content: XC2 keeps its data in bf2.arh / bf2.ard and reads a file of that archive straight from bf2.ard,
 // without looking for a loose file in the RomFS. Before it does, it looks the file up in each add-on content pack
 // (aoc1:/bdat/common.bdat, ...). XC2 mods use that: X2plus, for one, ships bdat/ for 0100E95004039001 (pack 1). A
-// loose base RomFS file serves only paths the game opens as loose files (stream/, a few probed paths) and bf2.arh /
-// bf2.ard themselves.
+// loose base RomFS file serves the paths the game opens as loose files (stream/, a few probed paths) and bf2.arh /
+// bf2.ard themselves; the add-on content table lists it too (index MODS_BASE_ROMFS), as fs_host.c mod_aoc_path also
+// answers the packs with it, for mods made to go under any pack's title that ship a bare romfs folder.
 //
 // The order and the switches are xc2.ini keys (cfg.c): XC2_MODS_ORDER lists names top first, separated by '|' (a
 // Windows file name cannot hold '|'; a folder whose name does on Linux is listed as unusable); a folder it does not name
@@ -96,7 +99,24 @@ static int aoc_index(const char *name) {
     return v;
 }
 
-// The <title>/romfs folders of add-on content titles under folder (a place of mod m), added to m->aoc.
+// The first subfolder of title (by the listing's order) that holds a romfs folder, as <sub>/romfs into out; 0 none.
+// yuzu's and Ryujinx's own layout: load/<title id>/<mod name>/romfs, which mod archives copy for the emulators.
+typedef struct { const char *title; char *out; size_t cap; int found; } SubRoot;
+static int sub_root_cb(const char *name, int kind, uint64_t size, void *ctx) {
+    (void)size;
+    SubRoot *s = ctx;
+    if (kind != PLAT_FS_DIR) return 1;
+    s->found = snprintf(s->out, s->cap, "%s/%s/romfs", s->title, name) < (int)s->cap && plat_dir_exists(s->out);
+    return !s->found;
+}
+static int sub_root(const char *title, char *out, size_t cap) {
+    SubRoot s = {title, out, cap, 0};
+    plat_fs_list(title, sub_root_cb, &s);
+    return s.found;
+}
+
+// The <title>/romfs folders of add-on content titles under folder (a place of mod m), added to m->aoc; for a title
+// folder without romfs, the emulators' <title>/<mod name>/romfs (sub_root).
 typedef struct { ModInfo *m; const char *folder; } AocWalk;
 static int aoc_cb(const char *name, int kind, uint64_t size, void *ctx) {
     (void)size;
@@ -107,9 +127,11 @@ static int aoc_cb(const char *name, int kind, uint64_t size, void *ctx) {
     for (int k = 0; k < m->naoc; k++)
         if (m->aoc[k].index == index) return 1;   // an earlier place has this pack
     if (m->naoc == MOD_AOC_MAX) return 0;
-    char root[2048];
-    if (snprintf(root, sizeof root, "%s/%s/romfs", w->folder, name) >= (int)sizeof root || !plat_dir_exists(root))
+    char root[2048], title[2048];
+    if (snprintf(title, sizeof title, "%s/%s", w->folder, name) >= (int)sizeof title ||
+        snprintf(root, sizeof root, "%s/romfs", title) >= (int)sizeof root)
         return 1;
+    if (!plat_dir_exists(root) && !sub_root(title, root, sizeof root)) return 1;
     m->aoc[m->naoc].index = index;
     snprintf(m->aoc[m->naoc].root, sizeof m->aoc[m->naoc].root, "%s", root);
     m->naoc++;
@@ -417,6 +439,17 @@ static int scan_cb(const char *name, int kind, uint64_t size, void *ctx) {
     find_root(path, "exefs", m->exefs, sizeof m->exefs);
     find_root(path, "cheats", m->cheats, sizeof m->cheats);
     find_aoc(m, path);
+    // A mod folder named after an add-on content title: an SD card or emulator mod's <title id> folder put into mods/
+    // on its own, as players do when the archive wraps it in a folder named after the mod (issue 97, a PT-BR
+    // translation shipped as <name>/0100e95004039002/romfs/bdat/gb). Its romfs is that pack's, not the base game's:
+    // the game reads archived files from the packs only, so as base RomFS files they would never be read.
+    if (aoc_index(name)) {
+        AocWalk w = {m, dir};
+        aoc_cb(name, PLAT_FS_DIR, 0, &w);
+        char own[2200];
+        snprintf(own, sizeof own, "%s/romfs", path);
+        if (!strcmp(m->romfs, own)) m->romfs[0] = 0;
+    }
     if (m->romfs[0] && has_file(m->romfs)) m->kind |= MOD_ROMFS;
     if (m->exefs[0]) plat_fs_list(m->exefs, exefs_cb, &m->kind);
     if (m->cheats[0]) plat_fs_list(m->cheats, cheats_cb, &m->kind);
@@ -767,13 +800,24 @@ static int aoc_order(const void *a, const void *b) {
 
 static void aoc_build(void) {
     for (int i = 0; i < nmods; i++)
-        if (mods_started(i))
+        if (mods_started(i)) {
             for (int k = 0; k < mods[i].naoc; k++) aoc_tree(mods[i].aoc[k].index, i, mods[i].aoc[k].root, "");
+            if (mods[i].kind & MOD_ROMFS) aoc_tree(MODS_BASE_ROMFS, i, mods[i].romfs, "");
+        }
     if (!naoc_files) return;
     qsort(aoc_files, naoc_files, sizeof *aoc_files, aoc_order);
     size_t kept = 0;
     for (size_t k = 0; k < naoc_files; k++) {
         AocFile *f = &aoc_files[k], *w = kept ? &aoc_files[kept - 1] : NULL;
+        if (f->index == MODS_BASE_ROMFS) {   // romfs.c counts the base RomFS files and their overrides
+            if (w && w->index == f->index && !strcasecmp(w->rel, f->rel)) {
+                free(f->rel);
+                free(f->file);
+            } else {
+                aoc_files[kept++] = *f;
+            }
+            continue;
+        }
         if (w && w->index == f->index && !strcasecmp(w->rel, f->rel)) {
             ModInfo *m = &mods[f->mod];
             m->overridden++;
