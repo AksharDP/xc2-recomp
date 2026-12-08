@@ -372,7 +372,9 @@ site xc2wide main 833ca0 sha:fe8af182b35022d5 1e202820 bd40cd50 1e270171 0e311e1
 #   settled (+0xad bit 7) = cont and (settled or (near and far and not zone)) and not (tx is 0 and not recent) and not
 #           scaled
 # An unmarked container that is not under a tag passes
-#   no tag                  when scaled, or not settled, in (zone or cont) and not (near and outside the zone)
+#   no tag                  when scaled, or not settled and in (zone or cont) (when far, near and outside the zone
+#                           already sets settled; keeping ~near here made slow slides near 0 like Current Objective
+#                           tag their children with -s_max while |u| is 4..16)
 #   the tag and -s_max      when settled and in the zone (a gauge arriving at 0, a popup leaving across it, the
 #                           minimap's map scrolling past it)
 #   its decision as before  otherwise, which includes a pane's first draw, where a slider is still off the screen
@@ -414,7 +416,7 @@ site xc2wide main 833cd0 sha:a6b771a26f0b0bc5 1e210800 1e26024a 1200114a 4b0a016
 site xc2wide main 833cd4 sha:8088cd7442f89933 bc1b83a0 5ea0da94 0e391f18 0e791e9a 0e781e31 0e311f7b 0e7c1f7b 0ebb1e52
 site xc2wide main 833cd8 sha:f1ddea69110d31b8 bd415a60 0e331e52 0e7a1e52 0e7c1e52 1e26024b 1e2602ca 3300194b 3902b66b
 site xc2wide main 833cdc sha:23ff3f4710bceaac bd400521 13071d6b 1e270172 3941442a 5100054a 131f7d4a 1e2602ab 0a0b014a
-site xc2wide main 833ce0 sha:974b6d2a6830e64d 1e210801 1e270159 0eb81e73 0e721e73 0e711e73 0ebc1e73 0e391e73 0e321f18
+site xc2wide main 833ce0 sha:974b6d2a6830e64d 1e210801 1e270159 0eb81e73 0e721e73 0ebc1e73 0e391e73 0e321f18
 site xc2wide main 833ce4 sha:5fc844bbf739a628 bc1bc3a1 0e391f18 1e26026a 0a2a01ad 1e26030a 0a2a018c 1e2602eb 0a0a016b
 site xc2wide main 833ce8 sha:d4b2ebb057929c01 bd415e60 2a0b018c 1e2602ab 2a2b014a 528014ab 0a0b014a 2a0a01ad 0e391fde
 site xc2wide main 833cec sha:95d5d85f548d40f7 bd400921 1e2603ca 0a2a018c 528014ab 0a0a016b 2a0b01ad f940066a d100054b
