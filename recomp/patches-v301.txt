@@ -235,6 +235,21 @@ site xc2res main 328d88 sha:52c6f9deb191e017 5280a000
 site xc2res main 328d98 sha:7a9b8cb2e9b8523b 52805a00
 site xc2res main 329110 sha:447542af428abcce 5280a000
 site xc2res main 329120 sha:89126e7f267c2d70 52805a00
+# The effect library's radial blur (main+0x85c39c, the zoom blur of fast cutscene and battle moves, issue 321) draws
+# its rectangles through main+0x85a5ac, which takes them in the target's pixels and divides by the target's size
+# (+0x550 width, +0x554 height of [x19+0x258]). The blur's own rectangles come from constants for a 1280x720 frame: the
+# centre (640, 360 or an effect's point in the same units), the frame's width and height (1280.0, 720.0, kept at
+# sp+0x18 and sp+0x10) and the spread per step (128.0 and 72.0, a tenth of each, at sp+0xc and sp+8). On a larger
+# frame the five zooming copies covered only the top-left 1280x720 and the scene showed in tiles there (two by two at
+# 2560x1440). The frame's size is the target's instead, and the centre and the spread are scaled by target / 1280 (s3)
+# and target / 720 (s4); the centre's texture coordinates (centre / size) stay the same. x8 is loaded again by the adrp
+# after each of the first two sites, and s1 at both by the next site's load; s3 and s4 are free from the first site
+# to the loop, which calls main+0x8b2a30 before it reads anything else. s9 and s11 hold the centre across the calls
+# before the first site (d8-d15 are kept by callees).
+site xc2res main 85c6c4 sha:68ccd6d52bc8b49e bd479101 f9412e68 bd455100 7e21d800 1e211803 1e23096b
+site xc2res main 85c6d8 sha:3509a58984649ac6 bd479501 f9412e68 bd455500 7e21d800 1e211804 1e240929
+site xc2res main 85c6e0 sha:4bebb6da4da4f7c4 bd46ad01 1e230821
+site xc2res main 85c6f4 sha:e3b088b6ef72152d bd479901 1e240821
 
 # xc2wide (XC2_HUD_CENTER, resolution.c): the interface in the middle of a game resolution wider than 16:9 (21:9,
 # 32:9). The layout library fits its 1280x720 design to the frame by the smaller of width / 1280 and height / 720 (the
