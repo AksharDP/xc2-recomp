@@ -441,6 +441,10 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_PICTURE_FIT_KEEP] = "保持比例（黑边）", [UI_MENU_PICTURE_FIT_STRETCH] = "拉伸填满",
     [UI_MENU_SHARPNESS] = "FSR 锐度",
     [UI_MENU_SHARPNESS_DESC] = "AMD FSR 1 放大后的锐化强度；设为 0 则关闭锐化。",
+    [UI_MENU_GAME_TAA] = "游戏时间性抗锯齿",
+    [UI_MENU_GAME_TAA_DESC] = "重启后生效。关闭后将移除镜头抖动，并跳过游戏自身的时间性解析；关闭期间无法使用 AMD FSR 时间性放大与帧生成。FSR 窗口放大、FSR 锐化与游戏锐化各自独立控制。",
+    [UI_MENU_NO_GAME_SHARPEN] = "禁用游戏锐化",
+    [UI_MENU_NO_GAME_SHARPEN_DESC] = "重启后生效。使用游戏未锐化的着色器变体。FSR 锐化另有独立滑块。适用于欧美版 3.0.1 与日版 3.0.0。",
     [UI_MENU_FSR3] = "AMD FSR 超分",
     [UI_MENU_FSR3_DESC] = "使用 AMD FSR 替代游戏原版的时间抗锯齿与分辨率缩放，将较低的 3D 渲染比例高质量放大至游戏分辨率。“开启”下方会显示 FSR 是否正在运行及其版本。",
     [UI_MENU_FSR_VERSION] = "FSR 版本",
@@ -696,6 +700,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_OV_FMT_FSR] = "AMD FSR 1，锐度 %d%%", [UI_MENU_OV_SCALE_NONE] = "无 (1:1)",
     [UI_MENU_OV_SCALE_BILINEAR] = "双线性",
     [UI_MENU_OV_FMT_UPSCALER] = "AMD FSR %s", [UI_MENU_OV_UPSCALE_GAME] = "游戏 (TAA)",
+    [UI_MENU_OV_UPSCALE_NO_TAA] = "游戏 (关闭 TAA)",
     [UI_MENU_OV_UPSCALE_NO_FSR] = "游戏：FSR 不可用", [UI_MENU_OV_UPSCALE_IDLE] = "游戏：FSR 未运行",
 };
 
@@ -749,6 +754,10 @@ static const char *const text_zh_hant[UI_TEXT_COUNT] = {
     [UI_MENU_PICTURE_FIT_KEEP] = "保持比例（黑邊）", [UI_MENU_PICTURE_FIT_STRETCH] = "延展填滿",
     [UI_MENU_SHARPNESS] = "FSR 銳利度",
     [UI_MENU_SHARPNESS_DESC] = "AMD FSR 1 縮放後的銳化程度；設為 0 表示關閉。",
+    [UI_MENU_GAME_TAA] = "遊戲時間性反鋸齒",
+    [UI_MENU_GAME_TAA_DESC] = "重新啟動後生效。關閉後將移除鏡頭抖動，並跳過遊戲自身的時間性解析；關閉期間無法使用 AMD FSR 時間性升頻與影格生成。FSR 視窗縮放、FSR 銳化與遊戲銳化各有獨立控制。",
+    [UI_MENU_NO_GAME_SHARPEN] = "停用遊戲銳化",
+    [UI_MENU_NO_GAME_SHARPEN_DESC] = "重新啟動後生效。使用遊戲未銳化的著色器變體。FSR 銳化另有獨立滑桿。支援歐美版 3.0.1 與日版 3.0.0。",
     [UI_MENU_FSR3] = "AMD FSR 升頻",
     [UI_MENU_FSR3_DESC] = "以 AMD FSR 取代遊戲原本的時間反鋸齒與縮放，將較低的 3D 算繪比例升頻至遊戲解析度。「開啟」下方會顯示 FSR 是否正在執行及其版本。",
     [UI_MENU_FSR_VERSION] = "FSR 版本",
@@ -1004,6 +1013,7 @@ static const char *const text_zh_hant[UI_TEXT_COUNT] = {
     [UI_MENU_OV_FMT_FSR] = "AMD FSR 1，銳利度 %d%%", [UI_MENU_OV_SCALE_NONE] = "無 (1:1)",
     [UI_MENU_OV_SCALE_BILINEAR] = "雙線性",
     [UI_MENU_OV_FMT_UPSCALER] = "AMD FSR %s", [UI_MENU_OV_UPSCALE_GAME] = "遊戲 (TAA)",
+    [UI_MENU_OV_UPSCALE_NO_TAA] = "遊戲 (關閉 TAA)",
     [UI_MENU_OV_UPSCALE_NO_FSR] = "遊戲：FSR 無法使用", [UI_MENU_OV_UPSCALE_IDLE] = "遊戲：FSR 未執行",
 };
 
