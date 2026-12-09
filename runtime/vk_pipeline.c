@@ -452,19 +452,8 @@ static int format_type(VkFormat f) {
     }
 }
 
-// Optimal-tiling (o = 1) or buffer (o = 0) features of a core format, cached.
-static VkFormatFeatureFlags format_features(VkFormat f, int optimal) {
-    static VkFormatFeatureFlags known[2][256];
-    static uint8_t have[2][256];
-    VkCtx *c = vk_ctx();
-    if (!c) return 0;
-    if ((unsigned)f < 256 && have[optimal][f]) return known[optimal][f];
-    VkFormatProperties p;
-    vkGetPhysicalDeviceFormatProperties(c->phys, f, &p);
-    VkFormatFeatureFlags r = optimal ? p.optimalTilingFeatures : p.bufferFeatures;
-    if ((unsigned)f < 256) known[optimal][f] = r, have[optimal][f] = 1;
-    return r;
-}
+// Optimal-tiling (o = 1) or buffer (o = 0) features of a core format, cached (vk_formats.c's shared cache).
+static VkFormatFeatureFlags format_features(VkFormat f, int optimal) { return vk_format_features(f, optimal); }
 
 // Vertex attribute formats by NVNformat (LAS Recomp exec.c vertex_format; MNG nvn_mtl.m vfmt for the XCX additions).
 typedef struct { VkFormat vk; uint8_t type; } VtxFmt;
@@ -2518,6 +2507,7 @@ static VkPipeline graphics(const VkPipeState *s, const VkPipeInfo **info, int as
     if (wait) {
         perf_count(PERF_CNT_PIPE_SKIP);
         if (pending) *pending = 1;
+        if (info && p) *info = &p->info;   // publish the building entry: the draw-side pipe memo retains it
         return VK_NULL_HANDLE;
     }
     if (!p) return VK_NULL_HANDLE;
