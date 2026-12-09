@@ -353,11 +353,17 @@ void plat_wait_ns(uint64_t ns) {
     else Sleep((DWORD)((ns + 999999) / 1000000));
 }
 
-void plat_sleep_ns(uint64_t ns) {
-    uint64_t end = plat_now_ns() + ns;
-    if (ns > PLAT_SPIN_NS) plat_wait_ns(ns - PLAT_SPIN_NS);
-    while (plat_now_ns() < end) SwitchToThread();
+void plat_sleep_until(uint64_t at) {
+    for (;;) {
+        uint64_t now = plat_now_ns();
+        if (now >= at) return;
+        uint64_t rem = at - now;
+        if (rem > 2000000) plat_wait_ns(rem - PLAT_SPIN_NS);   // the high-resolution timer where available; its Sleep fallback rounds up to whole ms, the loop rechecks
+        else SwitchToThread();
+    }
 }
+
+void plat_sleep_ns(uint64_t ns) { plat_sleep_until(plat_now_ns() + ns); }
 
 void plat_sleep_ms(uint32_t ms) { Sleep(ms); }
 

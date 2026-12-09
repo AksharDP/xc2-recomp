@@ -496,15 +496,16 @@ int plat_no_power_throttling(void) { return 0; }   // Linux has no per-process p
 // yielding so the deadline is met closely, as on Windows.
 #define PLAT_SPIN_NS 100000u
 
-void plat_sleep_ns(uint64_t ns) {
-    uint64_t end = plat_now_ns() + ns;
-    if (ns > PLAT_SPIN_NS) {
-        uint64_t at = end - PLAT_SPIN_NS;
-        struct timespec ts = {(time_t)(at / 1000000000u), (long)(at % 1000000000u)};
+void plat_sleep_until(uint64_t at) {
+    if (at > PLAT_SPIN_NS) {
+        uint64_t t = at - PLAT_SPIN_NS;
+        struct timespec ts = {(time_t)(t / 1000000000u), (long)(t % 1000000000u)};
         while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR) {}
     }
-    while (plat_now_ns() < end) sched_yield();
+    while (plat_now_ns() < at) sched_yield();
 }
+
+void plat_sleep_ns(uint64_t ns) { plat_sleep_until(plat_now_ns() + ns); }
 
 void plat_wait_ns(uint64_t ns) {
     struct timespec ts = {(time_t)(ns / 1000000000u), (long)(ns % 1000000000u)};

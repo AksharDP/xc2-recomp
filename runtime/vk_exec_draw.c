@@ -2378,8 +2378,9 @@ static void bind_pipeline(VkExec *ex, VkPipelineBindPoint bp, VkPipeline p) {
     ex->recorded++;
     B.pipe[k] = p;
     // Dynamic state is not re-emitted here: every graphics pipeline is created with the same dynamic-state
-    // list (vk_pipeline.c P.dyn), so the values survive the bind and the memcmp in prepare_draw_once alone
-    // decides whether set_dynamic runs. (A new command buffer still starts with st_valid clear.)
+    // list (the P.dyn built in ensure_init, vk_pipeline.c), so the values survive the bind and the memcmp in
+    // prepare_draw_once alone decides whether vk_pipeline_set_dynamic runs. (A new command buffer still
+    // starts with st_valid clear.)
 }
 
 static void record_fixed(VkExec *ex) {

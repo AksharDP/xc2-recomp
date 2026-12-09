@@ -4,6 +4,7 @@
 // synchronization SVCs (kernel.c), IPC (ipc.c), memory (memory.c), Break, OutputDebugString, GetInfo and ExitProcess. The 21 SVCs
 // XCX has but never reaches on MNG's boot path stop with a named fatal, the caller and the guest backtrace.
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "fs.h"
@@ -19,33 +20,35 @@
 #define PERM_RW 3u
 #define PROGRAM_ID rt_title_id   // the release's application id (host.h)
 
-// SVCs are counted per guest thread, as hostfn.c counts host calls: one shared counter moved its cache line
-// between cores on every SVC. A cell is never freed, so the sum stays exact after threads exit.
-typedef struct SvcCell { uint64_t n; struct SvcCell *next; } SvcCell;
-static SvcCell *svc_cells;
-static PlatMutex svc_cells_lock = PLAT_MUTEX_INIT;
-static _Thread_local SvcCell *my_svc_cell;
+// SVCs are counted per thread in a fixed cell table (the count_call pattern in hostfn.c, summed by
+// hostfn_calls there): one shared counter moved its cache line between cores on every SVC. Cells are
+// claimed once per thread and never freed (the sum stays exact after threads exit, as kernel_probe
+// relies on); threads past the table fold into one overflow counter, so memory and the rt_stats scan
+// stay bounded however many threads the process creates over its lifetime.
+#define SVC_CELL_MAX 1024
+typedef struct SvcCell { uint64_t n; char pad[56]; } SvcCell;   // one cell per cache line
+static SvcCell svc_cells[SVC_CELL_MAX];
+static uint64_t svc_overflow;
+static int svc_next;   // claimed slots (atomic)
+static _Thread_local int my_svc_slot = -1;
 
 static void svc_count(void) {
-    SvcCell *c = my_svc_cell;
-    if (__builtin_expect(!c, 0)) {
-        c = calloc(1, sizeof *c);
-        if (!c) rt_fatal("svc: no memory for a call counter");
-        plat_mutex_lock(&svc_cells_lock);
-        c->next = svc_cells, svc_cells = c;
-        plat_mutex_unlock(&svc_cells_lock);
-        my_svc_cell = c;
+    int i = my_svc_slot;
+    if (__builtin_expect(i < 0, 0)) {
+        i = __atomic_fetch_add(&svc_next, 1, __ATOMIC_RELAXED);
+        my_svc_slot = i;
     }
-    __atomic_store_n(&c->n, __atomic_load_n(&c->n, __ATOMIC_RELAXED) + 1, __ATOMIC_RELAXED);
+    if (i < SVC_CELL_MAX) __atomic_store_n(&svc_cells[i].n, __atomic_load_n(&svc_cells[i].n, __ATOMIC_RELAXED) + 1, __ATOMIC_RELAXED);
+    else __atomic_fetch_add(&svc_overflow, 1, __ATOMIC_RELAXED);
 }
 
 void (*volatile svc_test_exit_hook)(unsigned code);
 
 RtStats rt_stats(void) {
-    uint64_t n = 0;
-    plat_mutex_lock(&svc_cells_lock);
-    for (SvcCell *c = svc_cells; c; c = c->next) n += __atomic_load_n(&c->n, __ATOMIC_RELAXED);
-    plat_mutex_unlock(&svc_cells_lock);
+    uint64_t n = __atomic_load_n(&svc_overflow, __ATOMIC_RELAXED);
+    int used = __atomic_load_n(&svc_next, __ATOMIC_RELAXED);
+    if (used > SVC_CELL_MAX) used = SVC_CELL_MAX;
+    for (int i = 0; i < used; i++) n += __atomic_load_n(&svc_cells[i].n, __ATOMIC_RELAXED);
     return (RtStats){n, kern_threads_created(), hostfn_calls()};
 }
 
@@ -159,7 +162,7 @@ static void get_info(Cpu *c, uint64_t pc) {
 static void svc_body(Cpu *c, uint32_t imm, uint64_t pc);
 
 void rt_svc(Cpu *c, uint32_t imm, uint64_t pc) {
-    if (__builtin_expect(c->thread && kern_preempt_pending(c->thread), 0)) kern_checkpoint();   // the checkpoint no-ops without a pending preempt; dispatch gates the same way
+    if (__builtin_expect(c->thread && kern_preempt_pending(c->thread), 0)) kern_checkpoint();   // the checkpoint no-ops without a pending preempt; rt_dispatch (dispatch.c) gates the same way
     if (__builtin_expect(!kern_host_track || !c->thread, 1)) {
         svc_body(c, imm, pc);
         return;

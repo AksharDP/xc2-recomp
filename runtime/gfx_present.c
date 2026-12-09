@@ -90,9 +90,11 @@ static volatile int32_t g_rate_mhz;   // millihertz, 0 unknown
 
 void gfx_window_set_refresh(double hz) {
     int32_t mhz = (int32_t)(hz * 1000 + 0.5);
-    if (mhz <= 0 && plat_cas32(&g_rate_mhz, 0, 0) != 0) return;   // a transient unknown read keeps the last measured rate
+    if (mhz <= 0) return;   // unknown: keep the last measured rate (a monitor change clears it first, gfx_window_refresh_clear)
     if (plat_xchg32(&g_rate_mhz, mhz) != mhz) rt_log("gfx: monitor refresh rate %.3f Hz", hz);
 }
+
+void gfx_window_refresh_clear(void) { plat_xchg32(&g_rate_mhz, 0); }   // the display changed: the stored rate is another monitor's (or mode's) until re-measured
 
 double gfx_window_refresh_hz(void) { return plat_cas32(&g_rate_mhz, 0, 0) / 1000.0; }
 

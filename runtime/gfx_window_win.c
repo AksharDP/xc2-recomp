@@ -162,6 +162,7 @@ static double monitor_rate_hz(HMONITOR mon) {
 static void refresh_rate_update(HWND h, int force) {
     HMONITOR mon = MonitorFromWindow(h, MONITOR_DEFAULTTOPRIMARY);
     if (!force && mon == g_rate_mon) return;
+    if (mon != g_rate_mon) gfx_window_refresh_clear();   // another monitor's rate must not stand in for this one's if the query fails
     g_rate_mon = mon;
     gfx_window_set_refresh(monitor_rate_hz(mon));
 }

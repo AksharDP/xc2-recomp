@@ -215,11 +215,11 @@ static void completion_main(void *arg) {
             plat_mutex_lock(&st_lock);
         }
         if (reached > done) {
+            __atomic_store_n(&done, reached, __ATOMIC_RELEASE);   // publish first: vk_mem_collect reads vk_sync_fence_done, so collecting before this left the newest batch for a later pass
+            plat_cond_broadcast(&cv_done);
             plat_mutex_unlock(&st_lock);
             vk_mem_collect();
             plat_mutex_lock(&st_lock);
-            __atomic_store_n(&done, reached, __ATOMIC_RELEASE);
-            plat_cond_broadcast(&cv_done);
         }
     }
     plat_mutex_unlock(&st_lock);

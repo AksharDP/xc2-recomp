@@ -100,6 +100,7 @@ static inline uint64_t plat_scaled(PlatScale s, uint64_t t) {
     return t * s.q + (uint64_t)(((unsigned __int128)t * s.f) >> 64);
 }
 void plat_sleep_ns(uint64_t ns);          // returns no earlier than ns later; overshoot well under 1 ms
+void plat_sleep_until(uint64_t abstime_ns);   // plat_sleep_ns to an absolute (plat_now_ns) deadline: a deschedule before the call cannot add a full interval
 // Sleeps about ns on the OS's high-resolution timer without spinning: wakes up to PLAT_WAIT_LATE_NS late, never early.
 void plat_wait_ns(uint64_t ns);
 #ifdef _WIN32
