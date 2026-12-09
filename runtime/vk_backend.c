@@ -694,7 +694,7 @@ static void flight_bound(void) {
 static uint64_t vk_be_submit(const uint64_t *handles, int n) {
     vk_sync_start();
     plat_mutex_lock(&cap_lock);
-    void *mcap = n ? vk_mem_capture() : NULL, *ucap = n ? vk_usnap_capture(handles, n) : NULL;
+    void *mcap = n ? vk_mem_capture() : NULL, *ucap = n ? vk_usnap_capture(mcap, handles, n) : NULL;
     if (!gfx_replay_async()) {
         if (n) vk_exec_captures(mcap, ucap);
         uint64_t f = submit_sync(handles, n);

@@ -1558,7 +1558,6 @@ typedef struct MCap {
 } MCap;
 static MCap *cur;                      // replay: the capture of the submission being recorded, until its prologue
 static int cur_have;
-static MCap *last_mcap;                // submitting thread (cap_lock): the capture just taken, for vk_mem_staged_find
 static volatile uint64_t m_live_fence; // the newest submission that read guest memory for a mirror after its submit call
 static PlatMutex cap_lock = PLAT_MUTEX_INIT;   // vk_mem_capture's range list
 static MRange *cr;
@@ -2167,15 +2166,17 @@ void *vk_mem_capture(void) {
     macc.captures++, macc.cap_pools += pools, macc.cap_queries += q, macc.cap_qbytes += qb, macc.cap_t += qpc() - t0;
     plat_mutex_unlock(&mirror_stat_lock);
     perf_span(PERF_SPAN_CAPTURE, span0);
-    last_mcap = cap;   // the submit call's uniform capture follows under the same cap_lock (vk_be_submit)
     return cap;
 }
 
-// 1 when [addr, addr+size) lies wholly in the last capture's staged ranges: its bytes are already copied in
+// 1 when [addr, addr+size) lies wholly in the given capture's staged ranges: its bytes are already copied in
 // the staging arena at *off in *buf (map: the arena's host mapping). The arena lives until that capture
 // completes, like a usnap arena, and its buffers carry UNIFORM_BUFFER_BIT (stage_get) for exactly this reuse.
-int vk_mem_staged_find(uint64_t addr, uint64_t size, VkBuffer *buf, VkDeviceSize *off, const uint8_t **map) {
-    MCap *cap = last_mcap;
+// The capture is passed in (vk_usnap_capture of the same submission), never a shared "last" one: two
+// submitting threads' captures must not cross.
+int vk_mem_staged_find(const void *capv, uint64_t addr, uint64_t size, VkBuffer *buf, VkDeviceSize *off,
+                       const uint8_t **map) {
+    MCap *cap = (MCap *)capv;
     if (!cap || !cap->st || cap->shadow) return 0;
     for (int i = 0; i < cap->n; i++) {
         const CRange *r = &cap->c[i];
@@ -3424,7 +3425,8 @@ void vk_defer_buffer(VkBuffer buf, VmaAllocation alloc) {
     if (buf) defer(DEAD_BUFFER_VMA, (uint64_t)(uintptr_t)buf, alloc);
 }
 
-// An ASTC decode scratch: retired like other deferred buffers, then returned to vk_astc.c's pool (or destroyed).
+// An ASTC decode scratch: retired like other deferred buffers, then returned to runtime/vk_astc.c's pool
+// (vk_astc_scratch_return) or destroyed.
 void vk_defer_astc_scratch(VkBuffer buf, VmaAllocation alloc, VkDeviceSize size) {
     if (!buf) return;
     plat_once(&cmd_once, cmd_init, NULL);

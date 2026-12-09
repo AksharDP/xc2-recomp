@@ -9,7 +9,7 @@
 // The decode is recorded into the upload batch (vk_memory.c) in chunks of at most 32 MiB of texels: a chunk's raw
 // blocks go from staging to a device-local scratch buffer, its dispatches write RGBA8 texels behind them, and a
 // buffer-to-image copy puts them into the image; the next chunk reuses the scratch after a barrier. Scratch
-// buffers are pooled by size and returned at the batch's retirement (vk_defer_astc_scratch).
+// buffers are pooled by size and returned at the batch's retirement (runtime/vk_memory.c vk_defer_astc_scratch).
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -122,7 +122,8 @@ static int astc_npooled;
 static uint64_t astc_pooled_bytes;
 static int astc_pool_dead;          // vk_astc_release ran: returns destroy instead of pooling
 
-static int astc_scratch_get(VkDeviceSize need, VkBuffer *buf, VmaAllocation *alloc) {
+// *have: the buffer's actual size (a pooled one can be larger than need; the pool accounts by it).
+static int astc_scratch_get(VkDeviceSize need, VkBuffer *buf, VmaAllocation *alloc, VkDeviceSize *have) {
     VkCtx *c = vk_ctx();
     plat_mutex_lock(&g_lock);
     AstcScratch **best = NULL;
@@ -131,11 +132,12 @@ static int astc_scratch_get(VkDeviceSize need, VkBuffer *buf, VmaAllocation *all
     if (best) {
         AstcScratch *s = *best;
         *best = s->next, astc_npooled--, astc_pooled_bytes -= s->size;
-        *buf = s->buf, *alloc = s->alloc;
+        *buf = s->buf, *alloc = s->alloc, *have = s->size;
         free(s);
         plat_mutex_unlock(&g_lock);
         return 1;
     }
+    *have = need;
     plat_mutex_unlock(&g_lock);
     VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = need,
                              .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
@@ -423,7 +425,6 @@ static VkDeviceSize region_in(const VkAstcRegion *r, uint32_t bw, uint32_t bh) {
 int vk_astc_record(VkCommandBuffer cb, VkBuffer src, VkDeviceSize src_size, const VkAstcRegion *rg, int n, uint32_t bw,
                    uint32_t bh, int srgb, VkImage img, VkImageAspectFlags aspect, VkBuffer readback) {
     static volatile int32_t n_fail;
-    (void)src_size;
     VkCtx *c = vk_ctx();
     if (!c || !vk_astc_gpu() || bw < 4 || bh < 4 || bw > 12 || bh > 12) return 0;
     plat_mutex_lock_shared(&g_lock);
@@ -434,6 +435,12 @@ int vk_astc_record(VkCommandBuffer cb, VkBuffer src, VkDeviceSize src_size, cons
     VkDeviceSize out_total = 0, cap_in = 0, cap_out = 0, ci = 0, co = 0;
     for (int i = 0; i < n; i++) {
         VkDeviceSize o = region_out(&rg[i]), b = region_in(&rg[i], bw, bh);
+        if (rg[i].src + b > src_size) {   // a region past the declared source range must not be read from
+            if (plat_inc32(&n_fail) <= 16)
+                rt_log("vk: ASTC region %d at %#llx+%llu is past the %#llx-byte source: texture left undecoded", i,
+                       (unsigned long long)rg[i].src, (unsigned long long)b, (unsigned long long)src_size);
+            return 0;
+        }
         if (co && co + o > CHUNK_OUT) ci = co = 0;
         ci += b, co += o, out_total += o;
         if (ci > cap_in) cap_in = ci;
@@ -444,7 +451,8 @@ int vk_astc_record(VkCommandBuffer cb, VkBuffer src, VkDeviceSize src_size, cons
     if (al > 1) cap_in = (cap_in + al - 1) / al * al;
     VkBuffer sb;
     VmaAllocation sa;
-    if (!astc_scratch_get(cap_in + cap_out, &sb, &sa)) {
+    VkDeviceSize have;
+    if (!astc_scratch_get(cap_in + cap_out, &sb, &sa, &have)) {
         if (plat_inc32(&n_fail) <= 16)
             rt_log("vk: ASTC scratch buffer of %llu bytes failed: texture left undecoded",
                    (unsigned long long)(cap_in + cap_out));
@@ -567,7 +575,7 @@ int vk_astc_record(VkCommandBuffer cb, VkBuffer src, VkDeviceSize src_size, cons
         vk_astc_time_summary();
     }
     n_dispatch += (uint64_t)n;
-    vk_defer_astc_scratch(sb, sa, cap_in + cap_out);
+    vk_defer_astc_scratch(sb, sa, have);   // the pool accounts the buffer it actually retained
     return 1;
 }
 

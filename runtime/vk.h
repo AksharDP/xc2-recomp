@@ -253,13 +253,14 @@ void vk_mem_dirty_submit(void);                   // vk_sync_submit, under its l
 // vk_mem_capture copies the pages of the mirrors the CPU wrote since the last capture; vk_usnap_capture the uniform
 // ranges the submission binds. Each is owned by the replay from then on (begin), or freed with *_drop.
 void *vk_mem_capture(void);
-int vk_mem_staged_find(uint64_t addr, uint64_t size, VkBuffer *buf, VkDeviceSize *off, const uint8_t **map);   // in the last capture's staging arena
+int vk_mem_staged_find(const void *cap, uint64_t addr, uint64_t size, VkBuffer *buf, VkDeviceSize *off,
+                       const uint8_t **map);   // in that capture's staging arena (cap: a vk_mem_capture result)
 // Replay recording (vk_memory.c vk_mem_record_pages): the readable committed pages of [lo, hi) written since generation
 // since, one call of page per page in address order; returns the generation to pass next time.
 uint32_t vk_mem_record_pages(uint32_t since, uint64_t lo, uint64_t hi, void (*page)(void *ctx, uint64_t addr), void *ctx);
 void vk_mem_capture_drop(void *cap);
 void vk_mem_capture_hold(int on);   // replay_rec.c: a capture holds freezing off (every frozen region thawed) while it runs
-void *vk_usnap_capture(const uint64_t *handles, int n);
+void *vk_usnap_capture(void *mcap, const uint64_t *handles, int n);   // mcap: this submission's vk_mem_capture result (or NULL)
 void vk_usnap_capture_drop(void *cap);
 // The programs (prog_t pointers) a captured submission's replay may read: the one bound when it starts and those it
 // binds, sorted and distinct, into *out (owned by the capture); -1 when not known (no capture, or a walk cut short).

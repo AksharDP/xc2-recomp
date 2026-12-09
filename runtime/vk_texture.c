@@ -790,8 +790,8 @@ static void upload_m(Tex *e, const uint8_t *mask) {
     int checked = 0;
     if (agpu) {
         uint64_t a0 = perf_begin();
-        checked = vk_astc_record(cb, sb, total, ar, (int)n, e->f.astc_bw, e->f.astc_bh, e->f.astc_srgb, e->pub.image,
-                                 e->pub.aspect, rbuf);
+        checked = vk_astc_record(cb, sb, total + stg_off, ar, (int)n, e->f.astc_bw, e->f.astc_bh, e->f.astc_srgb,
+                                 e->pub.image, e->pub.aspect, rbuf);   // the regions name arena offsets: the range includes stg_off
         perf_end(PERF_ASTC, a0);
         if (!checked)
             log_limited(&n_undecoded, "ASTC texture %#llx (fmt %#x %ux%u) not decoded on the GPU: left as it was",
@@ -805,6 +805,7 @@ static void upload_m(Tex *e, const uint8_t *mask) {
         vk_upload_flush(1);
         if (checked) {
             vmaInvalidateAllocation(vk_ctx()->vma, ralloc, 0, VK_WHOLE_SIZE);
+            for (uint32_t i = 0; i < n; i++) ar[i].src -= stg_off;   // raw_copy starts at the allocation, not the arena
             astc_check(e, raw_copy, ar, (int)n, rmap);
         }
         vmaDestroyBuffer(vk_ctx()->vma, rbuf, ralloc);
@@ -873,15 +874,21 @@ static int level_mask(Tex *e, int snap, uint8_t *mask) {
         uint64_t hi = lv + 1 < levels ? nvn_tex_level_offset(d, lv + 1) : ls;
         if (hi <= lo) hi = ls;   // linear textures report offset 0
         uint32_t now = e->lwgen[lv];
+        uint32_t first_now = UINT32_MAX;   // the first layer's check generation: see the commit below
         int dirty = 0;
         for (uint32_t ly = 0; ly < layers; ly++) {
             uint64_t a = e->pub.addr + ly * ls + lo;
             int ch = snap ? vk_mem_changed_snap(a, hi - lo, e->lwgen[lv], submit_epoch, &now)
                           : vk_mem_changed(a, hi - lo, e->lwgen[lv], &now);
+            if (now < first_now) first_now = now;
             if (ch) dirty = 1;   // 1 written, -1 not tracked: both re-upload the level
         }
-        e->lwgen[lv] = now;
-        if (now > e->wgen) e->wgen = now;
+        // Commit the earliest layer's generation, not the last: a write into an already-checked layer, stamped
+        // by another query before a later layer's check advanced now, must stay newer than lwgen so the next
+        // check sees it (committing the last now would bury it). A layer stamped at a later generation than the
+        // committed one only costs one extra re-upload next time.
+        e->lwgen[lv] = first_now == UINT32_MAX ? now : first_now;
+        if (e->lwgen[lv] > e->wgen) e->wgen = e->lwgen[lv];
         mask[lv] = (uint8_t)dirty;
         any |= dirty;
     }

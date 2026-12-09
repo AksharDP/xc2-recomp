@@ -44,8 +44,9 @@ typedef struct Arena {
 } Arena;
 
 typedef struct { uint64_t lo, hi; } Rng;
-// buf/map set when the range's bytes are the mirror capture's staged copy (vk_mem_staged_find), not the
-// usnap arena's: the copy into the arena is skipped and bindings read the staging buffer at off.
+// buf/map set when the range's bytes are the mirror capture's staged copy (runtime/vk_memory.c
+// vk_mem_staged_find), not the usnap arena's: the copy into the arena is skipped and bindings read the
+// staging buffer at off.
 typedef struct { uint64_t lo, hi, off; int dropped; VkBuffer buf; const uint8_t *map; } Reg;
 typedef struct { uint64_t lo, hi, fence; } Wrote;
 
@@ -82,7 +83,7 @@ static struct {
     int nbp, cbp, bp_over;      // bp_over: a call nested deeper than CALL_DEPTH was not walked
     // since the last summary
     uint64_t subs, regions, bytes, copy_ns, refused, off_subs;
-    uint64_t staged_bytes, staged_ranges;   // ranges already in the mirror capture's staging arena (vk_mem_staged_find)
+    uint64_t staged_bytes, staged_ranges;   // ranges already in the mirror capture's staging arena (runtime/vk_memory.c vk_mem_staged_find)
 } C;
 // The program bound when the next submission starts: the replay's bound state carries over from one submission to the
 // next (vk_exec.c state_reset runs once). Unknown after a submission whose walk was cut or skipped.
@@ -314,7 +315,7 @@ int vk_usnap_programs(const void *p, const void *const **out) {
     return cap->nprogs;
 }
 
-void *vk_usnap_capture(const uint64_t *handles, int n) {
+void *vk_usnap_capture(void *mcap, const uint64_t *handles, int n) {
     if (!RT_KNOB_ON(mode())) {
         plat_mutex_lock(&cap_lock);
         C.off_subs++;
@@ -345,12 +346,13 @@ void *vk_usnap_capture(const uint64_t *handles, int n) {
         }
         if (cap->nreg == creg) cap->reg = grow(cap->reg, &creg, sizeof *cap->reg);
         {
-            // Already copied by the mirror capture of this submit (vk_mem_capture ran first): bind from its
-            // staging arena instead of copying again. 256-aligned offsets only (the largest uniform alignment).
+            // Already copied by the mirror capture of this submit (runtime/vk_memory.c vk_mem_capture ran
+            // first): bind from its staging arena instead of copying again. 256-aligned offsets only (the
+            // largest uniform alignment).
             VkBuffer sbuf;
             VkDeviceSize soff;
             const uint8_t *smap;
-            if (vk_mem_staged_find(lo, hi - lo, &sbuf, &soff, &smap) && !(soff % 256)) {
+            if (vk_mem_staged_find(mcap, lo, hi - lo, &sbuf, &soff, &smap) && !(soff % 256)) {
                 cap->reg[cap->nreg++] = (Reg){lo, hi, soff, 0, sbuf, smap};
                 C.staged_bytes += hi - lo, C.staged_ranges++;
                 continue;
@@ -360,13 +362,15 @@ void *vk_usnap_capture(const uint64_t *handles, int n) {
         total += (hi - lo + ALIGN - 1) & ~(uint64_t)(ALIGN - 1);
     }
     cap->done = vk_sync_fence_done();   // before the copy: a write-back done later is not in its bytes
-    if (cap->nreg && (cap->arena = arena_get(total))) {
+    // total == 0: every range is staged by the mirror capture, so no arena is needed (or asked for: a NULL
+    // arena must not disable a snapshot that only binds staged ranges, vk_usnap_begin).
+    if (cap->nreg && (!total || (cap->arena = arena_get(total)) != NULL)) {
         for (int i = 0; i < cap->nreg; i++) {
-            if (cap->reg[i].buf) continue;   // staged by the mirror capture: no second copy
+            if (cap->reg[i].buf) continue;   // staged by the mirror capture: no second copy (all of them when arena is NULL)
             memcpy(cap->arena->map + cap->reg[i].off, (const void *)(uintptr_t)cap->reg[i].lo,
                    cap->reg[i].hi - cap->reg[i].lo);
         }
-        vmaFlushAllocation(vk_ctx()->vma, cap->arena->alloc, 0, total);   // a no-op on coherent memory
+        if (cap->arena) vmaFlushAllocation(vk_ctx()->vma, cap->arena->alloc, 0, total);   // a no-op on coherent memory
         C.subs++, C.regions += (uint64_t)cap->nreg, C.bytes += total, C.copy_ns += kern_now_ns() - t0;
     }
     plat_mutex_unlock(&cap_lock);
@@ -395,7 +399,11 @@ void vk_usnap_begin(void *p, uint64_t fence) {
     U.reg = cap->reg, U.nreg = cap->nreg, U.arena = cap->arena;
     free(cap->progs);   // the queue item owns its copy (vk_backend.c vk_be_submit)
     free(cap);
-    if (!U.arena) return;
+    if (!U.arena) {   // an arena-less snapshot stands only when every range binds from mirror staging
+        int needs_arena = 0;
+        for (int i = 0; i < U.nreg; i++) needs_arena |= !U.reg[i].buf;
+        if (needs_arena) return;
+    }
     for (int i = 0; i < U.nreg; i++)
         if (wr_hits(U.reg[i].lo, U.reg[i].hi)) U.reg[i].dropped = 1, U.inflight++;
     U.on = 1;
