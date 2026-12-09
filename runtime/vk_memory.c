@@ -72,6 +72,7 @@ typedef struct PoolRec {
 
 static void mirror_forget(PoolRec *r);   // pool_lock exclusive: off the mirrored list
 static int shadow_on;                    // shadow mode: imported pools get shadow storage instead (vk_mem_class_log)
+static int shadow_is_on(void) { return __atomic_load_n(&shadow_on, __ATOMIC_RELAXED); }   // set at init (mirror_mode) and latched on by shadow_fallback at runtime
 static int shadow_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size);
 static void shadow_touch(PoolRec *r);
 static void shadow_forget(PoolRec *r);
@@ -124,7 +125,7 @@ static int shadow_fallback(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size, c
 
 // CPU-visible storage: the guest pages themselves become the buffer's memory (VK_EXT_external_memory_host).
 static int import_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
-    if (shadow_on) return shadow_pool(c, r, addr, size);
+    if (shadow_is_on()) return shadow_pool(c, r, addr, size);
     if (!p_host_props)
         p_host_props = (PFN_vkGetMemoryHostPointerPropertiesEXT)vkGetDeviceProcAddr(c->device, "vkGetMemoryHostPointerPropertiesEXT");
     uint64_t al = c->min_imported_host_alignment ? c->min_imported_host_alignment : 0x1000;
@@ -422,7 +423,7 @@ int vk_mem_resolve(uint64_t addr, uint64_t size, VkMemSpan *out) {
         out->cls = h->cls;
         out->pool = h->pool;
         if (h->alloc) out->alloc_offset = out->offset;
-        if (shadow_on && h->pool && shadow_wants_touch(h->pool)) shadow_touch(h->pool);
+        if (shadow_is_on() && h->pool && shadow_wants_touch(h->pool)) shadow_touch(h->pool);
         if (resolve_check_on()) {
             VkMemSpan s;
             if (!resolve_locked(addr, size, &s) || memcmp(&s, out, sizeof s))
@@ -1116,7 +1117,7 @@ static void shadow_copy(PoolRec *r, uint64_t a, uint64_t b, int i) {
 // mirrored pool is not synced each part (shadow_wants_touch), so the regions get the CPU's bytes here; GPU writes not
 // copied back yet stay as they are (shadow_copy leaves pending ranges out), as in the per-part sync.
 static void shadow_fresh(PoolRec *r, const VkBufferCopy *m, int k) {
-    if (!shadow_on || !r->smap) return;
+    if (!shadow_is_on() || !r->smap) return;
     plat_mutex_lock(&shadow_lock);
     for (int j = 0; j < k; j++) {
         uint64_t a = r->import_lo + m[j].srcOffset;
@@ -1167,7 +1168,7 @@ static void shadow_sync_pool(PoolRec *r) {
 }
 
 void vk_mem_shadow_sync(void) {
-    if (!shadow_on) return;
+    if (!shadow_is_on()) return;
     uint64_t t0 = qpc();
     plat_mutex_lock(&shadow_lock);
     if (shadow_cap) {   // the submit-time capture brought the shadows up to date: forget the touched list
@@ -1233,7 +1234,7 @@ static void shadow_wb_checked(PoolRec *r, uint64_t addr, uint64_t size) {
 }
 
 void vk_mem_gpu_pending(uint64_t addr, uint64_t size) {
-    if (!shadow_on || !size) return;
+    if (!shadow_is_on() || !size) return;
     uint8_t *snap = NULL;
     if (wb_diff_on()) {
         // With captures, the shadow may still lack copies the GPU has not run yet: those are laid over the snapshot,
@@ -1269,7 +1270,7 @@ void vk_mem_gpu_pending(uint64_t addr, uint64_t size) {
 }
 
 void vk_gpu_written(uint64_t addr, uint64_t size) {
-    if (shadow_on && size) {
+    if (shadow_is_on() && size) {
         plat_mutex_lock_shared(&pool_lock);
         const pidx_ent *e = pidx_find(&pool_index, addr, size);
         PoolRec *r = e ? e->buf : NULL;
@@ -1337,7 +1338,7 @@ void vk_gpu_written(uint64_t addr, uint64_t size) {
 }
 
 static void shadow_log(uint64_t frame) {
-    if (!shadow_on) return;
+    if (!shadow_is_on()) return;
     plat_mutex_lock(&shadow_lock);
     rt_log("mem: shadow at frame %llu: %lld pools %.1f MiB; since the last: %llu pool syncs, %llu queries, %.1f MiB "
            "copied in (%llu untracked), %.1f MiB written back, %.2f ms, %d GPU writes pending",
@@ -1635,7 +1636,7 @@ static StageArena *stage_get(uint64_t need) {
                              .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
     // Shadow captures are read back on the CPU too (shadow_overlay): cached memory there.
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
-                                  .flags = (shadow_on ? VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT
+                                  .flags = (shadow_is_on() ? VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT
                                                       : VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT) |
                                            VMA_ALLOCATION_CREATE_MAPPED_BIT};
     VmaAllocationInfo info;
@@ -1681,18 +1682,18 @@ static void mirror_mode(int discrete, int host_import, uint32_t vendor, int gpu_
     const char *e = cfg_value("XC2_MEMORY");
     const char *sh = cfg_get("XC2_SHADOW");
 #ifdef _WIN32
-    shadow_on = sh && *sh && strcmp(sh, "0");
+    __atomic_store_n(&shadow_on, sh && *sh && strcmp(sh, "0"), __ATOMIC_RELAXED);
 #else
     // The shadow copy exists for amdgpu's userptr re-protection cost (see the shadow storage note below);
     // a discrete NVIDIA GPU imports guest pages without it, as on Windows, so it skips the copy by default.
     // XC2_SHADOW=1 still asks for it there.
-    shadow_on = sh && *sh ? !!strcmp(sh, "0") : !(gpu_discrete && vendor == 0x10de);
+    __atomic_store_n(&shadow_on, sh && *sh ? !!strcmp(sh, "0") : !(gpu_discrete && vendor == 0x10de), __ATOMIC_RELAXED);
 #endif
     // A driver without VK_EXT_external_memory_host cannot import guest pages: shadow storage is then the only way
     // (vk_require.h makes the extension optional for this). XC2_VK_HIDE_EXT=VK_EXT_external_memory_host tests it.
     if (!host_import) {
         if (sh && *sh && !strcmp(sh, "0")) rt_log("mem: XC2_SHADOW=0 ignored: the device cannot import host memory");
-        shadow_on = 1;
+        __atomic_store_n(&shadow_on, 1, __ATOMIC_RELAXED);
     }
     // 0 import, 1 mirror, 2 verify. Mirror on integrated GPUs too: there the point is not bandwidth but the staged
     // uploads, which let the frame guard go (Iris Xe, first battle: 45 fps with import, 59 with mirror, for 1.3 GiB more
@@ -1703,10 +1704,10 @@ static void mirror_mode(int discrete, int host_import, uint32_t vendor, int gpu_
 #define UMA_MIRROR_MB 11000.0f   // a "12 GB" machine reports a little less
     float ram_used, ram_total = 0, ram_proc;
     if (!discrete) plat_mem_info(&ram_used, &ram_total, &ram_proc);
-    int mode = discrete || (!shadow_on && ram_total >= UMA_MIRROR_MB);
+    int mode = discrete || (!shadow_is_on() && ram_total >= UMA_MIRROR_MB);
     char uma_why[96];
     snprintf(uma_why, sizeof uma_why, "auto, uma with %.1f GiB of system memory", ram_total / 1024.0f);
-    const char *why = discrete ? "auto, discrete gpu" : shadow_on ? "auto, uma with shadow storage" : uma_why;
+    const char *why = discrete ? "auto, discrete gpu" : shadow_is_on() ? "auto, uma with shadow storage" : uma_why;
     if (strcmp(e, "auto")) {
         if (!strcmp(e, "import")) mode = 0, why = "XC2_MEMORY=import";
         else if (!strcmp(e, "mirror")) mode = 1, why = "XC2_MEMORY=mirror";
@@ -1731,12 +1732,12 @@ static void mirror_mode(int discrete, int host_import, uint32_t vendor, int gpu_
     if (freeze_idle < 0) freeze_idle = 0;
     // Freezing stays on by default; a capture holds it off while it runs (vk_mem_capture_hold).
     const char *sc = cfg_get("XC2_SHADOW_CAPTURE");
-    shadow_cap = shadow_on && sc && *sc && strcmp(sc, "0");
+    shadow_cap = shadow_is_on() && sc && *sc && strcmp(sc, "0");
     if (shadow_cap && vk_mirror_on) {   // vk_mem_capture takes the mirrors then, and the shadows would get no CPU writes
         rt_log("mem: XC2_SHADOW_CAPTURE is off with VRAM mirrors (%s): the shadows keep their per-part sync", why);
         shadow_cap = 0;
     }
-    if (shadow_on) rt_log("mem: shadow storage: CPU-visible pools are host-visible copies of guest memory, not imports%s; "
+    if (shadow_is_on()) rt_log("mem: shadow storage: CPU-visible pools are host-visible copies of guest memory, not imports%s; "
                           "%s", !host_import ? " (no VK_EXT_external_memory_host)" : sh && *sh ? " (XC2_SHADOW)" : "",
                           shadow_cap ? "the CPU's writes are captured in the submit call (XC2_SHADOW_CAPTURE)"
                                      : "the CPU's writes are copied in before each part");
@@ -2613,7 +2614,7 @@ int vk_mem_mirror_pending(void) { return npend || cur || wb_unsnapped(); }
 
 // The GPU reads every buffer of the mirrors as of the submit call: no pool stays imported, the captures are staged,
 // and no submission that read guest memory later (a first use, a capture past STAGE_MAX) may still run.
-int vk_mem_shadow_captures(void) { return shadow_on && shadow_cap; }
+int vk_mem_shadow_captures(void) { return shadow_is_on() && shadow_cap; }
 
 // Shadow storage with submit-time captures gives the same (apply_shadow). So do the mirrors over shadow storage (Linux
 // on a discrete GPU): a capture copies guest memory itself, not the shadow, and what it reads from the shadow (a range
