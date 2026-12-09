@@ -253,6 +253,7 @@ void vk_mem_dirty_submit(void);                   // vk_sync_submit, under its l
 // vk_mem_capture copies the pages of the mirrors the CPU wrote since the last capture; vk_usnap_capture the uniform
 // ranges the submission binds. Each is owned by the replay from then on (begin), or freed with *_drop.
 void *vk_mem_capture(void);
+int vk_mem_staged_find(uint64_t addr, uint64_t size, VkBuffer *buf, VkDeviceSize *off, const uint8_t **map);   // in the last capture's staging arena
 // Replay recording (vk_memory.c vk_mem_record_pages): the readable committed pages of [lo, hi) written since generation
 // since, one call of page per page in address order; returns the generation to pass next time.
 uint32_t vk_mem_record_pages(uint32_t since, uint64_t lo, uint64_t hi, void (*page)(void *ctx, uint64_t addr), void *ctx);
@@ -338,12 +339,17 @@ int vk_fix_zero(void);
 VkCommandBuffer vk_upload_begin(void);
 void vk_upload_end(void);
 void *vk_staging(VkDeviceSize size, VkBuffer *buf, VmaAllocation *alloc);
+// Suballocated staging in the open batch (alloc==NULL vk_staging's arena form): *off is the 16-aligned byte
+// offset in *buf, fence-retired with the batch. NULL when no arena could be made (fall back to vk_staging).
+void *vk_staging_arena(VkDeviceSize size, VkBuffer *buf, VkDeviceSize *off);
 uint64_t vk_upload_flush(int wait);
 // Deferred destruction: freed once the upload batches recorded so far and the timeline value last noted have completed.
 void vk_defer_image(VkImage img, VmaAllocation alloc);   // alloc NULL: vkDestroyImage only
 void vk_defer_view(VkImageView view);
 void vk_exec_image_gone(VkImage image);   // destroy_tex, texture lock held: the replay's views of image go with it
 void vk_defer_buffer(VkBuffer buf, VmaAllocation alloc);
+void vk_defer_astc_scratch(VkBuffer buf, VmaAllocation alloc, VkDeviceSize size);   // retired into vk_astc.c's pool
+void vk_astc_scratch_return(VkBuffer buf, VmaAllocation alloc, VkDeviceSize size);  // vk_memory.c's retirement calls this
 // ---- ASTC (vk_astc.c). XC2_ASTC = auto | gpu | native | cpu | check; see vk_astc.c.
 enum { VK_ASTC_CPU, VK_ASTC_GPU, VK_ASTC_NATIVE, VK_ASTC_CHECK };
 int vk_astc_mode(void);                 // decided once per device (logged); VK_ASTC_CPU before vk_init
