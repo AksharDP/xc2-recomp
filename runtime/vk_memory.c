@@ -3161,7 +3161,7 @@ static void mirror_log(uint64_t frame) {
                "or mapping change %llu, refused %llu, capture scans %.0f pages (%llu dirty) per frame",
                (unsigned long long)frame, wc / wf, wb / wf / 1048576.0, qpc_ms(wt) / wf, dc / wf, wp / wf, qpc_ms(dt) / wf,
                fz * 2.0, (unsigned long long)ff, (unsigned long long)ft, (unsigned long long)fo, (unsigned long long)nr,
-               wf ? (double)cs / wf : 0.0, (unsigned long long)cd);
+               wf ? (double)cs / wf : 0.0, wf ? (double)cd / wf : 0.0);
     if (!vk_mirror_on) return;
     plat_mutex_lock(&mirror_stat_lock);
     MirrorAcc a = macc;
