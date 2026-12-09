@@ -116,7 +116,7 @@ static int mirror_writeback(int changed) {
     j->nbufs = 2, j->nbefore = 2, j->nafter = 1, j->fence = 7;
     j->bufs[0] = (WbBuf){.map = before, .buf = (VkBuffer)(uintptr_t)1};
     j->bufs[1] = (WbBuf){.map = after, .buf = (VkBuffer)(uintptr_t)2};
-    // Out of order to exercise production sorting and piece offsets too.
+    // Out of order to exercise runtime/vk_memory.c wb_done's sorting and piece offsets too.
     j->before[0] = (WbPiece){lo+64,lo+129,64,0};
     j->before[1] = (WbPiece){lo,lo+64,0,0};
     j->after[0] = (WbPiece){lo,lo+129,0,1};
