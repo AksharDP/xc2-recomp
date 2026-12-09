@@ -967,28 +967,33 @@ static void walk(VkExec *ex, const op_hdr *h, int depth) {
         }
         case OP_DEPTH_RANGE: {
             const p_depth_range *r = a;
-            ex->depth_range[0] = r->n, ex->depth_range[1] = r->f;
-            ex->dirty |= VK_EXEC_DIRTY_VIEWPORT;
+            if (ex->depth_range[0] != r->n || ex->depth_range[1] != r->f) {
+                ex->depth_range[0] = r->n, ex->depth_range[1] = r->f;
+                ex->dirty |= VK_EXEC_DIRTY_VIEWPORT;
+            }
             break;
         }
         case OP_STENCIL: {
             const p_stencil *s = a;
             for (int f = 0; f < 2; f++) {
                 if (!(s->face & (1 << f))) continue;
-                if (s->which == 0) ex->st_vmask[f] = (uint32_t)s->value_mask;
-                else if (s->which == 1) ex->st_wmask[f] = (uint32_t)s->mask;
-                else ex->st_ref[f] = (uint32_t)s->ref;
+                uint32_t *dst = s->which == 0 ? &ex->st_vmask[f] : s->which == 1 ? &ex->st_wmask[f] : &ex->st_ref[f];
+                uint32_t v = (uint32_t)(s->which == 0 ? s->value_mask : s->which == 1 ? s->mask : s->ref);
+                if (*dst != v) *dst = v, ex->dirty |= VK_EXEC_DIRTY_STENCIL;
             }
-            ex->dirty |= VK_EXEC_DIRTY_STENCIL;
             break;
         }
         case OP_POLY_OFFSET:
-            ex->poly_offset = *(const p_poly_offset *)a;
-            ex->dirty |= VK_EXEC_DIRTY_DEPTH_BIAS;
+            if (memcmp(&ex->poly_offset, a, sizeof ex->poly_offset)) {
+                ex->poly_offset = *(const p_poly_offset *)a;
+                ex->dirty |= VK_EXEC_DIRTY_DEPTH_BIAS;
+            }
             break;
         case OP_BLEND_COLOR:
-            memcpy(ex->blend_color, ((const p_blend_color *)a)->rgba, sizeof ex->blend_color);
-            ex->dirty |= VK_EXEC_DIRTY_BLEND_CONST;
+            if (memcmp(ex->blend_color, ((const p_blend_color *)a)->rgba, sizeof ex->blend_color)) {
+                memcpy(ex->blend_color, ((const p_blend_color *)a)->rgba, sizeof ex->blend_color);
+                ex->dirty |= VK_EXEC_DIRTY_BLEND_CONST;
+            }
             break;
         case OP_ALPHA_REF: ex->alpha_ref = ((const p_alpha_ref *)a)->ref; break;
         case OP_DEPTH_CLAMP: ex->pipe.depth_clamp = ((const p_flag *)a)->value != 0; break;

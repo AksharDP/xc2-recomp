@@ -3171,8 +3171,7 @@ static void retire(VkCtx *c, int wait_all) {
 
 static void collect_locked(VkCtx *c) {
     retire(c, 0);
-    uint64_t tl = 0;
-    if (c->timeline) vkGetSemaphoreCounterValue(c->device, c->timeline, &tl);
+    uint64_t tl = vk_sync_fence_done();   // completion-processed value: never ahead of the GPU counter, so destruction is only ever delayed, by the callback lag
     int k = 0;
     for (int i = 0; i < ndead; i++) {
         Dead *d = &dead[i];

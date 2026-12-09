@@ -19,11 +19,34 @@
 #define PERM_RW 3u
 #define PROGRAM_ID rt_title_id   // the release's application id (host.h)
 
-static uint64_t g_svcs;
+// SVCs are counted per guest thread, as hostfn.c counts host calls: one shared counter moved its cache line
+// between cores on every SVC. A cell is never freed, so the sum stays exact after threads exit.
+typedef struct SvcCell { uint64_t n; struct SvcCell *next; } SvcCell;
+static SvcCell *svc_cells;
+static PlatMutex svc_cells_lock = PLAT_MUTEX_INIT;
+static _Thread_local SvcCell *my_svc_cell;
+
+static void svc_count(void) {
+    SvcCell *c = my_svc_cell;
+    if (__builtin_expect(!c, 0)) {
+        c = calloc(1, sizeof *c);
+        if (!c) rt_fatal("svc: no memory for a call counter");
+        plat_mutex_lock(&svc_cells_lock);
+        c->next = svc_cells, svc_cells = c;
+        plat_mutex_unlock(&svc_cells_lock);
+        my_svc_cell = c;
+    }
+    __atomic_store_n(&c->n, __atomic_load_n(&c->n, __ATOMIC_RELAXED) + 1, __ATOMIC_RELAXED);
+}
+
 void (*volatile svc_test_exit_hook)(unsigned code);
 
 RtStats rt_stats(void) {
-    return (RtStats){__atomic_load_n(&g_svcs, __ATOMIC_RELAXED), kern_threads_created(), hostfn_calls()};
+    uint64_t n = 0;
+    plat_mutex_lock(&svc_cells_lock);
+    for (SvcCell *c = svc_cells; c; c = c->next) n += __atomic_load_n(&c->n, __ATOMIC_RELAXED);
+    plat_mutex_unlock(&svc_cells_lock);
+    return (RtStats){n, kern_threads_created(), hostfn_calls()};
 }
 
 static int readable(uint64_t a, uint64_t n) { return plat_mem_readable(a, n); }
@@ -136,7 +159,7 @@ static void get_info(Cpu *c, uint64_t pc) {
 static void svc_body(Cpu *c, uint32_t imm, uint64_t pc);
 
 void rt_svc(Cpu *c, uint32_t imm, uint64_t pc) {
-    kern_checkpoint();
+    if (__builtin_expect(c->thread && kern_preempt_pending(c->thread), 0)) kern_checkpoint();   // the checkpoint no-ops without a pending preempt; dispatch gates the same way
     if (__builtin_expect(!kern_host_track || !c->thread, 1)) {
         svc_body(c, imm, pc);
         return;
@@ -151,7 +174,7 @@ void rt_svc(Cpu *c, uint32_t imm, uint64_t pc) {
 }
 
 static void svc_body(Cpu *c, uint32_t imm, uint64_t pc) {
-    __atomic_fetch_add(&g_svcs, 1, __ATOMIC_RELAXED);
+    svc_count();
     if (rt_trace & RT_TRACE_SVC) {
         char at[160];
         rt_log("svc %#x at %s x0=%#llx x1=%#llx x2=%#llx x3=%#llx", imm, ldr_describe(pc, at, sizeof at),
