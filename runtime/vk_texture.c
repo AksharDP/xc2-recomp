@@ -790,7 +790,7 @@ static void upload_m(Tex *e, const uint8_t *mask) {
     VkBuffer sb, rbuf = VK_NULL_HANDLE;
     VmaAllocation ralloc = NULL;
     VkDeviceSize stg_off = 0;
-    uint8_t *stg = vk_staging_arena(total, &sb, &stg_off);
+    uint8_t *stg = vk_staging_arena(total, &sb, &stg_off, NULL);
     if (!stg) stg = vk_staging(total, &sb, NULL);
     uint8_t *rmap = acheck ? vk_staging(decoded, &rbuf, &ralloc) : NULL;
     k = 0;
@@ -1583,10 +1583,32 @@ static int read_aspect(const Tex *e, VkImageAspectFlags *a) {
     }
 }
 
-// Image <-> caller rows through a staging buffer; the GPU copy is waited for.
-static int image_texels(Tex *e, const Region *g, const NVNcopyRegion *r, uint8_t *mem, int write) {
+// Image <-> caller rows through staging, recorded into the open upload batch. Begin records the copy (and,
+// for writes, fills staging first); readout copies out after the caller flushes the batch. write_back
+// begins every level, flushes once and reads out — instead of a staging allocation, submit and fence wait
+// per level. The single-call image_texels below is begin + flush(1) + readout, as before.
+typedef struct {
+    Tex *e;
+    Region g;
+    NVNcopyRegion r;
+    uint8_t *mem;
+    int write;
+    VkBuffer sb;
+    VmaAllocation sa;        // owned staging only (arena=0); arena: its allocation, for invalidate
+    uint8_t *stg;
+    VkDeviceSize off;        // arena offset (0 for an owned staging buffer)
+    size_t slice, ib;
+    uint32_t w;
+    VkImageAspectFlags aspect;
+    int arena;
+} IxCtx;
+
+static int image_texels_begin(Tex *e, const Region *gin, const NVNcopyRegion *rin, uint8_t *mem, int write, IxCtx *cx) {
     static volatile int32_t n_astc, n_ds, n_out;
     VkCtx *c = vk_ctx();
+    *cx = (IxCtx){.e = e, .g = *gin, .r = *rin, .mem = mem, .write = write};
+    const Region *g = &cx->g;
+    const NVNcopyRegion *r = &cx->r;
     VkImageAspectFlags aspect;
     if (e->f.astc_bw && !write) {
         log_limited(&n_astc, "ReadTexels of ASTC texture %#llx: the image holds decoded RGBA8; zeros returned",
@@ -1623,9 +1645,15 @@ static int image_texels(Tex *e, const Region *g, const NVNcopyRegion *r, uint8_t
     int rgb = e->f.expand_rgb, astc = e->f.astc_bw != 0, agpu = astc && write && vk_astc_gpu();
     size_t texels = (size_t)w * h, ib = agpu ? 0 : astc ? 4 : rgb ? (size_t)g->bpb / 3 * 4 : 0;
     size_t slice = ib ? texels * ib : g->wb * g->hb;   // agpu: the raw blocks, decoded by vk_astc_record
-    VkBuffer sb;
-    VmaAllocation sa;
-    uint8_t *stg = vk_staging(slice * (size_t)g->nz, &sb, &sa);
+    cx->slice = slice, cx->ib = ib, cx->w = w, cx->aspect = aspect;
+    VkCommandBuffer cb = vk_upload_begin();
+    uint8_t *stg = vk_staging_arena(slice * (size_t)g->nz, &cx->sb, &cx->off, &cx->sa);
+    cx->arena = stg != NULL;
+    if (!stg) {
+        cx->off = 0;
+        stg = vk_staging(slice * (size_t)g->nz, &cx->sb, &cx->sa);
+    }
+    cx->stg = stg;
     up_ensure((int)g->nz);
     VkBufferImageCopy *rg = up_rg;
     int tight_owned = 0;
@@ -1654,46 +1682,61 @@ static int image_texels(Tex *e, const Region *g, const NVNcopyRegion *r, uint8_t
                                     .imageExtent = {w, h, 1}};
     }
     if (tight_owned) free(tight);
-    VkCommandBuffer cb = vk_upload_begin();
+    for (int z = 0; z < g->nz; z++) rg[z].bufferOffset += cx->off;   // the copies read from the arena offset
     if (write) {
-        vmaFlushAllocation(c->vma, sa, 0, VK_WHOLE_SIZE);
+        if (!cx->arena) vmaFlushAllocation(c->vma, cx->sa, 0, VK_WHOLE_SIZE);   // arena flushes at the batch flush
         barrier(cb, ALL_RW, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
         int done = 0;
         if (agpu) {
             VkAstcRegion *ar = up_ar;
             for (int z = 0; z < g->nz; z++)
-                ar[z] = (VkAstcRegion){.src = slice * (size_t)z, .w = w, .h = h, .slices = 1, .level = rg[z].imageSubresource.mipLevel,
+                ar[z] = (VkAstcRegion){.src = slice * (size_t)z + cx->off, .w = w, .h = h, .slices = 1, .level = rg[z].imageSubresource.mipLevel,
                                        .layer = rg[z].imageSubresource.baseArrayLayer, .offset = rg[z].imageOffset};
             uint64_t a0 = perf_begin();
-            done = vk_astc_record(cb, sb, slice * (size_t)g->nz, ar, g->nz, e->f.astc_bw, e->f.astc_bh, e->f.astc_srgb,
+            done = vk_astc_record(cb, cx->sb, slice * (size_t)g->nz, ar, g->nz, e->f.astc_bw, e->f.astc_bh, e->f.astc_srgb,
                                   e->pub.image, aspect, VK_NULL_HANDLE);
             perf_end(PERF_ASTC, a0);
         }
-        if (!agpu) vkCmdCopyBufferToImage(cb, sb, e->pub.image, VK_IMAGE_LAYOUT_GENERAL, (uint32_t)g->nz, rg);
+        if (!agpu) vkCmdCopyBufferToImage(cb, cx->sb, e->pub.image, VK_IMAGE_LAYOUT_GENERAL, (uint32_t)g->nz, rg);
         else if (!done) log_limited(&n_astc, "WriteTexels of ASTC texture %#llx not decoded on the GPU: left as it was",
                                     (unsigned long long)e->pub.addr);
         barrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, ALL_RW);
     } else {
         barrier(cb, ALL_RW, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
-        vkCmdCopyImageToBuffer(cb, e->pub.image, VK_IMAGE_LAYOUT_GENERAL, sb, (uint32_t)g->nz, rg);
+        vkCmdCopyImageToBuffer(cb, e->pub.image, VK_IMAGE_LAYOUT_GENERAL, cx->sb, (uint32_t)g->nz, rg);
         barrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_HOST_BIT,
                 VK_ACCESS_2_HOST_READ_BIT);
     }
     vk_upload_end();
-    vk_upload_flush(1);
-    if (!write) {
-        vmaInvalidateAllocation(c->vma, sa, 0, VK_WHOLE_SIZE);
+    return 1;
+}
+
+// After the batch flushed (vk_upload_flush(1) by the caller): copy a read back out, drop owned staging.
+static int image_texels_readout(IxCtx *cx) {
+    VkCtx *c = vk_ctx();
+    Tex *e = cx->e;
+    const Region *g = &cx->g;
+    if (!cx->write) {
+        if (cx->arena) vmaInvalidateAllocation(c->vma, cx->sa, cx->off, (VkDeviceSize)(cx->slice * (size_t)g->nz));
+        else vmaInvalidateAllocation(c->vma, cx->sa, 0, VK_WHOLE_SIZE);
         for (int z = 0; z < g->nz; z++) {
-            const uint8_t *s = stg + slice * (size_t)z;
-            uint8_t *m = mem + (size_t)z * g->img;
+            const uint8_t *s = cx->stg + cx->slice * (size_t)z;
+            uint8_t *m = cx->mem + (size_t)z * g->img;
             for (size_t y = 0; y < g->hb; y++) {
-                if (rgb) shrink_rgb(e->t.d.format, s + y * w * ib, m + y * g->row, w);
+                if (e->f.expand_rgb) shrink_rgb(e->t.d.format, s + y * cx->w * cx->ib, m + y * g->row, cx->w);
                 else memcpy(m + y * g->row, s + y * g->wb, g->wb);
             }
         }
     }
-    vmaDestroyBuffer(c->vma, sb, sa);   // rg is the retained up_rg buffer
+    if (!cx->arena) vmaDestroyBuffer(c->vma, cx->sb, cx->sa);   // rg is the retained up_rg buffer
     return 1;
+}
+
+static int image_texels(Tex *e, const Region *g, const NVNcopyRegion *r, uint8_t *mem, int write) {
+    IxCtx cx;
+    if (!image_texels_begin(e, g, r, mem, write, &cx)) return 0;
+    vk_upload_flush(1);
+    return image_texels_readout(&cx);
 }
 
 static void zero_rows(const Region *g, uint8_t *dst) {
@@ -1832,6 +1875,11 @@ static void write_back(Tex *e) {
     const nvn_texdesc *d = &e->t.d;
     int linear = nvn_tex_is_linear(d), is3d = d->target == NVN_TEXTURE_TARGET_3D, ok = 1;
     uint32_t levels = linear ? 1 : e->pub.levels, layers = linear || is3d ? 1 : e->pub.layers;
+    // Every level records into one upload batch; one flush serves them all, then each reads out to storage.
+    static IxCtx *wb_cx;
+    static uint8_t **wb_buf;
+    static int wb_cap;
+    int ncx = 0;
     for (uint32_t lv = 0; lv < levels; lv++)
         for (uint32_t ly = 0; ly < layers; ly++) {
             view_t v = {.set_levels = 1, .set_layers = 1, .base_level = (uint8_t)lv, .min_layer = (uint16_t)ly};
@@ -1840,11 +1888,28 @@ static void write_back(Tex *e) {
                                .depth = is3d ? (int)mip(d->depth, lv) : 1};
             Region g;
             if (!region_of(&e->t, &v, &r, 0, 0, &g)) continue;
+            if (ncx == wb_cap) {
+                int cap = wb_cap ? wb_cap * 2 : 16;
+                IxCtx *nc = realloc(wb_cx, (size_t)cap * sizeof *nc);
+                uint8_t **nb = realloc(wb_buf, (size_t)cap * sizeof *nb);
+                if (!nc || !nb) rt_fatal("vk: out of memory for a texture write-back");
+                wb_cx = nc, wb_buf = nb, wb_cap = cap;
+            }
             uint8_t *buf = malloc(g.img * (size_t)g.nz);
             if (!buf) rt_fatal("vk: out of memory for a texture write-back");
-            if (!image_texels(e, &g, &r, buf, 0) || !storage_texels(&e->t, &g, &r, buf, 1)) ok = 0;
-            free(buf);
+            if (!image_texels_begin(e, &g, &r, buf, 0, &wb_cx[ncx])) {
+                free(buf);
+                ok = 0;
+                continue;
+            }
+            wb_buf[ncx++] = buf;
         }
+    if (ncx) vk_upload_flush(1);
+    for (int i = 0; i < ncx; i++) {
+        image_texels_readout(&wb_cx[i]);
+        if (!storage_texels(&e->t, &wb_cx[i].g, &wb_cx[i].r, wb_buf[i], 1)) ok = 0;
+        free(wb_buf[i]);
+    }
     if (!ok) {
         static volatile int32_t n_fail;
         log_limited(&n_fail, "write-back of GPU-written texture %#llx (format %#x) to its storage failed: CPU reads of "
