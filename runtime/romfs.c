@@ -193,14 +193,7 @@ static uint64_t file_index(const char *p) {
     return k < nadded && !strcmp(added[k], p) ? file_count + k : UINT64_MAX;
 }
 
-// 1 when a RomFS file or an added one lies under folder (a path ending in '/').
-static int folder_exists(const char *folder) {
-    size_t n = strlen(folder);
-    uint64_t i = lower(folder);
-    if (i < file_count && !strncmp(entry_name(entry(i)), folder, n)) return 1;
-    size_t k = added_lower(folder);
-    return k < nadded && !strncmp(added[k], folder, n);
-}
+// (folder_exists is gone: romfs_entry_type's single lower-bound search covers the folder test.)
 
 // The overlay slot + 1 that replaces RomFS file i, or 0.
 static uint32_t overlay_slot(uint64_t i) {
@@ -794,15 +787,32 @@ uint32_t romfs_entry_type(int *out, const char *path) {
     char rel[4200];
     const char *p = romfs_path_relative(mount_name, path, rel, sizeof rel) ? rel : NULL;
     if (!p) return FS_R_PATH_NOT_FOUND;
-    if (file_index(p) != UINT64_MAX) {
-        *out = FS_ENTRY_FILE;
-        return 0;
+    // One lower-bound search per table, reused for the folder test: the first entry at or after p is the
+    // file itself when it exists, and otherwise the first file under p/ when a folder does (any entry in
+    // between would sort before p/, so none can be missed).
+    size_t n = strlen(p);
+    uint64_t i = lower(p);
+    if (i < file_count) {
+        const char *en = entry_name(entry(i));
+        if (!strcmp(p, en)) {
+            *out = FS_ENTRY_FILE;
+            return 0;
+        }
+        if (!strncmp(en, p, n) && en[n] == '/') {
+            *out = FS_ENTRY_DIRECTORY;
+            return 0;
+        }
     }
-    char dir[4096];
-    if (snprintf(dir, sizeof dir, "%s/", p) >= (int)sizeof dir) return FS_R_INVALID;
-    if (folder_exists(dir)) {
-        *out = FS_ENTRY_DIRECTORY;
-        return 0;
+    size_t k = added_lower(p);
+    if (k < nadded) {
+        if (!strcmp(p, added[k])) {
+            *out = FS_ENTRY_FILE;
+            return 0;
+        }
+        if (!strncmp(added[k], p, n) && added[k][n] == '/') {
+            *out = FS_ENTRY_DIRECTORY;
+            return 0;
+        }
     }
     return FS_R_PATH_NOT_FOUND;
 }
