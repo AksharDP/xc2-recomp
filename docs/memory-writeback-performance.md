@@ -1,10 +1,13 @@
 # CPU cost of differential write-back
 
-The shadow and mirror completion paths compare GPU data with a saved before image. Only bytes the GPU changed
-may be copied back: the destination can already contain newer CPU data. `memory_copy_changed` compares 16 bytes
+For ranges with a usable before image, the shadow and mirror completion paths compare it with GPU data and copy
+back only bytes the GPU changed: the destination can already contain newer CPU data. `memory_copy_changed` compares 16 bytes
 with SSE2, skips an unchanged vector, stores a fully changed vector, and writes individual changed bytes in a
 partly changed vector. It neither allocates nor adds an instruction-set requirement beyond baseline x86-64.
-The mirror path still thaws a guest range only when its first changed byte is found, before writing it.
+For those ranges, the mirror path still thaws guest memory only when its first changed byte is found, before writing it.
+Existing fallback paths without a usable before image copy the whole range; mirror gaps are also thawed and copied
+whole. Those fallbacks can overwrite newer CPU data in bytes the GPU did not change. This optimization does not
+change or fix that fallback behavior.
 
 This reduces comparison/copy work; it does not reduce GPU work or the size of live snapshots. Direct-import mode
 does not use differential write-back. No overall FPS gain is established by the synthetic results below.
