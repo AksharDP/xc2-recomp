@@ -388,11 +388,9 @@ int vk_astc_mode(void) {
 int vk_astc_native(VkFormat astc_format) {
     VkCtx *c = vk_ctx();
     if (!c || vk_astc_mode() != VK_ASTC_NATIVE) return 0;
-    VkFormatProperties p;
-    vkGetPhysicalDeviceFormatProperties(c->phys, astc_format, &p);
     VkFormatFeatureFlags need = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT |
                                 VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
-    return (p.optimalTilingFeatures & need) == need;
+    return (vk_format_features(astc_format, 1) & need) == need;
 }
 
 int vk_astc_gpu(void) {

@@ -156,10 +156,31 @@ int tex_vk_format(int nvn_format, TexVkFormat *o) {
     return 1;
 }
 
-int tex_vk_format_supported(const TexVkFormat *f) {
+// One cache for every format-properties query (texture creation asked the driver 2-3 times for the same
+// format per entry; vk_pipeline.c's format_features had its own). Benign fill races, as there: the same
+// value is written. Cleared when the physical device changes (probes recreate it in-process).
+#define FMT_CACHE 1024
+static VkPhysicalDevice fmt_phys;
+static VkFormatFeatureFlags fmt_known[2][FMT_CACHE];
+static uint8_t fmt_have[2][FMT_CACHE];
+
+VkFormatFeatureFlags vk_format_features(VkFormat f, int optimal) {
     VkCtx *c = vk_ctx();
-    if (!c || f->vk == VK_FORMAT_UNDEFINED) return 0;
+    if (!c) return 0;
+    if (c->phys != fmt_phys) {
+        memset(fmt_have, 0, sizeof fmt_have);
+        fmt_phys = c->phys;
+    }
+    unsigned u = (unsigned)f;
+    if (u < FMT_CACHE && fmt_have[optimal][u]) return fmt_known[optimal][u];
     VkFormatProperties p;
-    vkGetPhysicalDeviceFormatProperties(c->phys, f->vk, &p);
-    return (p.optimalTilingFeatures & f->need) == f->need;
+    vkGetPhysicalDeviceFormatProperties(c->phys, f, &p);
+    VkFormatFeatureFlags r = optimal ? p.optimalTilingFeatures : p.bufferFeatures;
+    if (u < FMT_CACHE) fmt_known[optimal][u] = r, fmt_have[optimal][u] = 1;
+    return r;
+}
+
+int tex_vk_format_supported(const TexVkFormat *f) {
+    if (!vk_ctx() || f->vk == VK_FORMAT_UNDEFINED) return 0;
+    return (vk_format_features(f->vk, 1) & f->need) == f->need;
 }

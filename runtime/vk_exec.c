@@ -138,9 +138,7 @@ static int view_format(const tex_t *t, const view_t *v, int blocks, VkFormat *ou
         return 0;
     int bpb = nvn_fmt_bpb(t->d.format, &bw, &bh), vbpb = nvn_fmt_bpb(v->format, &vbw, &vbh);
     if (!bpb || bpb != vbpb || (!blocks && (bw != 1 || bh != 1)) || vbw != 1 || vbh != 1) return 0;
-    VkFormatProperties fp;
-    vkGetPhysicalDeviceFormatProperties(vk_ctx()->phys, b.vk, &fp);
-    if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) return 0;
+    if (!(vk_format_features(b.vk, 1) & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) return 0;
     *out = b.vk;
     return 1;
 }
