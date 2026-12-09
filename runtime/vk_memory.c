@@ -2246,15 +2246,41 @@ void nvn_pool_flushed(const pool_t *p, uint64_t off, uint64_t size) {
     plat_mutex_unlock_shared(&pool_lock);
 }
 
-// gen_lock exclusive: freezes up to FREEZE_PER_SUB candidate regions still idle. The query after the
-// protection collects the writes made before it took effect.
+static int freeze_cmp(const void *x, const void *y) {
+    uint32_t a = *(const uint32_t *)x, b = *(const uint32_t *)y;
+    return a < b ? -1 : a > b;
+}
+
+// gen_lock exclusive: freezes up to FREEZE_PER_SUB candidate regions still idle, then one write-watch query per run
+// of the regions frozen (a run bridges a gap of up to SNAP_FROZEN_SPAN regions, as the capture queries of
+// snap_regions span frozen regions). The query after the protection collects the writes made before it took effect;
+// deferring it to the end of a run still collects a write into a region frozen early in the run, because its first
+// write thaws it and sets its bit again. A run the query does not track (a gap outside the watched reservations)
+// stamps nothing, so its regions are queried one by one.
 static void freeze_pass(void) {
+    uint32_t frozen[FREEZE_PER_SUB];
+    int nfrozen = 0;
     for (int done = 0; nfcand && done < FREEZE_PER_SUB;) {
         uint64_t j = fcand[--nfcand], a = j << REG_SHIFT;
         if (ww_ep - reg_last[j] < (uint32_t)freeze_idle || mem_frozen(a)) continue;
         done++;
         if (!mem_freeze(a)) { n_frz_refused++; continue; }
-        query_stamp(a, a + (1ull << REG_SHIFT), gen_next());
+        frozen[nfrozen++] = (uint32_t)j;
+    }
+    if (!nfrozen) return;
+    qsort(frozen, (size_t)nfrozen, sizeof *frozen, freeze_cmp);
+    int m = 0;   // a region queued twice (a leftover candidate re-added) is queried once
+    for (int i = 0; i < nfrozen; i++)
+        if (!m || frozen[i] != frozen[m - 1]) frozen[m++] = frozen[i];
+    nfrozen = m;
+    for (int i = 0; i < nfrozen;) {
+        int k = i;
+        while (k + 1 < nfrozen && frozen[k + 1] - frozen[k] <= SNAP_FROZEN_SPAN) k++;
+        uint64_t a = (uint64_t)frozen[i] << REG_SHIFT, b = ((uint64_t)frozen[k] + 1) << REG_SHIFT;
+        if (!query_stamp(a, b, gen_next()))
+            for (int j = i; j <= k; j++)
+                query_stamp((uint64_t)frozen[j] << REG_SHIFT, ((uint64_t)frozen[j] + 1) << REG_SHIFT, gen_next());
+        i = k + 1;
     }
 }
 
