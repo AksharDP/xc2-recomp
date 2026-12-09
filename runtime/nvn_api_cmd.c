@@ -299,19 +299,34 @@ static uint64_t copy_touch(uint64_t handle, uint64_t now, const char *what) {
 }
 
 // Checks the recording [p, p + n), OP_BEGIN to OP_END: a corrupt record stops here, not in the replay.
-static void check_recording(const uint8_t *p, size_t n) {
+// Returns 1 when it holds a deferred bind (the condition resolve_deferred resolves: OP_BIND_TEX/IMG/SAMP
+// with a source array and 0 < n <= 32), so flatten_recording can preset copy_prefix.deferred and the submit
+// does not walk a recording known to hold none.
+static int check_recording(const uint8_t *p, size_t n) {
+    int deferred = 0;
     for (size_t at = 0;;) {
         op_hdr h;
         memcpy(&h, p + at, sizeof h);
         if (h.size < 8 || (h.size & 7) || h.op >= OP_COUNT_ || h.op == OP_JUMP || h.op == OP_CALL || at + h.size > n ||
             (!at && h.op != OP_BEGIN))
             rt_fatal("nvn: corrupt recording at %p (op %u size %u)", (const void *)(p + at), h.op, h.size);
+        if ((h.op == OP_BIND_TEX || h.op == OP_BIND_IMG || h.op == OP_BIND_SAMP)) {
+            if (h.size < 8 + 24) deferred = 1;
+            else {
+                int32_t nb;
+                uint64_t src;
+                memcpy(&nb, p + at + 8 + 8, 4);    // p_bind_handles.n
+                memcpy(&src, p + at + 8 + 16, 8);  // p_bind_handles.src
+                if (src && nb > 0 && nb <= 32) deferred = 1;
+            }
+        }
         at += h.size;
         if (h.op == OP_END) {
             if (at != n) rt_fatal("nvn: recording at %p ends at %zu of %zu bytes", (const void *)p, at, n);
             break;
         }
     }
+    return deferred;
 }
 
 // The finished recording of o (OP_BEGIN to OP_END; the recording buffer is one block: recording emits no OP_JUMP) as a
@@ -325,7 +340,7 @@ static void check_recording(const uint8_t *p, size_t n) {
 static uint8_t *flatten_recording(cmd_t *o) {
     const uint8_t *p = o->seg + sizeof(copy_prefix);
     size_t n = (size_t)(o->cur - p), cap = (size_t)(o->end - o->seg);
-    check_recording(p, n);
+    int deferred = check_recording(p, n);
     uint8_t *out;
     if (copy_cache_on() && 2 * (n + sizeof(copy_prefix)) >= cap && cap <= FL_MAX_BYTES) {
         out = o->seg;
@@ -339,7 +354,7 @@ static uint8_t *flatten_recording(cmd_t *o) {
         memcpy(out + sizeof(copy_prefix), p, n);
         cap = (size_t)((copy_prefix *)out)->cap;
     }
-    *(copy_prefix *)out = (copy_prefix){COPY_MAGIC, n, 0, 0, 0, cap};
+    *(copy_prefix *)out = (copy_prefix){COPY_MAGIC, n, 0, 0, deferred ? 2 : 1, cap};
     return out + sizeof(copy_prefix);
 }
 
