@@ -72,6 +72,7 @@ static struct {
     int nwr, cwr;
     // since the last summary
     uint64_t subs, hits, drops, inflight;
+    uint64_t wr_seen, wr_max;   // GPU-write ranges at each prune (before merging), sum and max
 } U;
 
 // The capture's state (submitting thread, cap_lock).
@@ -239,6 +240,8 @@ static void wr_prune(uint64_t done) {
     int n = 0;
     for (int i = 0; i < U.nwr; i++)
         if (U.wr[i].fence > done) U.wr[n++] = U.wr[i];
+    U.wr_seen += (uint64_t)n;
+    if ((uint64_t)n > U.wr_max) U.wr_max = (uint64_t)n;
     qsort(U.wr, (size_t)n, sizeof *U.wr, wr_by_lo);
     int m = 0;
     for (int i = 0; i < n; i++) {
@@ -251,15 +254,7 @@ static void wr_prune(uint64_t done) {
     }
     U.nwr = m;
 }
-static int wr_hits(uint64_t lo, uint64_t hi) {   // wr_prune ran: disjoint, sorted
-    int a = 0, b = U.nwr;
-    while (a < b) {
-        int k = (a + b) / 2;
-        if (U.wr[k].hi <= lo) a = k + 1;
-        else b = k;
-    }
-    return a < U.nwr && U.wr[a].lo < hi;
-}
+// (wr_hits is gone: vk_usnap_begin sweeps both sorted lists once instead of binary-searching per region.)
 
 static void summary(void) {
     plat_mutex_lock(&cap_lock);
@@ -270,14 +265,16 @@ static void summary(void) {
     double s = C.subs ? (double)C.subs : 1.0, r = U.subs ? (double)U.subs : 1.0;
     rt_log("vk_usnap: %llu submissions with a snapshot, %llu without; per submission %.0f ranges, %.1f KiB copied in "
            "%.3f ms, %.0f uniform bindings from the copy, %.1f dropped by GPU writes, %.1f left out (GPU writes in "
-           "flight), %.1f refused (not an imported pool), %.1f KiB bound from staging in %.0f ranges",
+           "flight), %.1f refused (not an imported pool), %.1f KiB bound from staging in %.0f ranges, "
+           "%.0f GPU-write ranges at prune (max %llu)",
            (unsigned long long)C.subs, (unsigned long long)C.off_subs, C.regions / s, C.bytes / s / 1024.0,
            C.copy_ns / s / 1e6, U.hits / r, U.drops / r, U.inflight / r, C.refused / s,
-           C.staged_bytes / s / 1024.0, C.staged_ranges / s);
+           C.staged_bytes / s / 1024.0, C.staged_ranges / s, U.wr_seen / r, (unsigned long long)U.wr_max);
     C.subs = C.off_subs = C.regions = C.bytes = C.copy_ns = C.refused = 0;
     C.staged_bytes = C.staged_ranges = 0;
     plat_mutex_unlock(&cap_lock);
     U.subs = U.hits = U.drops = U.inflight = 0;
+    U.wr_seen = U.wr_max = 0;
 }
 
 // The submit call: the uniform ranges the submission binds, merged, those that lie wholly in one imported pool copied.
@@ -328,8 +325,26 @@ void *vk_usnap_capture(void *mcap, const uint64_t *handles, int n) {
     uint64_t t0 = kern_now_ns();
     plat_mutex_lock(&cap_lock);
     C.ncol = 0, C.nbp = 0, C.bp_over = 0;
-    for (int i = 0; i < n; i++)
-        if (handles[i]) collect(nvn_op_first(handles[i]), 0);
+    for (int i = 0; i < n; i++) {
+        if (!handles[i]) continue;
+        const void **progs;
+        const uint64_t *ubo;
+        int nprogs, nubo;
+        if (nvn_copy_lists(handles[i], &progs, &nprogs, &ubo, &nubo)) {
+            // The recording's own lists (EndRecording): same appends collect() would make, without the walk.
+            for (int k = 0; k < nprogs; k++) {
+                if (C.nbp == C.cbp) C.bp = grow(C.bp, &C.cbp, sizeof *C.bp);
+                C.bp[C.nbp++] = progs[k];
+            }
+            for (int k = 0; k < nubo; k++) {
+                uint64_t addr = ubo[2 * k], size = ubo[2 * k + 1];
+                if (!addr || !size) continue;
+                if (C.ncol == C.ccol) C.col = grow(C.col, &C.ccol, sizeof *C.col);
+                uint64_t m = size < MAX_RANGE ? size : MAX_RANGE;
+                C.col[C.ncol++] = (Rng){addr & ~(uint64_t)(ALIGN - 1), addr + m};
+            }
+        } else collect(nvn_op_first(handles[i]), 0);
+    }
     take_programs(cap);
     sort_col();
     int creg = 0;
@@ -404,8 +419,11 @@ void vk_usnap_begin(void *p, uint64_t fence) {
         for (int i = 0; i < U.nreg; i++) needs_arena |= !U.reg[i].buf;
         if (needs_arena) return;
     }
-    for (int i = 0; i < U.nreg; i++)
-        if (wr_hits(U.reg[i].lo, U.reg[i].hi)) U.reg[i].dropped = 1, U.inflight++;
+    int wi = 0;   // both lists are sorted and disjoint: one sweep instead of a binary search per region
+    for (int i = 0; i < U.nreg; i++) {
+        while (wi < U.nwr && U.wr[wi].hi <= U.reg[i].lo) wi++;
+        if (wi < U.nwr && U.wr[wi].lo < U.reg[i].hi) U.reg[i].dropped = 1, U.inflight++;
+    }
     U.on = 1;
     U.subs++;
 }
@@ -461,8 +479,17 @@ int vk_usnap_read(uint64_t addr, uint64_t n, void *dst) {
 
 void vk_usnap_drop(uint64_t addr, uint64_t n) {
     if (!__atomic_load_n(&umode, __ATOMIC_RELAXED) || !n) return;
-    if (U.nwr == U.cwr) U.wr = grow(U.wr, &U.cwr, sizeof *U.wr);
-    U.wr[U.nwr++] = (Wrote){addr, addr + n, U.fence};
+    if (U.nwr && addr <= U.wr[U.nwr - 1].hi && U.wr[U.nwr - 1].lo <= addr + n) {
+        // The terrain rewrites one block before every draw: fold the rewrite into the newest entry (the
+        // same overlap/touch merge wr_prune would do after sorting, with the newest fence winning).
+        Wrote *e = &U.wr[U.nwr - 1];
+        if (addr < e->lo) e->lo = addr;
+        if (addr + n > e->hi) e->hi = addr + n;
+        if (U.fence > e->fence) e->fence = U.fence;
+    } else {
+        if (U.nwr == U.cwr) U.wr = grow(U.wr, &U.cwr, sizeof *U.wr);
+        U.wr[U.nwr++] = (Wrote){addr, addr + n, U.fence};
+    }
     if (!U.on) return;
     for (int i = first_above(addr); i < U.nreg && U.reg[i].lo < addr + n; i++)
         if (!U.reg[i].dropped) U.reg[i].dropped = 1, U.drops++, U.gen++;

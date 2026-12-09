@@ -56,6 +56,9 @@ void nvn_submit_prepare(const uint64_t *handles, int n);   // weak no-op; the co
 // Asynchronous replay: as nvn_submit_prepare, writing the handles to replay to out (a clone where a still queued
 // submission uses the same recording with other deferred binds)
 void nvn_submit_prepare_async(const uint64_t *handles, uint64_t *out, int n);
+// A flattened copy's side lists computed at EndRecording (nvn_api_cmd.c): program binds in walk order and
+// (addr, size) uniform-bind pairs. Borrowed pointers, valid while the copy lives; 0 when it has none.
+int nvn_copy_lists(uint64_t handle, const void ***progs, int *nprogs, const uint64_t **ubo, int *nubo);
 int gfx_replay_async(void);                                // 1: the back end replays submissions on its own thread
 uint64_t gfx_replayed_submits(void);                       // newest submit number (nvn_submit_count) replayed
 // Blocks until the back end has submitted the blit of present number seq (presents numbered in queue order): the game
