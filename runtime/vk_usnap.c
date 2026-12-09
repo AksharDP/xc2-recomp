@@ -76,10 +76,14 @@ static PlatMutex cap_lock = PLAT_MUTEX_INIT;
 static struct {
     Rng *col;                   // collected ranges
     int ncol, ccol;
-    const void **bp;            // programs bound (OP_BIND_PROGRAM), in walk order
+    const void **bp;            // distinct programs bound (OP_BIND_PROGRAM), in first-bind walk order
     int nbp, cbp, bp_over;      // bp_over: a call nested deeper than CALL_DEPTH was not walked
+    const void **seen;          // cap_lock: open-addressing set of bp's entries (NULL: empty slot); bp_seen_* counts the binds
+    int seen_cap, seen_n, bp_seen_all;
+    const void *last_bp;        // the last program bound in walk order: the next submission's carry
     // since the last summary
     uint64_t subs, regions, bytes, copy_ns, refused, off_subs;
+    uint64_t bp_total, bp_max, prog_sort_ns;
 } C;
 // The program bound when the next submission starts: the replay's bound state carries over from one submission to the
 // next (vk_exec.c state_reset runs once). Unknown after a submission whose walk was cut or skipped.
@@ -152,6 +156,37 @@ static void arena_done(void *arg) {   // completion thread (or a dropped capture
     if (a) vmaDestroyBuffer(vk_ctx()->vma, a->buf, a->alloc), free(a);
 }
 
+// cap_lock held: 1 when p (not NULL) is already in C.bp (inserting it there if not). A submission binds programs
+// hundreds of times (795 binds per submission on the pan route, max 1633) and take_programs sorted every bind
+// (0.03 ms), repeats included; collect dedups here so it sorts only the distinct list. The last bind in walk
+// order is kept apart for the carry.
+static int bp_hash(const void *p, int mask) {
+    return (int)((((uintptr_t)p >> 4) * 0x9E3779B97F4A7C15ull) >> 32) & mask;
+}
+
+static int bp_seen(const void *p) {
+    if (!C.seen || (C.seen_n + 1) * 10 > C.seen_cap * 7) {
+        int ncap = C.seen_cap ? C.seen_cap * 2 : 1024;
+        const void **nt = calloc((size_t)ncap, sizeof *nt);
+        if (!nt) rt_fatal("vk_usnap: out of memory");
+        for (int i = 0; i < C.seen_cap; i++) {
+            const void *q = C.seen[i];
+            if (!q) continue;
+            int k = bp_hash(q, ncap - 1);
+            while (nt[k]) k = (k + 1) & (ncap - 1);
+            nt[k] = q;
+        }
+        free(C.seen);
+        C.seen = nt, C.seen_cap = ncap;
+    }
+    int mask = C.seen_cap - 1;
+    int k = bp_hash(p, mask);
+    while (C.seen[k] && C.seen[k] != p) k = (k + 1) & mask;
+    if (C.seen[k]) return 1;
+    C.seen[k] = p, C.seen_n++;
+    return 0;
+}
+
 static void collect(const op_hdr *h, int depth) {
     for (;;) {
         if (h->size < sizeof *h || (h->size & 7) || h->op >= OP_COUNT_)
@@ -167,8 +202,12 @@ static void collect(const op_hdr *h, int depth) {
             else C.bp_over = 1;
         }
         if (h->op == OP_BIND_PROGRAM) {
-            if (C.nbp == C.cbp) C.bp = grow(C.bp, &C.cbp, sizeof *C.bp);
-            C.bp[C.nbp++] = ((const p_bind_program *)a)->prog;
+            const void *prog = ((const p_bind_program *)a)->prog;
+            C.last_bp = prog, C.bp_seen_all++;
+            if (!prog || !bp_seen(prog)) {
+                if (C.nbp == C.cbp) C.bp = grow(C.bp, &C.cbp, sizeof *C.bp);
+                C.bp[C.nbp++] = prog;
+            }
         }
         if (h->op == OP_BIND_UBO) {
             const p_bind_buf *b = a;
@@ -266,10 +305,12 @@ static void summary(void) {
     double s = C.subs ? (double)C.subs : 1.0, r = U.subs ? (double)U.subs : 1.0;
     rt_log("vk_usnap: %llu submissions with a snapshot, %llu without; per submission %.0f ranges, %.1f KiB copied in "
            "%.3f ms, %.0f uniform bindings from the copy, %.1f dropped by GPU writes, %.1f left out (GPU writes in "
-           "flight), %.1f refused (not an imported pool)",
+           "flight), %.1f refused (not an imported pool), %.0f programs bound (max %llu, %.3f ms sorting them)",
            (unsigned long long)C.subs, (unsigned long long)C.off_subs, C.regions / s, C.bytes / s / 1024.0,
-           C.copy_ns / s / 1e6, U.hits / r, U.drops / r, U.inflight / r, C.refused / s);
+           C.copy_ns / s / 1e6, U.hits / r, U.drops / r, U.inflight / r, C.refused / s, C.bp_total / s,
+           (unsigned long long)C.bp_max, C.prog_sort_ns / s / 1e6);
     C.subs = C.off_subs = C.regions = C.bytes = C.copy_ns = C.refused = 0;
+    C.bp_total = C.bp_max = C.prog_sort_ns = 0;
     plat_mutex_unlock(&cap_lock);
     U.subs = U.hits = U.drops = U.inflight = 0;
 }
@@ -292,14 +333,18 @@ static void take_programs(UCap *cap) {
         if (carry) cap->progs[k++] = carry;
         memcpy(cap->progs + k, C.bp, sizeof *C.bp * (size_t)C.nbp);
         k += C.nbp;
+        C.bp_total += (uint64_t)C.bp_seen_all;
+        if ((uint64_t)C.bp_seen_all > C.bp_max) C.bp_max = (uint64_t)C.bp_seen_all;
+        uint64_t sort0 = kern_now_ns();
         qsort(cap->progs, (size_t)k, sizeof *cap->progs, by_ptr);
+        C.prog_sort_ns += kern_now_ns() - sort0;
         int m = 0;
         for (int i = 0; i < k; i++)
             if (!m || cap->progs[m - 1] != cap->progs[i]) cap->progs[m++] = cap->progs[i];
         cap->nprogs = m;
     }
     if (C.bp_over) carry_known = 0;
-    else if (C.nbp) carry = C.bp[C.nbp - 1], carry_known = 1;
+    else if (C.bp_seen_all) carry = C.last_bp, carry_known = 1;
 }
 
 int vk_usnap_programs(const void *p, const void *const **out) {
@@ -321,7 +366,9 @@ void *vk_usnap_capture(const uint64_t *handles, int n) {
     if (!cap) rt_fatal("vk_usnap: out of memory");
     uint64_t t0 = kern_now_ns();
     plat_mutex_lock(&cap_lock);
-    C.ncol = 0, C.nbp = 0, C.bp_over = 0;
+    C.ncol = 0, C.nbp = 0, C.bp_over = 0, C.bp_seen_all = 0, C.last_bp = NULL;
+    if (C.seen) memset(C.seen, 0, (size_t)C.seen_cap * sizeof *C.seen);
+    C.seen_n = 0;
     for (int i = 0; i < n; i++)
         if (handles[i]) collect(nvn_op_first(handles[i]), 0);
     take_programs(cap);

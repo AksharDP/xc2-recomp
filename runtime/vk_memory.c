@@ -1570,6 +1570,7 @@ typedef struct {
     uint64_t subs, upload_bytes, upload_copies, first_n, first_bytes, wb_bytes, wb_copies, wb_ranges, prologues;
     uint64_t create_queries, live_subs, left_out, live_ranges;   // replay
     uint64_t captures, cap_pools, cap_queries, cap_qbytes, cap_t;   // submitting thread (vk_mem_capture)
+    uint64_t cap_ranges, cap_sort_t;
 } MirrorAcc;
 static MirrorAcc mrep;                 // replay: this submission
 static void freeze_pass(void);
@@ -2119,9 +2120,12 @@ void *vk_mem_capture(void) {
     // The bytes are copied after the queries: a page written since keeps its write-watch bit for the next capture.
     cap->done = vk_sync_fence_done();
     cap->wbseq = __atomic_load_n(&s_wbseq, __ATOMIC_ACQUIRE);
-    uint64_t staged_all = 0;
+    uint64_t staged_all = 0, sort_t = 0;
+    int cr0 = ncr;
     if (ncr) {
+        uint64_t sort0 = qpc();
         qsort(cr, (size_t)ncr, sizeof *cr, range_cmp);
+        sort_t = qpc() - sort0;
         int m = 0;   // merged: a flushed range may overlap the pages
         for (int i = 0; i < ncr; i++) {
             if (m && cr[m - 1].r == cr[i].r && cr[i].off <= cr[m - 1].off + cr[m - 1].size) {
@@ -2163,6 +2167,7 @@ void *vk_mem_capture(void) {
     }
     plat_mutex_lock(&mirror_stat_lock);
     macc.captures++, macc.cap_pools += pools, macc.cap_queries += q, macc.cap_qbytes += qb, macc.cap_t += qpc() - t0;
+    macc.cap_ranges += (uint64_t)cr0, macc.cap_sort_t += sort_t;
     plat_mutex_unlock(&mirror_stat_lock);
     perf_span(PERF_SPAN_CAPTURE, span0);
     return cap;
@@ -3033,7 +3038,7 @@ static void mirror_log(uint64_t frame) {
            "in %.1f ranges (staged %.3f MiB, %.1f ranges read on the GPU, %.3f MiB left out for write-backs in flight; "
            "staging arenas %lld, %.1f MiB), first use %.2f pools %.3f MiB, prologues with a live read %.2f, write-back %.3f MiB in %.1f "
            "ranges%s, flush calls %.1f (%.3f MiB), queries %.1f at capture (%.1f MiB) + %.1f at first use, prologues "
-           "%.2f, capture cpu %.3f ms%s",
+           "%.2f, capture cpu %.3f ms, %.1f ranges at capture (%.3f ms sorting them)%s",
            (unsigned long long)frame, (long long)m_live_n, m_live_bytes / M, (long long)m_host_n, m_host_bytes / M,
            (long long)m_refused_n[MR_BUDGET],
            m_refused_bytes[MR_BUDGET] / M, (long long)m_refused_n[MR_UNTRACKED], (long long)m_refused_n[MR_OVERLAP],
@@ -3041,7 +3046,7 @@ static void mirror_log(uint64_t frame) {
            a.upload_copies / f, sb / f / M, sd / f, a.left_out / f / M, (long long)m_stage_arena_n,
            m_stage_arena_bytes / M, a.first_n / f, a.first_bytes / f / M, a.live_subs / f,
            a.wb_bytes / f / M, a.wb_copies / f, wbd, fc / f, fb / f / M, a.cap_queries / f, a.cap_qbytes / f / M,
-           a.create_queries / f, a.prologues / f, qpc_ms(a.cap_t) / f, ver);
+           a.create_queries / f, a.prologues / f, qpc_ms(a.cap_t) / f, a.cap_ranges / f, qpc_ms(a.cap_sort_t) / f, ver);
 }
 
 // With XC2_TRACE=perf every 600 frames: what holds device-local memory, to see what grows over a long session.
