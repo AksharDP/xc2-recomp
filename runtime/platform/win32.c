@@ -341,24 +341,30 @@ uint64_t plat_now_ns(void) {
 static __thread HANDLE sleep_timer;
 static __thread int sleep_timer_tried;
 
-void plat_wait_ns(uint64_t ns) {
+static HANDLE sleep_timer_try(void) {
     if (!sleep_timer_tried) {
         sleep_timer_tried = 1;
         sleep_timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     }
+    return sleep_timer;
+}
+
+void plat_wait_ns(uint64_t ns) {
+    HANDLE t = sleep_timer_try();
     LARGE_INTEGER due = {.QuadPart = -(LONGLONG)(ns / 100)};   // relative, 100 ns units
     if (!due.QuadPart) due.QuadPart = -1;
-    if (sleep_timer && SetWaitableTimerEx(sleep_timer, &due, 0, NULL, NULL, NULL, 0))
-        WaitForSingleObject(sleep_timer, INFINITE);
+    if (t && SetWaitableTimerEx(t, &due, 0, NULL, NULL, NULL, 0))
+        WaitForSingleObject(t, INFINITE);
     else Sleep((DWORD)((ns + 999999) / 1000000));
 }
 
 void plat_sleep_until(uint64_t at) {
+    int precise = sleep_timer_try() != NULL;   // with the high-resolution timer the wait below lands PLAT_SPIN_NS early and the tail spins; without it Sleep rounds up to whole ms, so only bulk-wait past 2 ms
     for (;;) {
         uint64_t now = plat_now_ns();
         if (now >= at) return;
         uint64_t rem = at - now;
-        if (rem > 2000000) plat_wait_ns(rem - PLAT_SPIN_NS);   // the high-resolution timer where available; its Sleep fallback rounds up to whole ms, the loop rechecks
+        if (rem > PLAT_SPIN_NS && (precise || rem > 2000000)) plat_wait_ns(rem - PLAT_SPIN_NS);
         else SwitchToThread();
     }
 }
