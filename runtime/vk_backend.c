@@ -638,8 +638,9 @@ const prog_t *vk_prog_resolve(const prog_t *p) {
         if (pc[i]->orig == orig && pc[i]->need >= s && pc[i]->need < need) best = &pc[i]->p, need = pc[i]->need;
     plat_mutex_unlock_shared(&rl);
     const prog_t *out = best ? best : orig;
-    *h = (ResolveHit){p, out, __atomic_load_n(&pc_gen, __ATOMIC_ACQUIRE),
-                      __atomic_load_n(&pc_drop_gen, __ATOMIC_ACQUIRE), s, 1};
+    // Tag with the generations the scan ran under (g1, d1), not fresh ones: a registration between the
+    // unlock and here bumped pc_gen, and tagging its new value would validate a result computed without it.
+    *h = (ResolveHit){p, out, g1, d1, s, 1};
     return out;
 }
 

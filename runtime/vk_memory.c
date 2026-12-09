@@ -244,9 +244,11 @@ int vk_fix_zero(void) {
 }
 
 static void index_put(PoolRec *r) {
+    pidx_ent old;
+    int had = pidx_remove(&pool_index, r->key, &old);   // an object initialized again without Finalize
     pool_gen_bump_range(r->lo, r->lo + r->size);
+    if (had) pool_gen_bump_range(old.lo, old.hi);   // cached resolves into the replaced range must miss too
     pidx_ent e = {.lo = r->lo, .hi = r->lo + r->size, .base = r->lo, .buf = r, .gpu = r->lo, .key = r->key};
-    pidx_remove(&pool_index, r->key, NULL);   // an object initialized again without Finalize
     if (!pidx_insert(&pool_index, &e)) rt_fatal("vk: out of memory for the pool index");
 }
 
@@ -626,7 +628,9 @@ static uint32_t *gen_chunk[GEN_CHUNKS];
 // both; each capture consumer clears only its own. Pure candidate filters: consumers still verify the page
 // generation against their since, so a cleared bit can only skip pages stamped before that consumer's last
 // sweep. The mirror consumer (capture_pool) and the shadow consumers (shadow_capture_pool/shadow_sync_pool,
-// mutually exclusive by XC2_SHADOW_CAPTURE) never clear each other's bits.
+// mutually exclusive by XC2_SHADOW_CAPTURE) never clear each other's bits. Within one consumer the bits are
+// cleared once per pass, after every pool of the pass examined them (dirty_clear): clearing per pool would
+// let the first of two overlapping pools consume the bits the second still needs.
 static uint64_t *gen_dirty_m[GEN_CHUNKS], *gen_dirty_s[GEN_CHUNKS];
 static uint64_t cap_scanned, cap_dirty;   // gen_lock: capture scan pages examined / dirty, since the last summary
 static uint32_t gen_now;                 // last generation handed out
@@ -726,6 +730,27 @@ static void stamp_page(uint64_t a, uint32_t g) {
 
 static void stamp_range(uint64_t lo, uint64_t hi, uint32_t g) {
     for (uint64_t a = lo; a < hi; a += 1ull << GEN_PAGE_SHIFT) stamp_page(a, g);
+}
+
+// gen_lock held: clears [lo, hi)'s bits in one consumer's bitmaps (tabs: gen_dirty_m or gen_dirty_s) at a
+// pass's end, after every pool of the pass has examined them (see the bitmap note above).
+static void dirty_clear(uint64_t lo, uint64_t hi, uint64_t **tabs) {
+    for (uint64_t a = lo; a < hi;) {
+        uint64_t ci = a >> GEN_CHUNK_SHIFT;
+        uint64_t end = (ci + 1) << GEN_CHUNK_SHIFT;
+        if (end > hi) end = hi;
+        uint64_t *bm = ci < GEN_CHUNKS ? tabs[ci] : NULL;
+        if (bm) {
+            uint64_t p0 = (a >> GEN_PAGE_SHIFT) & (GEN_PER_CHUNK - 1), p1 = ((end - 1) >> GEN_PAGE_SHIFT) & (GEN_PER_CHUNK - 1);
+            for (uint64_t w = p0 >> 6; w <= (p1 >> 6); w++) {
+                uint64_t mask = ~0ull;
+                if (w == (p0 >> 6)) mask &= ~0ull << (p0 & 63);
+                if (w == (p1 >> 6) && (p1 & 63) != 63) mask &= (1ull << ((p1 & 63) + 1)) - 1;
+                bm[w] &= ~mask;
+            }
+        }
+        a = end;
+    }
 }
 
 // Write-watch query of [lo, hi), stamping its written pages with g (gen_lock held exclusively). One call over the whole
@@ -1192,8 +1217,7 @@ static void shadow_sync_run(PoolRec **prs, int n) {
                 uint64_t mask = ~0ull;
                 if (w == (p0 >> 6)) mask &= ~0ull << (p0 & 63);
                 if (w == (p1 >> 6) && (p1 & 63) != 63) mask &= (1ull << ((p1 & 63) + 1)) - 1;
-                uint64_t bits = bm[w] & mask;
-                bm[w] &= ~mask;
+                uint64_t bits = bm[w] & mask;   // cleared at the run's end (dirty_clear), not per pool
                 cap_scanned += (uint64_t)__builtin_popcountll(mask);
                 while (bits) {
                     int bit = __builtin_ctzll(bits);
@@ -1210,6 +1234,7 @@ static void shadow_sync_run(PoolRec **prs, int n) {
         }
         if (run) shadow_copy(r, run, phi, 0);
     }
+    for (int pi = 0; pi < n; pi++) dirty_clear(prs[pi]->import_lo, prs[pi]->import_hi, gen_dirty_s);
 }
 
 void vk_mem_shadow_sync(void) {
@@ -2056,8 +2081,7 @@ static int capture_pool(PoolRec *r) {
             uint64_t mask = ~0ull;
             if (w == (p0 >> 6)) mask &= ~0ull << (p0 & 63);
             if (w == (p1 >> 6) && (p1 & 63) != 63) mask &= (1ull << ((p1 & 63) + 1)) - 1;
-            uint64_t bits = bm[w] & mask;
-            bm[w] &= ~mask;   // consumed by this capture (bits outside [a, b) stay)
+            uint64_t bits = bm[w] & mask;   // cleared at the capture's end (dirty_clear), not per pool
             cap_scanned += (uint64_t)__builtin_popcountll(mask);
             while (bits) {
                 int bit = __builtin_ctzll(bits);
@@ -2110,8 +2134,7 @@ static int shadow_capture_pool(PoolRec *r) {
             uint64_t mask = ~0ull;
             if (w == (p0 >> 6)) mask &= ~0ull << (p0 & 63);
             if (w == (p1 >> 6) && (p1 & 63) != 63) mask &= (1ull << ((p1 & 63) + 1)) - 1;
-            uint64_t bits = bm[w] & mask;
-            bm[w] &= ~mask;
+            uint64_t bits = bm[w] & mask;   // cleared at the capture's end (dirty_clear), not per pool
             cap_scanned += (uint64_t)__builtin_popcountll(mask);
             while (bits) {
                 int bit = __builtin_ctzll(bits);
@@ -2188,6 +2211,7 @@ void *vk_mem_capture(void) {
             }
         }
         for (int i = 0; i < nm; i++) pools += (uint64_t)capture_pool(mlist[i]);
+        for (int i = 0; i < nm; i++) dirty_clear(mlist[i]->import_lo, mlist[i]->import_hi, gen_dirty_m);
         if (__atomic_load_n(&nwredo, __ATOMIC_RELAXED)) wb_redo_take();
         // A generation of its own, also when nothing was queried: a region stamped by an earlier capture and not covered
         // by this one (its pool refused since) must not pass the replay's snap_capgen test for this submission.
@@ -2217,6 +2241,11 @@ void *vk_mem_capture(void) {
         for (int i = 0; i < pool_index.n; i++) {
             PoolRec *r = pool_index.e[i].buf;
             if (r->kind == POOL_IMPORT && r->smap && r->import_hi > r->import_lo) pools += (uint64_t)shadow_capture_pool(r);
+        }
+        for (int i = 0; i < pool_index.n; i++) {
+            PoolRec *r = pool_index.e[i].buf;
+            if (r->kind == POOL_IMPORT && r->smap && r->import_hi > r->import_lo)
+                dirty_clear(r->import_lo, r->import_hi, gen_dirty_s);
         }
         cap->gen = gen_next();   // a generation of its own, as above
         for (int i = 0; i < pool_index.n; i++) {   // the regions just queried (frozen ones count: nothing wrote them)

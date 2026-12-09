@@ -396,9 +396,15 @@ static int inf_apply(InfEnt *e, uint64_t strm_a, unsigned start) {
         __atomic_add_fetch(&inf_fail[1], 1, __ATOMIC_RELAXED);
         return 0;
     }
-    if (e->wsize && memcmp(e->win, (const void *)(uintptr_t)rd64(st + ST_WINDOW), e->whave0)) {
-        __atomic_add_fetch(&inf_fail[2], 1, __ATOMIC_RELAXED);
-        return 0;
+    if (e->wsize && e->whave0) {   // the valid history ends at wnext0 and may wrap: compare it in order
+        const uint8_t *win = (const void *)(uintptr_t)rd64(st + ST_WINDOW);
+        uint32_t at = (e->wnext0 + e->wsize - e->whave0) % e->wsize;
+        uint32_t first = e->wsize - at < e->whave0 ? e->wsize - at : e->whave0;
+        if (memcmp(e->win, win + at, first) ||
+            (first < e->whave0 && memcmp(e->win + first, win, e->whave0 - first))) {
+            __atomic_add_fetch(&inf_fail[2], 1, __ATOMIC_RELAXED);
+            return 0;
+        }
     }
     if (e->made && memcmp(e->back, (const void *)(uintptr_t)(s->next_out - e->made), e->made)) {
         __atomic_add_fetch(&inf_fail[3], 1, __ATOMIC_RELAXED);
@@ -542,8 +548,8 @@ static void capture_call(uint64_t strm_a, unsigned start) {
 
 // Stores a just-decoded chunk. The scalar inputs were captured before the decode; the buffers are copied
 // after it (input and back-output bytes are untouched by the decode, tables are read-only during it, and
-// the window copy is post-decode — a wrapped window simply never verifies, which is safe). inf_lock held
-// by the caller not required: allocation happens unlocked, only the slot/budget work is locked.
+// the window history arrives pre-decode in win_pre, in chronological order). inf_lock held by the caller
+// not required: allocation happens unlocked, only the slot/budget work is locked.
 static void inf_insert(InfEnt *e, uint64_t fp, uint64_t strm_a, unsigned start, uint64_t next_in0, uint64_t next_out0,
                        uint32_t made0, const uint8_t *win_pre) {
     GStream *s = (GStream *)(uintptr_t)strm_a;
@@ -560,7 +566,7 @@ static void inf_insert(InfEnt *e, uint64_t fp, uint64_t strm_a, unsigned start, 
     e->lc = malloc(4 * 852);
     e->dc = malloc(4 * 592);
     e->out = malloc(e->produced ? e->produced : 1);
-    if (!e->in || !e->win || !e->back || !e->lc || !e->dc || !e->out) {
+    if (!e->in || !e->win || !e->back || !e->lc || !e->dc || !e->out || (e->whave0 && !win_pre)) {
         free(e->in), free(e->win), free(e->back), free(e->lc), free(e->dc), free(e->out), free(e);
         return;
     }
@@ -662,9 +668,20 @@ static void inflate_fast_host(Cpu *c) {
             // Pre-decode scalars and window snapshot for a possible insert (see inf_insert).
             uint64_t st = gs->state, next_in0 = gs->next_in, next_out0 = gs->next_out;
             uint8_t *win_pre = NULL;
-            if (fp && cache_on && avail >= 8192 && rd32(st + ST_WHAVE)) {
-                win_pre = malloc(rd32(st + ST_WHAVE));
-                if (win_pre) memcpy(win_pre, (const void *)(uintptr_t)rd64(st + ST_WINDOW), rd32(st + ST_WHAVE));
+            {
+                uint32_t wh = rd32(st + ST_WHAVE), ws = rd32(st + ST_WSIZE), wn = rd32(st + ST_WNEXT);
+                if (fp && cache_on && avail >= 8192 && wh && wh <= ws) {
+                    // The valid history in chronological order: wh bytes ending at wn, wrapping in the window.
+                    // (wh > ws cannot happen in zlib; the insert guard then simply never stores.)
+                    win_pre = malloc(wh);
+                    if (win_pre) {
+                        const uint8_t *win = (const void *)(uintptr_t)rd64(st + ST_WINDOW);
+                        uint32_t at = (wn + ws - wh) % ws;
+                        uint32_t first = ws - at < wh ? ws - at : wh;
+                        memcpy(win_pre, win + at, first);
+                        if (first < wh) memcpy(win_pre + first, win, wh - first);
+                    }
+                }
             }
             uint32_t bits0 = rd32(st + ST_BITS), sane0 = rd32(st + ST_SANE), lenb = rd32(st + ST_LENBITS),
                      distb = rd32(st + ST_DISTBITS), wsize0 = rd32(st + ST_WSIZE), whave0 = rd32(st + ST_WHAVE),

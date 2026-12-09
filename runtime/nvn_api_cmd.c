@@ -170,18 +170,19 @@ void nvn_pins_each(void (*fn)(const tex_t *pin, void *ctx), void *ctx) {
 // adding control memory again releases the copies recorded there without walking every live copy. 4 KiB pages cost
 // about 500 lookups per AddControlMemory under the exclusive lock (1.4.3 field: 53 calls a frame, 2 MiB ranges, 3.7
 // copies per page), and the recording threads waited on it.
-typedef struct { uint64_t magic, bytes, made_at, used_at, deferred, cap; void *side; } copy_prefix;   // deferred: 0 unknown, 1 none, 2 some; cap: the block size copy_alloc gave; side: CopySide* (below), owned by live (magic) copies
+typedef struct { uint64_t magic, bytes, made_at, used_at, deferred, cap; void *side; } copy_prefix;   // deferred: 0 unknown, 1 none, 2 some; cap: the block size copy_alloc gave; side: CopySide* (below), shared with clones
 
 // Per-copy side lists computed by check_recording's walk at EndRecording: the deferred-bind record offsets
 // (from the records start), the OP_BIND_UBO (addr, size) pairs and the OP_BIND_PROGRAM sequence. Submit
 // resolves deferred binds by offset and the uniform snapshot reads the lists, instead of walking the whole
 // recording again at submit (the walks at record, submit and replay were three passes over the same ops).
-// NULL on any copy that did not come from flatten_recording (clones share it read-only; magic==0 clones do
-// not free it, see copy_free).
+// NULL on any copy that did not come from flatten_recording. Clones share the lists read-only: refs counts
+// the live copy plus each clone (under copy_lock), and copy_free drops one reference, the last freeing.
 typedef struct {
     uint32_t *deferred; int ndef, cdef;
     uint64_t *ubo; int nubo, cubo;        // (addr, size) pairs
     const void **progs; int nprog, cprog;
+    int refs;
 } CopySide;
 _Static_assert(sizeof(copy_prefix) % 8 == 0, "records stay 8-byte aligned");
 typedef struct { uintptr_t lo, hi; uint8_t *copy; } cmd_copy;
@@ -256,8 +257,12 @@ static void side_free(CopySide *s) {
     free(s->deferred), free(s->ubo), free(s->progs), free(s);
 }
 
+static void side_release(CopySide *s) {   // copy_lock held
+    if (s && --s->refs <= 0) side_free(s);
+}
+
 static void copy_free(copy_prefix *pf) {
-    if (pf->magic == COPY_MAGIC) side_free(pf->side);   // clones (magic 0) share the original's side lists
+    side_release(pf->side);   // the live copy's reference and each clone's, alike (release_copies clears magic first)
     pf->side = NULL;
     size_t cap = pf->cap;   // the real block size, not the payload
     if (!copy_cache_on() || cap > FL_MAX_BYTES) {
@@ -400,6 +405,7 @@ static uint8_t *flatten_recording(cmd_t *o) {
     size_t n = (size_t)(o->cur - p), cap = (size_t)(o->end - o->seg);
     CopySide *side = calloc(1, sizeof *side);
     int deferred = check_recording(p, n, side ? &side : NULL);
+    if (side) side->refs = 1;   // this live copy's reference (check_recording freed it and NULLed side on failure)
     uint8_t *out;
     if (copy_cache_on() && 2 * (n + sizeof(copy_prefix)) >= cap && cap <= FL_MAX_BYTES) {
         out = o->seg;
@@ -1220,6 +1226,7 @@ void nvn_submit_prepare_async(const uint64_t *handles, uint64_t *out, int n) {
             memcpy(cl, pf, sz);
             cl->cap = clcap;   // the clone
             cl->magic = 0;   // not a live handle: the game never sees it
+            if (cl->side) ((CopySide *)cl->side)->refs++;   // the clone's reference: the lists outlive the original
             cl->used_at = now;
             zombie_add(cl);
             out[i] = (uintptr_t)(cl + 1);

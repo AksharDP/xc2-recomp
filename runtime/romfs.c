@@ -787,32 +787,37 @@ uint32_t romfs_entry_type(int *out, const char *path) {
     char rel[4200];
     const char *p = romfs_path_relative(mount_name, path, rel, sizeof rel) ? rel : NULL;
     if (!p) return FS_R_PATH_NOT_FOUND;
-    // One lower-bound search per table, reused for the folder test: the first entry at or after p is the
-    // file itself when it exists, and otherwise the first file under p/ when a folder does (any entry in
-    // between would sort before p/, so none can be missed).
+    // The file test is one lower-bound search per table. The folder test searches the slash-suffixed key:
+    // a sibling sorting between p and p/ ("foo-bar" for folder "foo", '.' and '-' both precede '/') would
+    // otherwise be the lower-bound hit and hide the folder behind it.
     size_t n = strlen(p);
+    char key[4200];
+    size_t kn = n;
+    if (n && p[n - 1] != '/') {
+        if (n + 1 >= sizeof key) return FS_R_PATH_NOT_FOUND;
+        memcpy(key, p, n), key[n] = '/', key[n + 1] = 0, kn = n + 1;
+    } else {
+        memcpy(key, p, n + 1);
+    }
     uint64_t i = lower(p);
-    if (i < file_count) {
-        const char *en = entry_name(entry(i));
-        if (!strcmp(p, en)) {
-            *out = FS_ENTRY_FILE;
-            return 0;
-        }
-        if (!strncmp(en, p, n) && en[n] == '/') {
-            *out = FS_ENTRY_DIRECTORY;
-            return 0;
-        }
+    if (i < file_count && !strcmp(p, entry_name(entry(i)))) {
+        *out = FS_ENTRY_FILE;
+        return 0;
+    }
+    i = lower(key);
+    if (i < file_count && !strncmp(entry_name(entry(i)), key, kn)) {
+        *out = FS_ENTRY_DIRECTORY;
+        return 0;
     }
     size_t k = added_lower(p);
-    if (k < nadded) {
-        if (!strcmp(p, added[k])) {
-            *out = FS_ENTRY_FILE;
-            return 0;
-        }
-        if (!strncmp(added[k], p, n) && added[k][n] == '/') {
-            *out = FS_ENTRY_DIRECTORY;
-            return 0;
-        }
+    if (k < nadded && !strcmp(p, added[k])) {
+        *out = FS_ENTRY_FILE;
+        return 0;
+    }
+    k = added_lower(key);
+    if (k < nadded && !strncmp(added[k], key, kn)) {
+        *out = FS_ENTRY_DIRECTORY;
+        return 0;
     }
     return FS_R_PATH_NOT_FOUND;
 }
