@@ -40,3 +40,8 @@ jobs:
           CC: clang
           XC2_TEST_REQUIRE_DEPS: "1"
         run: python tests/shadow_capture_lifetime_test.py
+      - name: Check bounded CPU snapshot reuse without a GPU or game files
+        env:
+          CC: clang
+          XC2_TEST_REQUIRE_DEPS: "1"
+        run: python tests/snapshot_cache_test.py
