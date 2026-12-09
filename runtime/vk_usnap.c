@@ -44,7 +44,9 @@ typedef struct Arena {
 } Arena;
 
 typedef struct { uint64_t lo, hi; } Rng;
-typedef struct { uint64_t lo, hi, off; int dropped; } Reg;
+// buf/map set when the range's bytes are the mirror capture's staged copy (vk_mem_staged_find), not the
+// usnap arena's: the copy into the arena is skipped and bindings read the staging buffer at off.
+typedef struct { uint64_t lo, hi, off; int dropped; VkBuffer buf; const uint8_t *map; } Reg;
 typedef struct { uint64_t lo, hi, fence; } Wrote;
 
 // A capture: the merged ranges and the arena holding their bytes as of the submit call, and the programs the
@@ -80,6 +82,7 @@ static struct {
     int nbp, cbp, bp_over;      // bp_over: a call nested deeper than CALL_DEPTH was not walked
     // since the last summary
     uint64_t subs, regions, bytes, copy_ns, refused, off_subs;
+    uint64_t staged_bytes, staged_ranges;   // ranges already in the mirror capture's staging arena (vk_mem_staged_find)
 } C;
 // The program bound when the next submission starts: the replay's bound state carries over from one submission to the
 // next (vk_exec.c state_reset runs once). Unknown after a submission whose walk was cut or skipped.
@@ -266,10 +269,12 @@ static void summary(void) {
     double s = C.subs ? (double)C.subs : 1.0, r = U.subs ? (double)U.subs : 1.0;
     rt_log("vk_usnap: %llu submissions with a snapshot, %llu without; per submission %.0f ranges, %.1f KiB copied in "
            "%.3f ms, %.0f uniform bindings from the copy, %.1f dropped by GPU writes, %.1f left out (GPU writes in "
-           "flight), %.1f refused (not an imported pool)",
+           "flight), %.1f refused (not an imported pool), %.1f KiB bound from staging in %.0f ranges",
            (unsigned long long)C.subs, (unsigned long long)C.off_subs, C.regions / s, C.bytes / s / 1024.0,
-           C.copy_ns / s / 1e6, U.hits / r, U.drops / r, U.inflight / r, C.refused / s);
+           C.copy_ns / s / 1e6, U.hits / r, U.drops / r, U.inflight / r, C.refused / s,
+           C.staged_bytes / s / 1024.0, C.staged_ranges / s);
     C.subs = C.off_subs = C.regions = C.bytes = C.copy_ns = C.refused = 0;
+    C.staged_bytes = C.staged_ranges = 0;
     plat_mutex_unlock(&cap_lock);
     U.subs = U.hits = U.drops = U.inflight = 0;
 }
@@ -339,14 +344,28 @@ void *vk_usnap_capture(const uint64_t *handles, int n) {
             continue;
         }
         if (cap->nreg == creg) cap->reg = grow(cap->reg, &creg, sizeof *cap->reg);
-        cap->reg[cap->nreg++] = (Reg){lo, hi, total, 0};
+        {
+            // Already copied by the mirror capture of this submit (vk_mem_capture ran first): bind from its
+            // staging arena instead of copying again. 256-aligned offsets only (the largest uniform alignment).
+            VkBuffer sbuf;
+            VkDeviceSize soff;
+            const uint8_t *smap;
+            if (vk_mem_staged_find(lo, hi - lo, &sbuf, &soff, &smap) && !(soff % 256)) {
+                cap->reg[cap->nreg++] = (Reg){lo, hi, soff, 0, sbuf, smap};
+                C.staged_bytes += hi - lo, C.staged_ranges++;
+                continue;
+            }
+        }
+        cap->reg[cap->nreg++] = (Reg){lo, hi, total, 0, VK_NULL_HANDLE, NULL};
         total += (hi - lo + ALIGN - 1) & ~(uint64_t)(ALIGN - 1);
     }
     cap->done = vk_sync_fence_done();   // before the copy: a write-back done later is not in its bytes
     if (cap->nreg && (cap->arena = arena_get(total))) {
-        for (int i = 0; i < cap->nreg; i++)
+        for (int i = 0; i < cap->nreg; i++) {
+            if (cap->reg[i].buf) continue;   // staged by the mirror capture: no second copy
             memcpy(cap->arena->map + cap->reg[i].off, (const void *)(uintptr_t)cap->reg[i].lo,
                    cap->reg[i].hi - cap->reg[i].lo);
+        }
         vmaFlushAllocation(vk_ctx()->vma, cap->arena->alloc, 0, total);   // a no-op on coherent memory
         C.subs++, C.regions += (uint64_t)cap->nreg, C.bytes += total, C.copy_ns += kern_now_ns() - t0;
     }
@@ -406,7 +425,7 @@ int vk_usnap_find(uint64_t addr, uint64_t n, uint64_t align, VkDescriptorBufferI
     if (r->dropped || addr < r->lo || addr + n > r->hi) return 0;
     uint64_t off = r->off + (addr - r->lo);
     if (off % align) return 0;
-    *out = (VkDescriptorBufferInfo){U.arena->buf, off, n};
+    *out = (VkDescriptorBufferInfo){r->buf ? r->buf : U.arena->buf, off, n};
     if (vk_capture_on) vk_capture_note(addr, n);   // XC2_CAPTURE: a uniform block read from the submit snapshot
     U.hits++;
     return 1;
@@ -420,7 +439,7 @@ const void *vk_usnap_host(uint64_t addr, uint64_t n) {
     if (i >= U.nreg) return NULL;
     const Reg *r = &U.reg[i];
     if (r->dropped || addr < r->lo || addr + n > r->hi) return NULL;
-    return U.arena->map + r->off + (addr - r->lo);
+    return (r->map ? r->map : U.arena->map) + r->off + (addr - r->lo);
 }
 
 // The same bytes copied to dst; 0 when the snapshot lacks them.
