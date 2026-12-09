@@ -138,11 +138,16 @@ static uint8_t component_of_desc(const tex_t *t, const view_t *v);
 
 static uint32_t agen_idx(uint64_t addr) { return (uint32_t)(addr * 0x9E3779B97F4A7C15ull >> 52); }
 
+// slots_gen is read lock-free by the draw memos (vk_exec_draw.c), who compare slot tokens read afterwards:
+// the token a bump refers to must be published first, and the release store on slots_gen makes it visible to
+// any reader that observes the new generation (ACQUIRE in vk_texture_slots_gen).
+static void slots_gen_bump(void) { __atomic_add_fetch(&slots_gen, 1, __ATOMIC_RELEASE); }
+
 static void tex_gen_bump(uint64_t addr) {
     if (!++tex_gen) tex_gen = 1;
-    slots_gen++;
     uint32_t *g = &agen[agen_idx(addr)];
-    __atomic_store_n(g, *g + 1, __ATOMIC_RELEASE);
+    __atomic_store_n(g, *g + 1, __ATOMIC_RELEASE);   // the token's address generation first
+    slots_gen_bump();
 }
 
 static volatile int32_t tex_ready;
@@ -1353,9 +1358,9 @@ void vk_texture_register(int id, const tex_t *t, const view_t *v) {
     s->used = 1;
     s->ce = NULL;
     __atomic_store_n(&scomp[id], component_of_desc(t, v), __ATOMIC_RELEASE);   // before slots_gen: the shader memo reads both unlocked
-    slots_gen++;
     if (!++reg_serial) reg_serial = 1;
     __atomic_store_n(&sinfo[id], (uint64_t)reg_serial << 16 | agen_idx((uintptr_t)t->mem), __ATOMIC_RELEASE);
+    slots_gen_bump();   // after sinfo: a memo observing the new generation must also observe the new token
     s->has_view = v != NULL;
     if (v) s->v = *v;
     else memset(&s->v, 0, sizeof s->v);
@@ -1441,7 +1446,7 @@ static Tex *slot_resolve(TexSlot *s, view_t *view, int *has_view) {
 
 void vk_texture_lock(void) { lock(); }
 void vk_texture_unlock(void) { unlock(); }
-uint32_t vk_texture_slots_gen(void) { return slots_gen; }
+uint32_t vk_texture_slots_gen(void) { return __atomic_load_n(&slots_gen, __ATOMIC_ACQUIRE); }
 
 uint64_t vk_texture_slot_token(int id) {
     const uint64_t *si = __atomic_load_n(&sinfo, __ATOMIC_ACQUIRE);
@@ -1473,7 +1478,7 @@ const VkTexImage *vk_texture_by_id_locked(int id, view_t *view, int *has_view) {
         // samples what is bound, and slots_gen makes them look the shader up again.
         int stencil = hv && v.set_dsmode && v.dsmode == NVN_TEXTURE_DEPTH_STENCIL_MODE_STENCIL;
         uint8_t comp = s->ce ? component_of(s->ce->pub.format, s->ce->pub.aspect, stencil) : 0;
-        if (comp != scomp[id]) __atomic_store_n(&scomp[id], comp, __ATOMIC_RELEASE), slots_gen++;
+        if (comp != scomp[id]) __atomic_store_n(&scomp[id], comp, __ATOMIC_RELEASE), slots_gen_bump();
         s->cepoch = 0;
     }
     Tex *e = s->ce;

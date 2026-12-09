@@ -2841,7 +2841,10 @@ static int prepare_draw_once(VkExec *ex, int prim, int32_t count, int restart) {
             const VkPipeInfo *minfo = pmset[w].info;
             VkPipeline mp = __atomic_load_n(&minfo->pipeline, __ATOMIC_ACQUIRE);
             if (mp) info = minfo, pending = 0, p = mp, pm_hit = 1;
-            else if (!wait_ms) info = minfo, pending = 1, p = VK_NULL_HANDLE, pm_hit = 1;   // still building: skip as graphics() would
+            else if (!wait_ms && __atomic_load_n(&minfo->building, __ATOMIC_ACQUIRE))
+                info = minfo, pending = 1, p = VK_NULL_HANDLE, pm_hit = 1;   // still building: skip as graphics() would
+            // A null pipeline with building clear is a completed failure: fall through to graphics() so the
+            // result is observed there instead of skipping as pending forever.
             if (pm_hit && w) {   // promote to the front way
                 typeof(pmset[0]) hit = pmset[w];
                 memmove(&pmset[1], &pmset[0], (size_t)w * sizeof hit);

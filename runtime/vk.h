@@ -568,6 +568,8 @@ typedef struct {
     uint32_t n_bindings;
     const VkPipeBinding *bindings;
     uint32_t vs_inputs;                    // Locations the vertex shader reads
+    int building;                          // a background job owns pipeline (vk_pipeline.c publishes both atomically:
+                                           // the draw-side pipe memo reads them without P.lock, ACQUIRE against RELEASE)
     // Independent layouts (vk_caps.gpl): set 0 holds the vertex stage's bindings, set 1 the fragment stage's; bindings
     // are ordered by set. One of the two sets at most is a push set. n_sets 1: everything in set 0 (XC2_GPL=0, compute).
     VkDescriptorSetLayout set_layout1;

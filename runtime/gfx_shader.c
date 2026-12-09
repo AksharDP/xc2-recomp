@@ -1429,6 +1429,7 @@ const GfxShader *gfx_shader_get_async_hashed(int stage, const uint8_t *control, 
 
 static const GfxShader *get_async_one(Req r, int stage, const uint8_t *control, const uint8_t *code,
                                       const GfxShaderAnswers *a, int *pending) {
+    *pending = 0;   // every return path below answers for it (a cached or synchronous result is not pending)
     GfxShader *s = mem_find(r.key);
     if (s) return plat_inc64(&n_hits), s;
     plat_mutex_lock_shared(&X.lock);
