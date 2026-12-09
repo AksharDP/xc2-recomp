@@ -112,6 +112,16 @@ static int memory_type(const VkCtx *c, uint32_t bits, VkMemoryPropertyFlags want
     return -1;
 }
 
+// An import that fails while shadow storage is off (the discrete-NVIDIA default): this pool gets a shadow
+// instead of no GPU buffer, and shadow storage switches on for later pools. Pools already imported keep
+// theirs: every shadow path checks a pool's shadow mapping before touching it (shadow_sync_pool included).
+static int shadow_fallback(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size, const char *why) {
+    rt_log("vk: pool %#llx+%#llx: import failed (%s); falling back to shadow storage", (unsigned long long)addr,
+           (unsigned long long)size, why);
+    __atomic_store_n(&shadow_on, 1, __ATOMIC_RELEASE);
+    return shadow_pool(c, r, addr, size);
+}
+
 // CPU-visible storage: the guest pages themselves become the buffer's memory (VK_EXT_external_memory_host).
 static int import_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
     if (shadow_on) return shadow_pool(c, r, addr, size);
@@ -127,7 +137,7 @@ static int import_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
                                 : VK_ERROR_EXTENSION_NOT_PRESENT;
     if (res != VK_SUCCESS || !hp.memoryTypeBits) {
         rt_log("vk: pool %#llx+%#llx: host pointer not importable (%d)", (unsigned long long)addr, (unsigned long long)size, (int)res);
-        return 0;
+        return shadow_fallback(c, r, addr, size, "host pointer not importable");
     }
     VkExternalMemoryBufferCreateInfo eb = {.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
                                            .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT};
@@ -135,7 +145,8 @@ static int import_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
                              .usage = pool_usage(c), .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
     if ((res = vkCreateBuffer(c->device, &bi, NULL, &r->buf)) != VK_SUCCESS) {
         rt_log("vk: pool %#llx: vkCreateBuffer for the import failed (%d)", (unsigned long long)addr, (int)res);
-        return 0;
+        r->buf = VK_NULL_HANDLE;
+        return shadow_fallback(c, r, addr, size, "import buffer creation failed");
     }
     VkMemoryRequirements req;
     vkGetBufferMemoryRequirements(c->device, r->buf, &req);
@@ -147,7 +158,7 @@ static int import_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
                (unsigned long long)n);
         vkDestroyBuffer(c->device, r->buf, NULL);
         r->buf = VK_NULL_HANDLE;
-        return 0;
+        return shadow_fallback(c, r, addr, size, "no memory type for the import");
     }
     VkImportMemoryHostPointerInfoEXT im = {.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT,
                                            .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
@@ -161,7 +172,7 @@ static int import_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
         vkDestroyBuffer(c->device, r->buf, NULL);
         r->buf = VK_NULL_HANDLE;
         r->mem = VK_NULL_HANDLE;
-        return 0;
+        return shadow_fallback(c, r, addr, size, "host memory import failed");
     }
     plat_inc32(&n_imports);
     return 1;
@@ -1116,6 +1127,7 @@ static void shadow_fresh(PoolRec *r, const VkBufferCopy *m, int k) {
 
 // shadow_lock and gen_lock held: stamps the pool's written pages and copies those newer than its shadow.
 static void shadow_sync_pool(PoolRec *r) {
+    if (!r->smap) return;   // an imported pool (shadow storage latched on after a later pool's import failed)
     uint64_t lo = r->import_lo, hi = r->import_hi;
     uint32_t g = gen_next();
     int tracked = 1;
@@ -1665,7 +1677,7 @@ static void wbf_prune(uint64_t done) {
     nwbf = n;
 }
 
-static void mirror_mode(int discrete, int host_import, uint32_t vendor) {
+static void mirror_mode(int discrete, int host_import, uint32_t vendor, int gpu_discrete) {
     const char *e = cfg_value("XC2_MEMORY");
     const char *sh = cfg_get("XC2_SHADOW");
 #ifdef _WIN32
@@ -1674,7 +1686,7 @@ static void mirror_mode(int discrete, int host_import, uint32_t vendor) {
     // The shadow copy exists for amdgpu's userptr re-protection cost (see the shadow storage note below);
     // a discrete NVIDIA GPU imports guest pages without it, as on Windows, so it skips the copy by default.
     // XC2_SHADOW=1 still asks for it there.
-    shadow_on = sh && *sh ? !!strcmp(sh, "0") : !(discrete && vendor == 0x10de);
+    shadow_on = sh && *sh ? !!strcmp(sh, "0") : !(gpu_discrete && vendor == 0x10de);
 #endif
     // A driver without VK_EXT_external_memory_host cannot import guest pages: shadow storage is then the only way
     // (vk_require.h makes the extension optional for this). XC2_VK_HIDE_EXT=VK_EXT_external_memory_host tests it.
@@ -3110,7 +3122,7 @@ void vk_mem_class_log(const VkPhysicalDeviceProperties *p, const VkPhysicalDevic
                               f & VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT ? " LAZY" : "");
     }
     rt_log("%s", line);
-    mirror_mode(discrete, host_import, p->vendorID);
+    mirror_mode(discrete, host_import, p->vendorID, p->deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU);
 }
 
 // ---------------------------------------------------------------- upload batches and deferred destruction

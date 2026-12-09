@@ -206,7 +206,7 @@ amdgpu), and importing pins the pages, which drops their write protection. Each 
 host-visible copy (shadow storage, `runtime/vk_memory.c`): the pages the CPU wrote go in before each submit, and the GPU's
 writes come back at its fence. In play that costs about 0.2 ms a frame and doubles the memory of those pools (about
 1.1 GB). A discrete NVIDIA GPU skips the copy by default (the cost measured was amdgpu's) and imports as on Windows
-instead; `XC2_SHADOW=1` turns it on there too, and `XC2_SHADOW=1` turns it on under Windows. The Steam Deck's RADV has `VK_EXT_external_memory_host` as
+instead (a pool whose import fails falls back to a shadow instead of having no GPU buffer); `XC2_SHADOW=1` turns it on there too, and `XC2_SHADOW=1` turns it on under Windows. The Steam Deck's RADV has `VK_EXT_external_memory_host` as
 well: the shadow copies are chosen for the measured cost above, not for a missing extension.
 
 The Deck's GPU (Van Gogh) has no native ASTC, so its textures go through the compute decoder (`runtime/vk_astc.c`,
