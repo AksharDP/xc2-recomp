@@ -953,7 +953,8 @@ static uint64_t page_hi(const PoolRec *r) { return (r->lo + r->size + 0xfff) & ~
 // - GPU -> guest: the replay notes each GPU write into CPU-visible memory at record time (vk_mem_gpu_pending) and
 //   reports it at the fence (vk_gpu_written), which copies those bytes back into guest memory. Until then the CPU
 //   copies skip them: a page the CPU and the GPU both write keeps the GPU's bytes.
-// XC2_SHADOW=1/0 forces the mode on or off; the default is on for Linux.
+// XC2_SHADOW=1/0 forces the mode on or off; the default is on for Linux except on a discrete NVIDIA GPU
+// (mirror_mode), whose driver does not have the amdgpu re-protection cost above.
 //
 // Submit-time captures (XC2_SHADOW_CAPTURE=1): instead of the per-part sync, the game's submit call copies the pages
 // written since each shadow's sgen into a staging arena (vk_mem_capture), and the replay's first prologue of that
@@ -1664,13 +1665,16 @@ static void wbf_prune(uint64_t done) {
     nwbf = n;
 }
 
-static void mirror_mode(int discrete, int host_import) {
+static void mirror_mode(int discrete, int host_import, uint32_t vendor) {
     const char *e = cfg_value("XC2_MEMORY");
     const char *sh = cfg_get("XC2_SHADOW");
 #ifdef _WIN32
     shadow_on = sh && *sh && strcmp(sh, "0");
 #else
-    shadow_on = !sh || !*sh || strcmp(sh, "0");
+    // The shadow copy exists for amdgpu's userptr re-protection cost (see the shadow storage note below);
+    // a discrete NVIDIA GPU imports guest pages without it, as on Windows, so it skips the copy by default.
+    // XC2_SHADOW=1 still asks for it there.
+    shadow_on = sh && *sh ? !!strcmp(sh, "0") : !(discrete && vendor == 0x10de);
 #endif
     // A driver without VK_EXT_external_memory_host cannot import guest pages: shadow storage is then the only way
     // (vk_require.h makes the extension optional for this). XC2_VK_HIDE_EXT=VK_EXT_external_memory_host tests it.
@@ -3106,7 +3110,7 @@ void vk_mem_class_log(const VkPhysicalDeviceProperties *p, const VkPhysicalDevic
                               f & VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT ? " LAZY" : "");
     }
     rt_log("%s", line);
-    mirror_mode(discrete, host_import);
+    mirror_mode(discrete, host_import, p->vendorID);
 }
 
 // ---------------------------------------------------------------- upload batches and deferred destruction
