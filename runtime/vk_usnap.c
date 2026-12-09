@@ -326,6 +326,10 @@ static int by_ptr(const void *a, const void *b) {
 // distinct; unknown when the carried one is or the walk was cut. Leaves the one bound at its end as the next carry.
 static void take_programs(UCap *cap) {
     cap->progs_known = carry_known && !C.bp_over;
+    // The bind counters describe the binds collect walked, known carry or not (a cut walk counts its prefix);
+    // only the sort is skipped when the carried set is unknown, so only its time stays inside the known branch.
+    C.bp_total += (uint64_t)C.bp_seen_all;
+    if ((uint64_t)C.bp_seen_all > C.bp_max) C.bp_max = (uint64_t)C.bp_seen_all;
     if (cap->progs_known) {
         int n = C.nbp + 1;
         if (!(cap->progs = malloc(sizeof *cap->progs * (size_t)n))) rt_fatal("vk_usnap: out of memory");
@@ -333,8 +337,6 @@ static void take_programs(UCap *cap) {
         if (carry) cap->progs[k++] = carry;
         memcpy(cap->progs + k, C.bp, sizeof *C.bp * (size_t)C.nbp);
         k += C.nbp;
-        C.bp_total += (uint64_t)C.bp_seen_all;
-        if ((uint64_t)C.bp_seen_all > C.bp_max) C.bp_max = (uint64_t)C.bp_seen_all;
         uint64_t sort0 = kern_now_ns();
         qsort(cap->progs, (size_t)k, sizeof *cap->progs, by_ptr);
         C.prog_sort_ns += kern_now_ns() - sort0;
