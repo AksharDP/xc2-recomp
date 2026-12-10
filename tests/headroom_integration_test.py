@@ -15,11 +15,14 @@ class HeadroomIntegrationTest(unittest.TestCase):
         self.assertIsNotNone(cc,'Clang required')
         inc = Path(cc).parent.parent/'include'
         vma = Path(os.environ.get('VMA_INCLUDE_DIR',str(inc/'vma' if os.name=='nt' else Path('/usr/include'))))
+        vulkan = Path(os.environ.get('VULKAN_INCLUDE_DIR', str(inc if os.name == 'nt' else Path('/usr/include'))))
+        self.assertTrue((vma / 'vk_mem_alloc.h').is_file(), 'VMA headers required')
+        self.assertTrue((vulkan / 'vulkan/vulkan.h').is_file(), 'Vulkan headers required')
         build = ROOT/'build'; build.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='headroom-integration-',dir=build) as tmp:
             exe=Path(tmp)/'fixture.exe'
             cmd=[cc,'-std=gnu17','-O2','-ffunction-sections','-fdata-sections','-fno-unwind-tables',
-                 '-fno-asynchronous-unwind-tables','-I',str(ROOT/'runtime'),'-I',str(vma),
+                 '-fno-asynchronous-unwind-tables','-I',str(ROOT/'runtime'),'-I',str(vma),'-I',str(vulkan),
                  str(ROOT/'tests/headroom_integration_fixture.c'),'-Wl,--gc-sections','-o',str(exe)]
             r=subprocess.run(cmd,capture_output=True,text=True,timeout=60)
             self.assertEqual(r.returncode,0,r.stdout+r.stderr)
