@@ -595,7 +595,7 @@ set xc2qte XC2_QTE_FIX 1
 site xc2qte main 1d0c4 sha:2be412566151306f 1e2e1008
 site xc2qte main 3bb670 sha:bca0d338fa39aedd 97fe7908
 site xc2qte main 3bb674 sha:2ddbafe335badaf3 bd409e61 1e210800 bd449661 1e202820 bd049660 1e27d001 1e210800 1e240008
-site xc2qte main 53428 sha:cbe8572fe5bb24b1 4ea01c08 d0004b09 bd414928
+site xc2qte main 53428 sha:cbe8572fe5bb24b1 1e204100 d0004b09 bd414928
 
 # xc2qtering (XC2_QTE_GRADE_BY_RING, off): grade a Blade Special press by the ring as drawn instead of by the
 # challenge's clock. It is not a frame-rate fix: the offset described below is the same at 30 fps, so the console
