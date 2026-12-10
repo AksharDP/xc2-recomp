@@ -1006,16 +1006,27 @@ static void shadow_overlay(uint64_t addr, uint64_t size, uint8_t *snap);
 // Diff write-back snapshots come from size classes of powers of two that are kept for reuse: a fresh malloc of the
 // bound range (about 2.5 MiB a frame on the Deck, many blocks over glibc's mmap threshold) page-faulted on every first
 // write, 7 % of the asynchronous replay thread. A block's class is in the 16 bytes before it.
+// Bound idle retention as TotK Recomp's vk_memory.c chunk_new/snap_free does for its GPU merge buffers. Ours are
+// CPU malloc blocks: the byte limit includes rounded capacity and headers, and never applies to active snapshots.
 #define SNAP_CLASSES 40
+#define SNAP_CACHE_BYTES (16ull << 20)
+#define SNAP_CACHE_BLOCKS 32
 static void *snap_free_list[SNAP_CLASSES];
+static uint64_t snap_cached_bytes;
+static unsigned snap_cached_blocks;
 static PlatMutex snap_lock = PLAT_MUTEX_INIT;
 static uint8_t *snap_alloc(uint64_t size) {
+    if (size > (1ull << (SNAP_CLASSES - 1))) return NULL;
     int k = 4;
     while ((1ull << k) < size) k++;
     if (k >= SNAP_CLASSES) return NULL;
     plat_mutex_lock(&snap_lock);
     void *b = snap_free_list[k];
-    if (b) snap_free_list[k] = *(void **)((uint8_t *)b + 16);   // the link is in the data (snap_release)
+    if (b) {
+        snap_free_list[k] = *(void **)((uint8_t *)b + 16);   // the link is in the data (snap_release)
+        snap_cached_bytes -= (1ull << k) + 16;
+        snap_cached_blocks--;
+    }
     plat_mutex_unlock(&snap_lock);
     if (!b) {
         if (!(b = malloc((1ull << k) + 16))) return NULL;
@@ -1027,10 +1038,33 @@ static void snap_release(uint8_t *p) {
     if (!p) return;
     void *b = p - 16;
     int k = *(int *)b;
+    uint64_t bytes = (1ull << k) + 16;
     plat_mutex_lock(&snap_lock);
+    // Only idle blocks count against this cache. Pending GPU work always keeps its snapshot until completion.
+    if (bytes > SNAP_CACHE_BYTES - snap_cached_bytes || snap_cached_blocks >= SNAP_CACHE_BLOCKS) {
+        plat_mutex_unlock(&snap_lock);
+        free(b);
+        return;
+    }
     *(void **)p = snap_free_list[k];   // the link lives in the block's data: the class header stays
     snap_free_list[k] = p - 16;
+    snap_cached_bytes += bytes;
+    snap_cached_blocks++;
     plat_mutex_unlock(&snap_lock);
+}
+// Device work and pending snapshots have been drained by vk_mem_shutdown. Detach under the mutex, free outside it.
+static void snap_clear(void) {
+    void *lists[SNAP_CLASSES];
+    plat_mutex_lock(&snap_lock);
+    memcpy(lists, snap_free_list, sizeof lists);
+    memset(snap_free_list, 0, sizeof snap_free_list);
+    snap_cached_bytes = snap_cached_blocks = 0;
+    plat_mutex_unlock(&snap_lock);
+    for (int k = 0; k < SNAP_CLASSES; k++)
+        for (void *p = lists[k], *next; p; p = next) {
+            next = *(void **)((uint8_t *)p + 16);
+            free(p);
+        }
 }
 static void sapl_prune(void);
 static uint64_t s_pend_n, s_pend_bytes, s_pend_max, s_skip_bytes, s_wb_n, s_cpu_pages, s_clob_bytes, s_wb_skipped;
@@ -3411,6 +3445,7 @@ void vk_mem_shutdown(void) {
     nstouch = nspend = nsdone = 0;   // shadows too, and the write-backs a capture may predate
     s_live_n = s_live_bytes = 0;
     plat_mutex_unlock(&shadow_lock);
+    snap_clear();   // after releasing pending snapshots, which can populate the cache
     for (int i = 0; i < nretiring; i++) destroy_rec(c, retiring[i]);   // finalized ones whose callback never ran
     nretiring = 0;
     __atomic_add_fetch(&pool_gen, 1, __ATOMIC_RELEASE);
