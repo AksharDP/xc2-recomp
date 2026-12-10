@@ -308,12 +308,48 @@ def write_romfs(sources, output, progress=None):
     return report
 
 
+# Names Windows gives to devices, whatever their extension: CON.txt opens the console, not a file.
+RESERVED = {'CON', 'PRN', 'AUX', 'NUL', *(f'COM{i}' for i in range(1, 10)), *(f'LPT{i}' for i in range(1, 10))}
+UNSAFE = set('<>:"|?*') | {chr(c) for c in range(32)}
+
+
+def loose_names_problem(paths):
+    """Why the '/'-separated paths cannot be written as loose files on Windows or Linux, else None.
+
+    Nup._parse already refuses '/', '\\', NUL, '.' and '..' in a name. Written loose (write_tree), a name must also not
+    be one Windows reads differently: a drive ('C:x' replaces the folder it is joined to), an alternate data stream
+    ('a:b'), a device (CON, NUL.txt), or one ending in a dot or space, which Windows drops from a file name. Two
+    paths that differ only by case are one file on Windows, and a path that is both a file and a folder cannot be
+    written either."""
+    seen, folders = {}, set()
+    for path in paths:
+        parts = path.split('/')
+        for part in parts:
+            if not part or any(c in UNSAFE for c in part) or part[-1] in '. ' or \
+                    part.split('.')[0].rstrip(' ').upper() in RESERVED:
+                return f'the name {part!r} in {path!r} cannot be written as a file'
+        folded = path.casefold()
+        if folded in seen:
+            return f'{seen[folded]!r} and {path!r} are one file on a case-insensitive disk'
+        seen[folded] = path
+        folders.update('/'.join(parts[:i]).casefold() for i in range(1, len(parts)))
+    clash = next((p for f, p in seen.items() if f in folders), None)
+    return f'{clash!r} is both a file and a folder' if clash else None
+
+
 def write_tree(nup, tree, output):
-    """Write the files of a package tree (exefs or romfs: path -> NupFile) loose under output, checked."""
+    """Write the files of a package tree (exefs or romfs: path -> NupFile) loose under output, checked. NupError,
+    before anything is written, for a path that cannot be a file under output (loose_names_problem)."""
     output = Path(output)
+    problem = loose_names_problem(tree)
+    if problem:
+        raise NupError(f'{nup.path.name}: {problem}')
+    root = output.resolve()
     with nup.path.open('rb') as f:
         for path, entry in tree.items():
             target = output.joinpath(*path.split('/'))
+            if not target.resolve().is_relative_to(root):   # a second guard: never write outside output
+                raise NupError(f'{nup.path.name}: {path!r} leads outside {output}')
             target.parent.mkdir(parents=True, exist_ok=True)
             with target.open('wb') as out:
                 nup.copy(f, entry, out)
