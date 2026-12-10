@@ -183,9 +183,15 @@ void main() { target = colour + vec4(float(material) * 0.0); }
                 assert max(abs(x - y) for x, y in zip(actual, expected)) < 2e-5, (actual, expected)
                 constant = [[.375, .375, .375, .375]] * 3
                 assert evaluate(fo, viewport, positions, {0: constant})[0] == constant[0]
-        # No spare interface slot: the pass must decline without returning partial modules.
-        skipped = subprocess.run([str(driver), str(BUILD / "vert.spv"), str(BUILD / "frag.spv"), str(vo), str(fo), "2"], capture_output=True)
+        # No spare interface slot (two locations, 8 components): the pass must decline without returning partial modules.
+        skipped = subprocess.run([str(driver), str(BUILD / "vert.spv"), str(BUILD / "frag.spv"), str(vo), str(fo), "8"], capture_output=True)
         assert skipped.returncode == 3
+        # Built-ins count against the limits too. With 16 components a free location exists (locations 0 and 1 are
+        # used, 4 are available), but locations 0-2 and the vertex stage's gl_PerVertex block need more than 16.
+        crowded = subprocess.run([str(driver), str(BUILD / "vert.spv"), str(BUILD / "frag.spv"), str(vo), str(fo), "16"], capture_output=True)
+        assert crowded.returncode == 3, crowded.stdout
+        roomy = subprocess.run([str(driver), str(BUILD / "vert.spv"), str(BUILD / "frag.spv"), str(vo), str(fo), "32"], capture_output=True)
+        assert roomy.returncode == 0, roomy.stdout
         print(env, "SPIR-V validation, numerical interpolation and constant preservation passed")
         # Small/thin primitives near a camera close-up: expanding a homogeneous determinant about the origin loses
         # most of its significant bits. Compare emitted arithmetic with the independent solver at the same FP32 q.

@@ -1484,9 +1484,8 @@ static const VaryingPair *varying_pair(const VkPipeState *s) {
         uint64_t vn, fn;
         const uint32_t *v = gfx_shader_spirv(s->vs, &vn), *f = gfx_shader_spirv(s->fs, &fn);
         const VkPhysicalDeviceLimits *limits = &vk_ctx()->props.limits;
-        unsigned slots = (limits->maxVertexOutputComponents < limits->maxFragmentInputComponents
-                           ? limits->maxVertexOutputComponents : limits->maxFragmentInputComponents) / 4;
-        p->repaired = vk_varying_rewrite(v, (size_t)vn, f, (size_t)fn, slots, &p->v, &p->vn, &p->f, &p->fn);
+        p->repaired = vk_varying_rewrite(v, (size_t)vn, f, (size_t)fn, limits->maxVertexOutputComponents,
+                                         limits->maxFragmentInputComponents, &p->v, &p->vn, &p->f, &p->fn);
         if (p->repaired < 0) {
             LOG_ONCE("vk: cloud-sea interpolation: out of memory rewriting a shader pair; it is drawn unrepaired");
             free(p), p = NULL;

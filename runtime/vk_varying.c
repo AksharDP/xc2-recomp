@@ -72,7 +72,7 @@ static int parse(Module *m, const uint32_t *w, size_t n, unsigned stage) {
         if (((op == POINTER || op == VECTOR || op == ARRAY || op == INT || op == VARIABLE || op == CONSTANT) && len < 4) ||
             ((op == ACCESS || op == INACCESS || op == FUNCTION) && len < 5) || (op == FLOAT && len < 3)) return 0;
         uint32_t result = 0;
-        if (op >= INT && op <= POINTER && len >= 2) result = p[1];
+        if (op >= BOOL && op <= POINTER && len >= 2) result = p[1];
         else if ((op == VARIABLE || op == ACCESS || op == INACCESS || op == CONSTANT) && len >= 4) result = p[2];
         if (result) {
             if (result >= m->bound) return 0;
@@ -198,9 +198,37 @@ static int interpolated_explicitly(const Module *m, uint32_t var) {
     return 0;
 }
 
-static int plan(Pair *p, unsigned locations) {
+// The 32-bit components a variable of type t takes; TOO_MANY for a type this pass does not size.
+enum { TOO_MANY = 1u << 16 };
+static unsigned type_components(const Module *m, uint32_t t, unsigned depth) {
+    if (!t || t >= m->bound || depth > 8) return TOO_MANY;
+    const Id *d = &m->id[t];
+    const uint32_t *s = m->w + d->at;
+    unsigned long long n = TOO_MANY;
+    if (d->op == BOOL) n = 1;
+    else if (d->op == INT || d->op == FLOAT) n = s[2] == 64 ? 2 : 1;
+    else if (d->op == VECTOR) n = (unsigned long long)d->count * type_components(m, d->element, depth + 1);
+    else if (d->op == ARRAY && d->count < m->bound && m->id[d->count].op == CONSTANT)
+        n = (unsigned long long)m->w[m->id[d->count].at + 3] * type_components(m, d->element, depth + 1);
+    else if (d->op == STRUCT) {
+        n = 0;
+        for (unsigned i = 2; i < s[0] >> 16; i++) n += type_components(m, s[i], depth + 1);
+    }
+    return n < TOO_MANY ? (unsigned)n : TOO_MANY;
+}
+// Components of the stage's interface variables without a Location: built-ins and the gl_PerVertex block.
+static unsigned builtin_components(const Module *m, unsigned storage) {
+    unsigned long long n = 0;
+    for (uint32_t i = 1; i < m->bound; i++)
+        if (m->id[i].op == VARIABLE && m->id[i].storage == storage && m->id[i].loc >= 32)
+            n += type_components(m, value_type(m, i), 0);
+    return n < TOO_MANY ? (unsigned)n : TOO_MANY;
+}
+
+static int plan(Pair *p, unsigned vertex_components, unsigned fragment_components) {
     Module *v = &p->v, *f = &p->f;
     uint32_t used = 0;
+    unsigned locations = (vertex_components < fragment_components ? vertex_components : fragment_components) / 4;
     if (v->member_location || f->member_location) return 0;
     if (!locations || locations > 32) locations = 32;
     for (uint32_t i = 1; i < v->bound; i++) {
@@ -240,6 +268,14 @@ static int plan(Pair *p, unsigned locations) {
     for (p->location = 0; p->location < locations; p->location++)
         if (!(used >> p->location & 1)) break;
     if (p->location == locations) return 0;
+    // Built-ins count against the same limits as the locations (Vulkan, "Location Assignment"). Each location in use
+    // in either stage counts whole, as the vertex stage gets any the fragment stage reads and it lacks; the repair
+    // adds one vec4 to each stage, and FragCoord to the fragment stage when it reads none.
+    unsigned user = 4;
+    for (uint32_t m = used; m; m &= m - 1) user += 4;
+    unsigned vertex = builtin_components(v, OUTPUT), fragment = builtin_components(f, INPUT) + (p->coord ? 0 : 4);
+    if (vertex >= TOO_MANY || fragment >= TOO_MANY ||
+        user + vertex > vertex_components || user + fragment > fragment_components) return 0;
     // Ryujinx already declares the support UBO at binding 0. Extend that block instead of declaring a second,
     // differently typed UBO alias of the same binding: the shader has one consistent resource definition.
     for (uint32_t i = 1; i < f->bound; i++) {
@@ -472,7 +508,8 @@ static int rewrite(Pair *p, Module *m, int fragment, Words *out) {
     return 1;
 }
 
-int vk_varying_rewrite(const uint32_t *vs, size_t vn, const uint32_t *fs, size_t fn, unsigned locations,
+int vk_varying_rewrite(const uint32_t *vs, size_t vn, const uint32_t *fs, size_t fn,
+                       unsigned vertex_components, unsigned fragment_components,
                        uint32_t **vout, size_t *vwords, uint32_t **fout, size_t *fwords) {
     *vout = *fout = NULL; *vwords = *fwords = 0;
     Pair p = {0}; Words v = {0}, f = {0}; int result = 0, parsed;
@@ -480,7 +517,7 @@ int vk_varying_rewrite(const uint32_t *vs, size_t vn, const uint32_t *fs, size_t
         result = parsed < 0 ? -1 : 0;
         goto done;
     }
-    if (!plan(&p, locations)) goto done;
+    if (!plan(&p, vertex_components, fragment_components)) goto done;
     // From here on the pair is transformable: a failure is an allocation failure, which a later call may not hit.
     result = -1;
     p.root = calloc(p.f.bound, sizeof *p.root), p.private_ptr = calloc(p.f.bound, sizeof *p.private_ptr);
