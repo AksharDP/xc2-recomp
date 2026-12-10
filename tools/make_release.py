@@ -146,6 +146,8 @@ RUNTIME_SOURCES = sorted(build_game.INSTALL_SIDE | {n for names in mod_abi.SOURC
 
 VERSION_TAG = 'v301'   # installer/layout.py version_tag: the generated/ and build/extracted/ name of 3.0.1
 EXPECTED = 'expected-xc2-3.0.1.json'
+# The last update of each release (tools/xc2_titles.py REGIONS): the setup checks a .nup against its romfs.files_sha256
+NUP_EXPECTED = [EXPECTED, 'expected-xc2-jp-3.0.0.json']
 PROBES = ['--probe-kernel', '--probe-vkexec', '--probe-nvn-tex', '--probe-shader']
 
 
@@ -467,6 +469,20 @@ def build_sources(out):
     (out / 'VERSION').write_text(version() + '\n', encoding='utf-8')
 
 
+def check_nup_digests():
+    """Stop when recomplauncher.json offers a .nup and a release's expected file lacks romfs.files_sha256: the setup
+    refuses every .nup of that release, so the release would offer players a format that fails."""
+    inputs = json.loads((ROOT / 'recomplauncher.json').read_text(encoding='utf-8'))['inputs']
+    if not any('nup' in f.get('extensions', []) for i in inputs for f in i['formats']):
+        return
+    missing = [f'tools/data/{n}' for n in NUP_EXPECTED
+               if not json.loads((ROOT / 'tools' / 'data' / n).read_text(encoding='utf-8'))['romfs'].get('files_sha256')]
+    if missing:
+        sys.exit(f'recomplauncher.json offers a .nup, but romfs.files_sha256 is missing from {", ".join(missing)}. '
+                 'Record it for both releases with tools/romfs_files_digest.py --write (docs/installer.md, '
+                 '"A .nup package") before making a release.')
+
+
 def version():
     """The port version from VERSION with the commit as build metadata: 0.1.0+973c626. The commit keeps two releases of
     one version apart, so the installer reruns the steps an earlier release made."""
@@ -629,6 +645,7 @@ def main():
     if args.prove:
         prove(out)
         return
+    check_nup_digests()
     if out.exists():
         # Renamed first: a folder whose setup is running cannot be renamed (its python holds files open), and deleting
         # it file by file would break that install halfway.
