@@ -198,6 +198,32 @@ static int interpolated_explicitly(const Module *m, uint32_t var) {
     return 0;
 }
 
+// 1 when ptr is var or an access chain rooted at var.
+static int rooted_at(const Module *m, uint32_t ptr, uint32_t var) {
+    for (unsigned depth = 0; ptr < m->bound && ptr != var && m->id[ptr].root && depth < 64; depth++) ptr = m->id[ptr].root;
+    return ptr == var;
+}
+
+// The rewrite turns a repaired input into a Private variable and retypes only the OpAccessChain and
+// OpInBoundsAccessChain results rooted at it. Any other instruction that takes the pointer (a pointer OpCopyObject,
+// OpPtrAccessChain, OpCopyMemory, OpSelect, OpPhi, an OpFunctionCall argument) would keep its Input pointer type
+// and fail validation, so an input used that way keeps its original path.
+static int pointer_escapes(const Module *m, uint32_t var) {
+    for (size_t at = m->first_function; at < m->n; at += m->w[at] >> 16) {
+        const uint32_t *s = m->w + at;
+        unsigned op = s[0] & 65535, len = s[0] >> 16, from = 0, to = 0, step = 1;
+        if (op == 83 && len >= 4) from = 3, to = 4;                          // OpCopyObject: operand
+        else if ((op == 67 || op == 70) && len >= 4) from = 3, to = 4;       // OpPtrAccessChain, OpInBoundsPtrAccessChain: base
+        else if ((op == 63 || op == 64) && len >= 3) from = 1, to = 3;       // OpCopyMemory(Sized): target, source
+        else if (op == SELECT && len >= 6) from = 4, to = 6;                 // OpSelect: the two objects
+        else if (op == 245 && len >= 5) from = 3, to = len, step = 2;        // OpPhi: (value, parent) pairs
+        else if (op == 57 && len >= 4) from = 4, to = len;                   // OpFunctionCall: arguments
+        for (unsigned i = from; i < to; i += step)
+            if (rooted_at(m, s[i], var)) return 1;
+    }
+    return 0;
+}
+
 // The 32-bit components a variable of type t takes; TOO_MANY for a type this pass does not size.
 enum { TOO_MANY = 1u << 16 };
 static unsigned type_components(const Module *m, uint32_t t, unsigned depth) {
@@ -256,7 +282,7 @@ static int plan(Pair *p, unsigned vertex_components, unsigned fragment_component
         unsigned count = components(f, value_type(f, i));
         if (!simple_type(f, value_type(f, i))) return 0;
         used |= 1u << d->loc;
-        if (!count || count > 4 || d->flags || interpolated_explicitly(f, i)) continue;
+        if (!count || count > 4 || d->flags || interpolated_explicitly(f, i) || pointer_escapes(f, i)) continue;
         // Both stages must actually declare the location, with the same float type width.
         int found = 0;
         for (uint32_t j = 1; j < v->bound; j++)

@@ -1,6 +1,6 @@
 """Compile synthetic shader pairs, run the actual C pass, and validate its SPIR-V.
 
-Needs a C compiler, glslangValidator and spirv-val. No game files. CC may name an already-built test driver
+Needs a C compiler, glslangValidator, spirv-as and spirv-val. No game files. CC may name an already-built test driver
 through --driver instead (useful with MSVC). Outputs stay in ignored build/varying-test/.
 """
 import argparse
@@ -143,6 +143,7 @@ def main():
     parser.add_argument("--driver", type=Path)
     parser.add_argument("--glslang", default="glslangValidator")
     parser.add_argument("--validator", default="spirv-val")
+    parser.add_argument("--assembler", default="spirv-as")
     a = parser.parse_args()
     BUILD.mkdir(parents=True, exist_ok=True)
     driver = a.driver.resolve() if a.driver else BUILD / ("varying_repair.exe" if os.name == "nt" else "varying_repair")
@@ -283,6 +284,74 @@ void main() { target = colour + vec4(float(material) * 0.0); }
         for out in (vo, fo):
             run(a.validator, "--target-env", env, out)
         print(env, "unused support-buffer regression passed")
+        # An input read through a copy of its pointer (OpCopyObject): the rewrite retypes only access chains, so that
+        # input keeps its own path while the input read directly is repaired. Glslang never copies a pointer, so the
+        # pair is assembled.
+        copy_vertex, copy_fragment = BUILD / "copy.vert.spvasm", BUILD / "copy.frag.spvasm"
+        copy_vertex.write_text(POINTER_COPY_VERTEX)
+        copy_fragment.write_text(POINTER_COPY_FRAGMENT)
+        for src in (copy_vertex, copy_fragment):
+            run(a.assembler, "--target-env", env, src, "-o", src.with_suffix(".spv"))
+            run(a.validator, "--target-env", env, src.with_suffix(".spv"))
+        out = run(driver, copy_vertex.with_suffix(".spv"), copy_fragment.with_suffix(".spv"), vo, fo).stdout.strip()
+        assert out == "repaired inputs: 1", out
+        for out in (vo, fo):
+            run(a.validator, "--target-env", env, out)
+        print(env, "copied input pointer regression passed")
+
+
+POINTER_COPY_VERTEX = """OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint Vertex %main "main" %pos %a %b
+OpDecorate %pos BuiltIn Position
+OpDecorate %a Location 0
+OpDecorate %b Location 1
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%float = OpTypeFloat 32
+%v4 = OpTypeVector %float 4
+%pout = OpTypePointer Output %v4
+%one = OpConstant %float 1
+%c1 = OpConstantComposite %v4 %one %one %one %one
+%pos = OpVariable %pout Output
+%a = OpVariable %pout Output
+%b = OpVariable %pout Output
+%main = OpFunction %void None %fn
+%l = OpLabel
+OpStore %pos %c1
+OpStore %a %c1
+OpStore %b %c1
+OpReturn
+OpFunctionEnd
+"""
+
+POINTER_COPY_FRAGMENT = """OpCapability Shader
+%glsl = OpExtInstImport "GLSL.std.450"
+OpMemoryModel Logical GLSL450
+OpEntryPoint Fragment %main "main" %a %b %o
+OpExecutionMode %main OriginUpperLeft
+OpDecorate %a Location 0
+OpDecorate %b Location 1
+OpDecorate %o Location 0
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%float = OpTypeFloat 32
+%v4 = OpTypeVector %float 4
+%pin = OpTypePointer Input %v4
+%pout = OpTypePointer Output %v4
+%a = OpVariable %pin Input
+%b = OpVariable %pin Input
+%o = OpVariable %pout Output
+%main = OpFunction %void None %fn
+%l = OpLabel
+%copy = OpCopyObject %pin %a
+%x = OpLoad %v4 %copy
+%y = OpLoad %v4 %b
+%sum = OpFAdd %v4 %x %y
+OpStore %o %sum
+OpReturn
+OpFunctionEnd
+"""
 
 
 if __name__ == "__main__":
