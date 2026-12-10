@@ -13,6 +13,8 @@
 // Under VRAM pressure no headroom is kept: the spare block counts against the budget that decides whether a pool gets
 // its VRAM mirror (vk_memory.c), so while use plus two blocks passes 85% of the budget the anchor goes and nothing new
 // is allocated.
+// Physical RAM is checked as well: leave at least 1 GiB or 20% of total RAM, plus two blocks for actual demand.
+// Unknown memory readings release anchors too. All types share the same background check's available-memory budget.
 // On a discrete GPU, host-visible memory types get no headroom. Their blocks hold the staging and uniform arenas, which fit one 256 MiB
 // block of system memory; the anchor's half block pushed them into a second one, and from that block on every
 // write-watch reset of the process cost about six times as much (15 to 90 us a query on an RTX 4070 Laptop, about 1.5
@@ -22,6 +24,7 @@
 #include "cfg.h"
 #include "host.h"
 #include "vk.h"
+#include "vk_headroom_policy.h"
 #include "platform/platform.h"
 
 #define HR_PERIOD_MS 500
@@ -75,20 +78,20 @@ static void drop_anchor(const VkCtx *c, uint32_t type) {
     H.anchor[type] = NULL;
 }
 
-static void top_up(const VkCtx *c, uint32_t type) {
+static VkDeviceSize top_up(const VkCtx *c, uint32_t type, float used_mb, float total_mb) {
     VkDeviceSize block = block_size(c, type);
-    if (!room(c, type, block)) {
+    if (!vk_headroom_system_room(used_mb, total_mb, block) || !room(c, type, block)) {
         drop_anchor(c, type);
-        return;
+        return 0;
     }
     VkMemoryRequirements req = {.size = block / 2, .alignment = 256, .memoryTypeBits = 1u << type};
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_UNKNOWN};
     VmaAllocation a;
     int64_t before = H.made;
-    if (vmaAllocateMemory(c->vma, &req, &ai, &a, NULL) != VK_SUCCESS) return;
+    if (vmaAllocateMemory(c->vma, &req, &ai, &a, NULL) != VK_SUCCESS) return 0;
     if (H.made == before) {   // there was room
         vmaFreeMemory(c->vma, a);
-        return;
+        return 0;
     }
     drop_anchor(c, type);
     H.anchor[type] = a;
@@ -96,6 +99,7 @@ static void top_up(const VkCtx *c, uint32_t type) {
     if (plat_inc32(&logged) <= 32)
         rt_log("vk: headroom: a %.0f MiB block of memory type %u allocated ahead (%lld so far; %lld allocations of 32 MiB "
                "or more on other threads)", (double)block / 1048576.0, type, (long long)H.made, (long long)H.other);
+    return block;
 }
 
 static void headroom_main(void *arg) {
@@ -109,12 +113,18 @@ static void headroom_main(void *arg) {
         watch |= (uint64_t)plat_xchg64(&H.types, 0);
         plat_mutex_lock(&H.lock);
         const VkCtx *c = H.stop ? NULL : vk_ctx();
+        // Once per background check, never per draw. The GPU's heap budget can
+        // exceed spare physical RAM, especially when an integrated GPU shares it.
+        float used_mb = -1, total_mb = -1, proc_mb;
+        if (c) plat_mem_info(&used_mb, &total_mb, &proc_mb);
         // Host-visible types are left out only on a discrete GPU: on an integrated one (the Steam Deck, Intel) nearly
         // every type is host-visible, and its render-thread allocations would wait for new blocks again; not measured there.
         int skip_hv = c && c->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
         for (uint32_t t = 0; c && t < c->mem_props.memoryTypeCount && t < 64; t++)
             if (watch >> t & 1 && !(skip_hv && c->mem_props.memoryTypes[t].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))
-                top_up(c, t);
+                // Charge a newly allocated block against this check's reading,
+                // so several types cannot all spend the same available memory.
+                used_mb += (float)(top_up(c, t, used_mb, total_mb) / 1048576.0);
         int stop = H.stop;
         if (stop && (c = vk_ctx()))
             for (uint32_t t = 0; t < 64; t++) drop_anchor(c, t);
