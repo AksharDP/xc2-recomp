@@ -4,6 +4,7 @@
 // RGBA8 unless the device samples it (vk_astc.c, XC2_ASTC), D24S8 is always D32S8 (no probing: the RX 9070 lacks
 // it), 3-component formats expand to 4 components, and formats with no Vulkan equivalent are reported with a reason.
 #include <string.h>
+#include "platform/platform.h"
 #include "tex.h"
 
 #define S VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT
@@ -156,10 +157,39 @@ int tex_vk_format(int nvn_format, TexVkFormat *o) {
     return 1;
 }
 
-int tex_vk_format_supported(const TexVkFormat *f) {
+// One cache for every format-properties query (texture creation asked the driver 2-3 times for the same
+// format per entry; vk_pipeline.c's format_features delegates here). Guarded by fmt_lock end to end, driver
+// query included: a fill cannot race the clear, and no thread can repopulate the cache with a replaced
+// physical device's flags. Cleared when the physical device changes (probes recreate it in-process).
+#define FMT_CACHE 1024
+static VkPhysicalDevice fmt_phys;
+static VkFormatFeatureFlags fmt_known[2][FMT_CACHE];
+static uint8_t fmt_have[2][FMT_CACHE];
+static PlatMutex fmt_lock = PLAT_MUTEX_INIT;
+
+VkFormatFeatureFlags vk_format_features(VkFormat f, int optimal) {
     VkCtx *c = vk_ctx();
-    if (!c || f->vk == VK_FORMAT_UNDEFINED) return 0;
-    VkFormatProperties p;
-    vkGetPhysicalDeviceFormatProperties(c->phys, f->vk, &p);
-    return (p.optimalTilingFeatures & f->need) == f->need;
+    if (!c) return 0;
+    plat_mutex_lock(&fmt_lock);
+    if (c->phys != fmt_phys) {
+        memset(fmt_have, 0, sizeof fmt_have);
+        fmt_phys = c->phys;
+    }
+    unsigned u = (unsigned)f;
+    VkFormatFeatureFlags r;
+    if (u < FMT_CACHE && fmt_have[optimal][u]) {
+        r = fmt_known[optimal][u];
+    } else {
+        VkFormatProperties p;
+        vkGetPhysicalDeviceFormatProperties(c->phys, f, &p);
+        r = optimal ? p.optimalTilingFeatures : p.bufferFeatures;
+        if (u < FMT_CACHE) fmt_known[optimal][u] = r, fmt_have[optimal][u] = 1;
+    }
+    plat_mutex_unlock(&fmt_lock);
+    return r;
+}
+
+int tex_vk_format_supported(const TexVkFormat *f) {
+    if (!vk_ctx() || f->vk == VK_FORMAT_UNDEFINED) return 0;
+    return (vk_format_features(f->vk, 1) & f->need) == f->need;
 }

@@ -173,6 +173,54 @@ uint64_t nvn_tex_level_offset(const nvn_texdesc *d, unsigned level) {
     return level_offset(d, level, dpl, w, h, z, L.tileH, L.tileD, t);
 }
 
+// nvn_tex_level_offset with the layout already computed (no second nvn_tex_layout).
+uint64_t nvn_tex_level_offset_L(const nvn_texdesc *d, const nvn_texlayout *L, unsigned level) {
+    fmt_t t = fmt_of(d->format);
+    unsigned dpl; int layered; uint32_t w, h, z;
+    shape(d, &dpl, &layered, &w, &h, &z);
+    if (!t.bpb || nvn_tex_is_linear(d) || d->target == 10) return 0;
+    return level_offset(d, level, dpl, w, h, z, L->tileH, L->tileD, t);
+}
+
+// Offsets of the first max_levels levels in one layout computation (level_offset's loop, accumulated):
+// offs[i] is level i's offset within a layer, exactly nvn_tex_level_offset(d, i) for i < levels.
+void nvn_tex_level_offsets(const nvn_texdesc *d, uint64_t *offs, unsigned max_levels) {
+    fmt_t t = fmt_of(d->format);
+    unsigned dpl; int layered; uint32_t w, h, z;
+    shape(d, &dpl, &layered, &w, &h, &z);
+    unsigned levels = d->levels ? d->levels : 1;
+    if (levels > max_levels) levels = max_levels;
+    if (!t.bpb || nvn_tex_is_linear(d) || d->target == 10) {
+        for (unsigned i = 0; i < levels; i++) offs[i] = 0;
+        return;
+    }
+    nvn_texlayout L; nvn_tex_layout(d, &L);
+    uint32_t sx, sy; samples_xy(d->samples, &sx, &sy);
+    uint64_t off = 0;
+    for (unsigned lv = 0; lv < levels; lv++) {
+        offs[lv] = off;
+        uint32_t lw = blk(mip(w * sx, lv), t.bw);
+        uint32_t lh = dpl >= 2 ? blk(mip(h * sy, lv), t.bh) : 1;
+        uint32_t ld = dpl >= 3 ? mip(z, lv) : 1;
+        uint32_t lwb = lw * t.bpb;
+        unsigned th = adj_tile(L.tileH, 8, lh), td = adj_tile(L.tileD, 1, ld);
+        uint32_t wg = (lwb + 63) / 64, hg = (lh + 7) / 8;
+        uint32_t wt = wg, ht = (hg + (1u << th) - 1) >> th, dt = (ld + (1u << td) - 1) >> td;
+        off += (uint64_t)wt * ht * dt << (9 + th + td);
+    }
+}
+
+void nvn_tex_level_tiles_L(const nvn_texdesc *d, const nvn_texlayout *L, unsigned level, unsigned *tileH, unsigned *tileD) {
+    fmt_t t = fmt_of(d->format);
+    unsigned dpl; int layered; uint32_t w, h, z;
+    shape(d, &dpl, &layered, &w, &h, &z);
+    uint32_t sx, sy; samples_xy(d->samples, &sx, &sy);
+    uint32_t lh = dpl >= 2 ? blk(mip(h * sy, level), t.bh) : 1;
+    uint32_t ld = dpl >= 3 ? mip(z, level) : 1;
+    *tileH = adj_tile(L->tileH, 8, lh);
+    *tileD = adj_tile(L->tileD, 1, ld);
+}
+
 void nvn_tex_level_tiles(const nvn_texdesc *d, unsigned level, unsigned *tileH, unsigned *tileD) {
     fmt_t t = fmt_of(d->format);
     unsigned dpl; int layered; uint32_t w, h, z;
