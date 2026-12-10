@@ -234,6 +234,8 @@ static void prog_copies_drop(uint64_t done);
 // Under rl: calls, calls that waited and the time waited per cause, since the last replay_log line and over the run.
 static uint64_t dr_calls[DR_N], dr_waits[DR_N], dr_ns[DR_N], dr_tcalls[DR_N], dr_twaits[DR_N], dr_tns[DR_N];
 static uint64_t pc_copy_ns, pc_copy_calls, pc_tcopy_ns, pc_tcopy_calls;   // prog_copy build time (added under rl), window and run
+static uint32_t pc_drop_gen;   // rl: bumped before copies are freed, so resolve-cache entries cannot outlive them
+static uint64_t rs_calls, rs_hits, rs_tcalls, rs_thits;   // vk_prog_resolve calls/hits, window and run (atomics)
 // XC2_REPLAY_CHECK: ReadTexels compared with a read after a full drain (under rl): checked, differing, differing
 // although no submission recorded a write to the texture in between, differing with the queue idle at the first read.
 static uint64_t ck_reads, ck_diff, ck_diff_unexplained, ck_diff_idle;
@@ -438,6 +440,10 @@ static void replay_log(uint64_t frame, int total) {
                       (unsigned long long)(total ? pc_tcopy_calls : pc_copy_calls),
                       (total ? pc_tcopy_ns : pc_copy_ns) / 1e6);
     pc_copy_ns = pc_copy_calls = 0;
+    if ((total ? rs_tcalls : rs_calls) && k < (int)sizeof buf - 96)
+        k += snprintf(buf + k, sizeof buf - (size_t)k, "%sprog resolves %llu, %llu cached", k ? ";" : "",
+                      (unsigned long long)(total ? rs_tcalls : rs_calls), (unsigned long long)(total ? rs_thits : rs_hits));
+    __atomic_store_n(&rs_calls, 0, __ATOMIC_RELAXED), __atomic_store_n(&rs_hits, 0, __ATOMIC_RELAXED);
     if (ck_reads && k < (int)sizeof buf - 128)
         k += snprintf(buf + k, sizeof buf - (size_t)k, "; check (run): %llu reads, %llu differ, %llu without a recorded write, %llu with the queue idle",
                       (unsigned long long)ck_reads, (unsigned long long)ck_diff, (unsigned long long)ck_diff_unexplained,
@@ -615,6 +621,9 @@ static uint64_t prog_need(const prog_t *p, int *running) {
 // rl held, replay thread: the copies no submission from done + 1 on can bind. The replay rebinds at the start of every
 // submission (vk_exec_record), so a copy whose submissions all ended is no longer bound.
 static void prog_copies_drop(uint64_t done) {
+    int any = 0;
+    for (int i = 0; i < pc_n; i++) any |= pc[i]->need < done;
+    if (any) __atomic_store_n(&pc_drop_gen, __atomic_load_n(&pc_drop_gen, __ATOMIC_RELAXED) + 1, __ATOMIC_RELEASE);
     int k = 0;
     for (int i = 0; i < pc_n; i++) {
         if (pc[i]->need < done) free(pc[i]);
@@ -623,17 +632,40 @@ static void prog_copies_drop(uint64_t done) {
     if (k != pc_n) __atomic_store_n(&pc_n, k, __ATOMIC_RELEASE);
 }
 
+// Per-thread resolve cache: the scans below run per bind op and take rl shared, exactly during the streaming
+// bursts when copies exist. An entry is valid only for the (pc_gen, drop_gen, submit_no) it was computed
+// under, re-read after the check: a drop bumps drop_gen before freeing, and a copy a submission at s can
+// bind has need >= s, so it cannot be dropped while that submission records. A registration racing a hit
+// is picked up by vk_prog_between_ops' pc_gen re-resolve, as with the locked scan.
+typedef struct { const prog_t *in, *out; uint32_t pc_gen, drop_gen; uint64_t submit_no; int valid; } ResolveHit;
+static _Thread_local ResolveHit resolve_cache[256];
+
 const prog_t *vk_prog_resolve(const prog_t *p) {
     if (!p || !__atomic_load_n(&pc_n, __ATOMIC_ACQUIRE)) return p;
+    __atomic_add_fetch(&rs_calls, 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&rs_tcalls, 1, __ATOMIC_RELAXED);
+    uint32_t g1 = __atomic_load_n(&pc_gen, __ATOMIC_ACQUIRE), d1 = __atomic_load_n(&pc_drop_gen, __ATOMIC_ACQUIRE);
+    uint64_t s = r_cur.submit_no;
+    ResolveHit *h = &resolve_cache[((uintptr_t)p * 0x9E3779B97F4A7C15ull >> 56) & 255];
+    if (h->valid && h->in == p && h->pc_gen == g1 && h->drop_gen == d1 && h->submit_no == s &&
+        __atomic_load_n(&pc_drop_gen, __ATOMIC_ACQUIRE) == d1 && __atomic_load_n(&pc_gen, __ATOMIC_ACQUIRE) == g1) {
+        __atomic_add_fetch(&rs_hits, 1, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&rs_thits, 1, __ATOMIC_RELAXED);
+        return h->out;
+    }
     plat_mutex_lock_shared(&rl);
     const prog_t *orig = p, *best = NULL;
     for (int i = 0; i < pc_n; i++)
         if (&pc[i]->p == p) orig = pc[i]->orig;   // carried over from an earlier submission: resolved again
-    uint64_t s = r_cur.submit_no, need = UINT64_MAX;
+    uint64_t need = UINT64_MAX;
     for (int i = 0; i < pc_n; i++)
         if (pc[i]->orig == orig && pc[i]->need >= s && pc[i]->need < need) best = &pc[i]->p, need = pc[i]->need;
     plat_mutex_unlock_shared(&rl);
-    return best ? best : orig;
+    const prog_t *out = best ? best : orig;
+    // Tag with the generations the scan ran under (g1, d1), not fresh ones: a registration between the
+    // unlock and here bumped pc_gen, and tagging its new value would validate a result computed without it.
+    *h = (ResolveHit){p, out, g1, d1, s, 1};
+    return out;
 }
 
 void vk_prog_between_ops(const prog_t **bound) {
@@ -735,7 +767,7 @@ static void flight_bound(void) {
 static uint64_t vk_be_submit(const uint64_t *handles, int n) {
     vk_sync_start();
     plat_mutex_lock(&cap_lock);
-    void *mcap = n ? vk_mem_capture() : NULL, *ucap = n ? vk_usnap_capture(handles, n) : NULL;
+    void *mcap = n ? vk_mem_capture() : NULL, *ucap = n ? vk_usnap_capture(mcap, handles, n) : NULL;
     if (!gfx_replay_async()) {
         if (n) vk_exec_captures(mcap, ucap);
         uint64_t f = submit_sync(handles, n);

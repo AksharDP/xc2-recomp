@@ -71,7 +71,9 @@ site xc2fps main 88d7a4 sha:0e0f3924fef8c1b5 @page:x10 1e19e0cb 1200216b 9110014
 # sea, which paints everything past the near plane in the sea's flat colour up to about 22 degrees above the horizon.
 # main+0x710250 loads the top (+0x194 of the camera block) and the camera's height (+0x154); keep the top at the camera
 # or below, as in the frame before it dipped. s0 is the camera height, s10 the top, here.
-set xc2sea XC2_SEA_TOP 1
+# Translator patch 0011 (issue #74) keeps the conditional that takes this path, so it now renders as it does on
+# console; the set therefore defaults off and stays only as an opt-in escape hatch (XC2_SEA_TOP=1) for a release cycle.
+set xc2sea XC2_SEA_TOP 0
 site xc2sea main 710260 sha:1e74171f216634b1 1e20594a 1e203950
 
 # The job wait (main+0x6df19c), which the frame limiter (main+0x6aafd8, through main+0x6e0598) enters every frame, polls

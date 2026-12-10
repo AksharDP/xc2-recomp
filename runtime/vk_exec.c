@@ -138,9 +138,7 @@ static int view_format(const tex_t *t, const view_t *v, int blocks, VkFormat *ou
         return 0;
     int bpb = nvn_fmt_bpb(t->d.format, &bw, &bh), vbpb = nvn_fmt_bpb(v->format, &vbw, &vbh);
     if (!bpb || bpb != vbpb || (!blocks && (bw != 1 || bh != 1)) || vbw != 1 || vbh != 1) return 0;
-    VkFormatProperties fp;
-    vkGetPhysicalDeviceFormatProperties(vk_ctx()->phys, b.vk, &fp);
-    if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) return 0;
+    if (!(vk_format_features(b.vk, 1) & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) return 0;
     *out = b.vk;
     return 1;
 }
@@ -1043,7 +1041,7 @@ int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t 
     int given = next_set;
     next_mem = next_ubo = NULL, next_set = 0;
     if (!n && given) vk_mem_capture_drop(mcap), vk_usnap_capture_drop(ucap);
-    if (n && !given) mcap = vk_mem_capture(), ucap = vk_usnap_capture(handles, n);   // the probes' own submissions
+    if (n && !given) mcap = vk_mem_capture(), ucap = vk_usnap_capture(mcap, handles, n);   // the probes' own submissions
     if (!x_ready) state_reset(ex), vk_dump_init(), x_ready = 1;
     ex->cb = cb;
     ex->fence = fence;
