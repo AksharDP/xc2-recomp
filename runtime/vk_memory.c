@@ -623,11 +623,11 @@ static uint32_t reg_max[RT_ADDRESS_LIMIT >> REG_SHIFT];
 // mirror summary, all consumers together; the queries that found written pages (they also flush TLBs) apart.
 static uint64_t ww_calls, ww_bytes, ww_ticks, ww_dirty_calls, ww_dirty_ticks, ww_pages;
 
-static uint64_t ww_query(uint64_t addr, uint64_t size) {
+static uint64_t ww_query(uint64_t addr, uint64_t size, int *complete) {
     if (!gen_pages && !(gen_pages = malloc(GEN_PAGES_CAP * sizeof *gen_pages)))
         rt_fatal("vk: out of memory for the write-watch query");
     uint64_t t0 = qpc(), c0 = callcap_on() ? callcap_now() : 0;
-    uint64_t n = mem_written_pages(addr, size, gen_pages, GEN_PAGES_CAP);
+    uint64_t n = mem_written_pages_ex(addr, size, gen_pages, GEN_PAGES_CAP, complete);
     uint64_t dt = qpc() - t0;
     ww_ticks += dt, ww_calls++, ww_bytes += size;
     if (n && n != UINT64_MAX) ww_dirty_calls++, ww_dirty_ticks += dt, ww_pages += n;
@@ -707,9 +707,11 @@ static void stamp_range(uint64_t lo, uint64_t hi, uint32_t g) {
 // only after 256 MiB were written. 0 when the range is not write-watched.
 static int query_stamp(uint64_t lo, uint64_t hi, uint32_t g) {
     for (;;) {
-        uint64_t n = ww_query(lo, hi - lo);
+        int complete;
+        uint64_t n = ww_query(lo, hi - lo, &complete);
         if (n == UINT64_MAX) return 0;
         for (uint64_t k = 0; k < n; k++) stamp_page(gen_pages[k], g);
+        if (!complete) return 0;   // the pages just stamped count; the unscanned rest falls back per region
         if (n < GEN_PAGES_CAP) return 1;
     }
 }
@@ -2272,15 +2274,45 @@ void nvn_pool_flushed(const pool_t *p, uint64_t off, uint64_t size) {
     plat_mutex_unlock_shared(&pool_lock);
 }
 
-// gen_lock exclusive: freezes up to FREEZE_PER_SUB candidate regions still idle. The query after the
-// protection collects the writes made before it took effect.
+static int freeze_cmp(const void *x, const void *y) {
+    uint32_t a = *(const uint32_t *)x, b = *(const uint32_t *)y;
+    return a < b ? -1 : a > b;
+}
+
+// gen_lock exclusive: freezes up to FREEZE_PER_SUB candidate regions still idle, then one write-watch query per run
+// of the regions frozen (a run bridges a gap of up to SNAP_FROZEN_SPAN regions, as the capture queries of
+// snap_regions span frozen regions). The query after the protection collects the writes made before it took effect;
+// deferring it to the end of a run still collects a write into a region frozen early in the run, because its first
+// write thaws it and sets its bit again. A run the query does not track (a gap outside the watched reservations)
+// stamps nothing, so its regions are queried one by one.
 static void freeze_pass(void) {
+    uint32_t frozen[FREEZE_PER_SUB];
+    int nfrozen = 0;
     for (int done = 0; nfcand && done < FREEZE_PER_SUB;) {
         uint64_t j = fcand[--nfcand], a = j << REG_SHIFT;
         if (ww_ep - reg_last[j] < (uint32_t)freeze_idle || mem_frozen(a)) continue;
         done++;
         if (!mem_freeze(a)) { n_frz_refused++; continue; }
-        query_stamp(a, a + (1ull << REG_SHIFT), gen_next());
+        frozen[nfrozen++] = (uint32_t)j;
+    }
+    if (!nfrozen) return;
+    qsort(frozen, (size_t)nfrozen, sizeof *frozen, freeze_cmp);
+    int m = 0;   // a region queued twice (a leftover candidate re-added) is queried once
+    for (int i = 0; i < nfrozen; i++)
+        if (!m || frozen[i] != frozen[m - 1]) frozen[m++] = frozen[i];
+    nfrozen = m;
+    for (int i = 0; i < nfrozen;) {
+        int k = i;
+        // Bound the run's total span, not only each gap: 32 candidates a SNAP_FROZEN_SPAN apart must not chain
+        // into one query over hundreds of regions the pass does not care about.
+        while (k + 1 < nfrozen && frozen[k + 1] - frozen[i] < SNAP_FROZEN_SPAN &&
+               frozen[k + 1] - frozen[k] <= SNAP_FROZEN_SPAN)
+            k++;
+        uint64_t a = (uint64_t)frozen[i] << REG_SHIFT, b = ((uint64_t)frozen[k] + 1) << REG_SHIFT;
+        if (!query_stamp(a, b, gen_next()))
+            for (int j = i; j <= k; j++)
+                query_stamp((uint64_t)frozen[j] << REG_SHIFT, ((uint64_t)frozen[j] + 1) << REG_SHIFT, gen_next());
+        i = k + 1;
     }
 }
 
