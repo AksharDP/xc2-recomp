@@ -233,6 +233,7 @@ static ReplayItem r_cur;   // the item the replay thread runs while r_busy (its 
 static void prog_copies_drop(uint64_t done);
 // Under rl: calls, calls that waited and the time waited per cause, since the last replay_log line and over the run.
 static uint64_t dr_calls[DR_N], dr_waits[DR_N], dr_ns[DR_N], dr_tcalls[DR_N], dr_twaits[DR_N], dr_tns[DR_N];
+static uint64_t pc_copy_ns, pc_copy_calls, pc_tcopy_ns, pc_tcopy_calls;   // prog_copy build time (added under rl), window and run
 static uint32_t pc_drop_gen;   // rl: bumped before copies are freed, so resolve-cache entries cannot outlive them
 static uint64_t rs_calls, rs_hits, rs_tcalls, rs_thits;   // vk_prog_resolve calls/hits, window and run (atomics)
 // XC2_REPLAY_CHECK: ReadTexels compared with a read after a full drain (under rl): checked, differing, differing
@@ -434,6 +435,11 @@ static void replay_log(uint64_t frame, int total) {
         if (c[i] || w[i])
             k += snprintf(buf + k, sizeof buf - (size_t)k, "%s %s %llu calls, %llu waited %.1f ms", k ? ";" : "", dr_name[i],
                           (unsigned long long)c[i], (unsigned long long)w[i], t[i] / 1e6);
+    if ((total ? pc_tcopy_calls : pc_copy_calls) && k < (int)sizeof buf - 96)
+        k += snprintf(buf + k, sizeof buf - (size_t)k, "%sprogram copies %llu, %.1f ms building", k ? "; " : "",
+                      (unsigned long long)(total ? pc_tcopy_calls : pc_copy_calls),
+                      (total ? pc_tcopy_ns : pc_copy_ns) / 1e6);
+    pc_copy_ns = pc_copy_calls = 0;
     if ((total ? rs_tcalls : rs_calls) && k < (int)sizeof buf - 96)
         k += snprintf(buf + k, sizeof buf - (size_t)k, "%sprog resolves %llu, %llu cached", k ? ";" : "",
                       (unsigned long long)(total ? rs_tcalls : rs_calls), (unsigned long long)(total ? rs_thits : rs_hits));
@@ -559,27 +565,23 @@ static VkProgCopy **pc;
 static int pc_n, pc_cap;
 static uint32_t pc_gen, pc_acked;
 
-// rl held: a copy of p for the submissions up to need; 0 when it cannot be made (the caller waits as before).
-static int prog_copy(const prog_t *p, uint64_t need) {
+// No lock held: a copy of p's control sections and code, NULL when it cannot be made (the caller waits as
+// before). The caller owns p (it releases it after), and the replay only reads p meanwhile, so building the copy
+// needs no lock; registration under rl (prog_register) publishes it atomically with the need rescanned there.
+static VkProgCopy *prog_build(const prog_t *p) {
     uint32_t n = p->nstage < 6 ? p->nstage : 6, len[6] = {0};
     size_t total = sizeof(VkProgCopy);
     for (uint32_t i = 0; i < n; i++) {
         const uint8_t *c = p->sd[i].control;
         if (!c || !p->sd[i].data) continue;
         memcpy(&len[i], c + 0x704, 4);
-        if (len[i] > (64u << 20)) return 0;   // not a code length
+        if (len[i] > (64u << 20)) return NULL;   // not a code length
         total += PROG_CTL + len[i];
     }
-    if (pc_n == pc_cap) {
-        int cap = pc_cap ? pc_cap * 2 : 16;
-        VkProgCopy **q = realloc(pc, sizeof *q * (size_t)cap);
-        if (!q) return 0;
-        pc = q, pc_cap = cap;
-    }
     VkProgCopy *k = malloc(total);
-    if (!k) return 0;
+    if (!k) return NULL;
     memset(k, 0, sizeof *k);
-    k->p = *p, k->p.magic = VK_PROG_COPY_MAGIC, k->orig = p, k->need = need;
+    k->p = *p, k->p.magic = VK_PROG_COPY_MAGIC, k->orig = p;
     uint8_t *m = (uint8_t *)(k + 1);
     for (uint32_t i = 0; i < n; i++) {
         const uint8_t *c = p->sd[i].control;
@@ -587,12 +589,34 @@ static int prog_copy(const prog_t *p, uint64_t need) {
         memcpy(m, c, PROG_CTL), k->p.sd[i].control = m, m += PROG_CTL;
         memcpy(m, (const void *)(uintptr_t)p->sd[i].data, len[i]), k->code[i] = m, m += len[i];
     }
+    return k;
+}
+
+// rl held: publishes k as the copy the submissions up to need bind. 0 when the copy list cannot grow.
+static int prog_register(VkProgCopy *k, uint64_t need) {
+    if (pc_n == pc_cap) {
+        int cap = pc_cap ? pc_cap * 2 : 16;
+        VkProgCopy **q = realloc(pc, sizeof *q * (size_t)cap);
+        if (!q) return 0;
+        pc = q, pc_cap = cap;
+    }
+    k->need = need;
     pc[pc_n] = k;
     __atomic_store_n(&pc_n, pc_n + 1, __ATOMIC_RELEASE);
     return 1;
 }
 
-// (pc_drop_gen and the rs_* resolve counters are declared with the dr_* counters above.)
+// rl held: the newest submission that may read p, queued or running; *running when the running one does.
+static uint64_t prog_need(const prog_t *p, int *running) {
+    uint64_t need = 0;
+    for (int i = 0; i < rq_n; i++) {
+        const ReplayItem *q = &rq[(rq_head + i) % RQ_CAP];
+        if (item_reads(q, p) && q->submit_no > need) need = q->submit_no;
+    }
+    *running = r_busy && item_reads(&r_cur, p);
+    if (*running && r_cur.submit_no > need) need = r_cur.submit_no;
+    return need;
+}
 
 // rl held, replay thread: the copies no submission from done + 1 on can bind. The replay rebinds at the start of every
 // submission (vk_exec_record), so a copy whose submissions all ended is no longer bound.
@@ -668,27 +692,42 @@ static void vk_be_program_release(const prog_t *p) {
         static int copy_on = -1;
         if (copy_on < 0) copy_on = cfg_bool("XC2_PROG_COPY");
         plat_mutex_lock(&rl);
-        uint64_t need = 0;
-        for (int i = 0; i < rq_n; i++) {
-            const ReplayItem *q = &rq[(rq_head + i) % RQ_CAP];
-            if (item_reads(q, p) && q->submit_no > need) need = q->submit_no;
+        int running;
+        uint64_t need = prog_need(p, &running), done = r_submit_done;
+        plat_mutex_unlock(&rl);
+        VkProgCopy *k = NULL;
+        uint64_t copy_ns = 0;
+        if (need > done && copy_on) {   // built without rl: the scan above only sizes it, registration rescans
+            uint64_t copy0 = kern_now_ns();
+            k = prog_build(p);
+            copy_ns = kern_now_ns() - copy0;
         }
-        int running = r_busy && item_reads(&r_cur, p);
-        if (running && r_cur.submit_no > need) need = r_cur.submit_no;
-        if (need > r_submit_done && copy_on && prog_copy(p, need)) {
-            dr_calls[DR_PROG_COPY]++, dr_tcalls[DR_PROG_COPY]++;
-            uint32_t g = pc_gen + 1;   // written under rl only
-            __atomic_store_n(&pc_gen, g, __ATOMIC_RELEASE);
-            if (running) {   // until the replay is between two ops of that submission, or past it
-                uint64_t run_no = r_cur.submit_no, p0 = perf_begin();
-                int away = core_away_unlocked();
-                while (r_busy && r_cur.kind == RI_SUBMIT && r_cur.submit_no == run_no &&
-                       (int32_t)(pc_acked - g) < 0)
-                    plat_cond_wait(&rcv, &rl);
-                wait_counted(DR_PROG_COPY, p0);
-                core_back_unlocked(&away);
+        int copied = 0;
+        if (k) {
+            plat_mutex_lock(&rl);
+            pc_copy_ns += copy_ns, pc_copy_calls++, pc_tcopy_ns += copy_ns, pc_tcopy_calls++;
+            need = prog_need(p, &running);
+            if (need > r_submit_done && prog_register(k, need)) {
+                copied = 1;
+                dr_calls[DR_PROG_COPY]++, dr_tcalls[DR_PROG_COPY]++;
+                uint32_t g = pc_gen + 1;   // written under rl only
+                __atomic_store_n(&pc_gen, g, __ATOMIC_RELEASE);
+                if (running) {   // until the replay is between two ops of that submission, or past it
+                    uint64_t run_no = r_cur.submit_no, p0 = perf_begin();
+                    int away = core_away_unlocked();
+                    while (r_busy && r_cur.kind == RI_SUBMIT && r_cur.submit_no == run_no &&
+                           (int32_t)(pc_acked - g) < 0)
+                        plat_cond_wait(&rcv, &rl);
+                    wait_counted(DR_PROG_COPY, p0);
+                    core_back_unlocked(&away);
+                }
             }
-        } else {
+            plat_mutex_unlock(&rl);
+            if (!copied) free(k);   // the replay passed every submission reading p while the copy was built
+        }
+        if (!copied) {
+            plat_mutex_lock(&rl);
+            need = prog_need(p, &running);   // the queue may have grown while a copy was being built without rl
             dr_calls[DR_PROG_RELEASE]++, dr_tcalls[DR_PROG_RELEASE]++;
             if (need > r_submit_done) {
                 uint64_t p0 = perf_begin();
@@ -697,8 +736,8 @@ static void vk_be_program_release(const prog_t *p) {
                 wait_counted(DR_PROG_RELEASE, p0);
                 core_back_unlocked(&away);
             }
+            plat_mutex_unlock(&rl);
         }
-        plat_mutex_unlock(&rl);
     }
     vk_program_release(p);
 }
