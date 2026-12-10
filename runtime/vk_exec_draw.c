@@ -152,6 +152,7 @@ static struct {
     uint64_t bind_ops, bind_suppressed;   // bind ops that would bump a generation, and those whose values were unchanged
     uint64_t upd_scans, upd_iters;        // upd_read calls and ring entries they scanned (XC2_BIND_STATS)
     uint64_t pm_hits, sm_hits;            // pipe and shader memo hits
+    uint64_t cs_calls, cs_same;           // compute dispatches, and repeats of the previous dispatch's program
 } BS = {-1};
 static int bind_stats_on(void);
 
@@ -2059,7 +2060,8 @@ static void bind_stats(const VkPipeInfo *info) {
                BS.push / d, BS.push_skip / d, BS.set_new / d, BS.set_reuse / d, BS.ac_miss / d, BS.same_prog / d,
                BS.same_all / d, BS.bind_skip / d, BS.bind_ops / d, BS.bind_suppressed / d, BS.upd_scans / d,
                BS.upd_scans ? (double)BS.upd_iters / BS.upd_scans : 0.0);
-        rt_log("vk_exec: per draw: pipe memo hits %.3f, shader memo hits %.3f", BS.pm_hits / d, BS.sm_hits / d);
+        rt_log("vk_exec: per draw: pipe memo hits %.3f, shader memo hits %.3f, dispatches %.3f (same program %.3f)",
+               BS.pm_hits / d, BS.sm_hits / d, BS.cs_calls / d, BS.cs_same / d);
     }
 }
 
@@ -2889,7 +2891,7 @@ static int prepare_draw_once(VkExec *ex, int prim, int32_t count, int restart) {
     if (!p || !info) return warn_once(W_PIPELINE, "a graphics pipeline could not be created: draws with it are skipped"), 0;
     bind_pipeline(ex, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
     if (!B.st_valid || memcmp(&B.st, &s, sizeof s)) {
-        vk_pipeline_set_dynamic(ex->cb, &s);
+        vk_pipeline_set_dynamic2(ex->cb, &s, B.st_valid ? &B.st : NULL);
         ex->recorded++;
         B.st = s, B.st_valid = 1;
     }
@@ -3334,9 +3336,19 @@ static void op_draw_idx_ind(VkExec *ex, const p_draw_idx_ind *d) {
 
 // ---- dispatch and uniform buffer updates
 
+static void cs_note(const prog_t *p) {
+    static _Thread_local const prog_t *last_prog;
+    static _Thread_local uint64_t last_serial;
+    if (!bind_stats_on()) return;
+    BS.cs_calls++;
+    if (p == last_prog && p->serial == last_serial) BS.cs_same++;
+    last_prog = p, last_serial = p->serial;
+}
+
 static void op_dispatch(VkExec *ex, const p_dispatch *d) {
     if (d->x <= 0 || d->y <= 0 || d->z <= 0) return;
     if (!ex->prog) return warn_once(W_PROGRAM, "a dispatch without a bound program is skipped");
+    cs_note(ex->prog);
     cb_res(ex);
     dummies_init();
     int present;
@@ -3359,6 +3371,7 @@ static void op_dispatch(VkExec *ex, const p_dispatch *d) {
 // so they are copied there on the GPU, into a c0 range no other dispatch uses, before the dispatch.
 static void op_dispatch_ind(VkExec *ex, const p_dispatch_ind *d) {
     if (!ex->prog) return warn_once(W_PROGRAM, "a dispatch without a bound program is skipped");
+    cs_note(ex->prog);
     VkMemSpan ip;
     if (!vk_mem_resolve(d->ind, sizeof(VkDispatchIndirectCommand), &ip) || ip.offset % 4)
         return warn_once(W_INDIRECT, "indirect dispatch arguments at %#llx are not backed or not aligned: skipped", (unsigned long long)d->ind);

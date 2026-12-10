@@ -342,7 +342,7 @@ void vk_upload_end(void);
 void *vk_staging(VkDeviceSize size, VkBuffer *buf, VmaAllocation *alloc);
 // Suballocated staging in the open batch (alloc==NULL vk_staging's arena form): *off is the 16-aligned byte
 // offset in *buf, fence-retired with the batch. NULL when no arena could be made (fall back to vk_staging).
-void *vk_staging_arena(VkDeviceSize size, VkBuffer *buf, VkDeviceSize *off);
+void *vk_staging_arena(VkDeviceSize size, VkBuffer *buf, VkDeviceSize *off, VmaAllocation *alloc);
 uint64_t vk_upload_flush(int wait);
 // Deferred destruction: freed once the upload batches recorded so far and the timeline value last noted have completed.
 void vk_defer_image(VkImage img, VmaAllocation alloc);   // alloc NULL: vkDestroyImage only
@@ -605,6 +605,8 @@ VkPipeline vk_pipeline_compute(const GfxShader *cs, const VkPipeInfo **info);
 // write masks and references; vertex buffers with vkCmdBindVertexBuffers2 (strides NULL when
 // vk_pipeline_vertex_input_dynamic(), else from VkPipeState.vstream).
 void vk_pipeline_set_dynamic(VkCommandBuffer cb, const VkPipeState *s);
+// As vk_pipeline_set_dynamic, emitting only the groups whose inputs differ from prev (NULL: emit all).
+void vk_pipeline_set_dynamic2(VkCommandBuffer cb, const VkPipeState *s, const VkPipeState *prev);
 int vk_pipeline_vertex_input_dynamic(void);    // 1: vertex input is VK_EXT_vertex_input_dynamic_state
 // Translator answers from the bound state: attr_type from the vertex attribute formats (vs), frag_out_type from the
 // colour target formats (fs). Other fields are left as they are; either pointer may be NULL.
@@ -622,7 +624,11 @@ PFN_vkUpdateDescriptorSetWithTemplate vk_pipeline_update_tpl_fn(void);
 // Probe only: 1 selects stage-independent layouts for pipelines looked up from now on, 0 the shared set 0; returns
 // the previous mode. 1 needs vk_caps.gpl (the independent-sets flag comes with the extension).
 int vk_pipeline_set_indep(int on);
-typedef struct { uint64_t graphics, compute, failures, hits, layouts, push_layouts, async_built, pending_skips; } VkPipeStats;
+typedef struct {
+    uint64_t graphics, compute, failures, hits, layouts, push_layouts, async_built, pending_skips;
+    uint64_t setdyn_calls, setdyn_prev, setdyn_vi;   // vk_pipeline_set_dynamic2: calls, with a previous state, vertex-input emits
+    uint64_t cs_calls, cs_hits;                      // vk_pipeline_compute calls / lock-free cache hits
+} VkPipeStats;
 void vk_pipeline_stats(VkPipeStats *s);
 void vk_pipeline_save(void);               // writes the VkPipelineCache to pipeline-cache.bin next to xc2.exe
 void vk_pipeline_autosave(void);           // vk_pipeline_save at most every 20 s, when pipelines were built since
