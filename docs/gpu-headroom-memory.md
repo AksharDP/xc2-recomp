@@ -18,5 +18,7 @@ optimum. This change alone does not establish 4 GB support or 30 FPS.
 
 The policy fixture tests 4 GB pressure and boundary decisions, larger machines, unknown/invalid/nonfinite readings,
 large requested blocks, charging successive types and recovery after pressure. The production allocator translation
-unit compiles with warnings treated as errors on Windows and Ubuntu Linux. Gameplay and allocator-integration
-validation remain pending before publication.
+unit compiles with warnings treated as errors on Windows and Ubuntu Linux. A fixture including the actual
+`runtime/vk_headroom.c` implementation also verifies anchor release without allocation under RAM pressure,
+successful allocation, reuse, allocation failure, unknown RAM readings and exhausted GPU budgets on both OSes.
+Native gameplay validation remains pending before publication.
