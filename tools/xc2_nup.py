@@ -124,29 +124,36 @@ class Nup:
         def name(offset, length):
             if offset + length > len(pool):
                 raise NupError('name out of bounds')
-            text = pool[offset:offset + length].decode('utf-8')
+            try:
+                text = pool[offset:offset + length].decode('utf-8')
+            except UnicodeDecodeError:
+                raise NupError('a name is not UTF-8') from None
             if text in ('', '.', '..') or any(c in text for c in '/\\\0'):
                 raise NupError(f'unsafe name {text!r}')
             return text
 
         def walk(index, prefix, out, seen):
-            if index >= dir_count or index in seen:
-                raise NupError('invalid or cyclic directory')
-            seen.add(index)
-            _, _, first, n, _ = dirs[index]
-            if first + n > len(children):
-                raise NupError('children out of bounds')
-            for node in children[first:first + n]:
-                if node < dir_count:
-                    walk(node, prefix + name(*dirs[node][:2]) + '/', out, seen)
-                elif node - dir_count < file_count:
-                    rec = FILE.unpack_from(toc, files_at + (node - dir_count) * FILE.size)
-                    path = prefix + name(rec[0], rec[1])
-                    if path in out:
-                        raise NupError(f'duplicate path {path}')
-                    out[path] = files[node - dir_count]
-                else:
-                    raise NupError('child out of bounds')
+            # With a stack, not recursion: a crafted table can nest folders deeper than Python's recursion limit.
+            stack = [(index, prefix)]
+            while stack:
+                index, prefix = stack.pop()
+                if index >= dir_count or index in seen:
+                    raise NupError('invalid or cyclic directory')
+                seen.add(index)
+                _, _, first, n, _ = dirs[index]
+                if first + n > len(children):
+                    raise NupError('children out of bounds')
+                for node in children[first:first + n]:
+                    if node < dir_count:
+                        stack.append((node, prefix + name(*dirs[node][:2]) + '/'))
+                    elif node - dir_count < file_count:
+                        rec = FILE.unpack_from(toc, files_at + (node - dir_count) * FILE.size)
+                        path = prefix + name(rec[0], rec[1])
+                        if path in out:
+                            raise NupError(f'duplicate path {path}')
+                        out[path] = files[node - dir_count]
+                    else:
+                        raise NupError('child out of bounds')
 
         packages = []
         for i in range(count):
@@ -173,6 +180,9 @@ class Nup:
         def emit(data):
             nonlocal done
             if data:
+                # a zstd frame can expand far past its record's size: stop at the size instead of filling the disk
+                if done + len(data) > entry.size:
+                    raise NupError(f'{self.path.name}: a file holds more than its recorded {entry.size} bytes')
                 h.update(data)
                 out.write(data)
                 done += len(data)
@@ -202,7 +212,7 @@ class Nup:
                         left -= len(data)
                     else:
                         data = b''
-                    emit(d.decompress(data, OUT_CHUNK))
+                    emit(d.decompress(data, min(OUT_CHUNK, entry.size - done + 1)))   # one byte over is refused
             except zstd.ZstdError as e:
                 raise NupError(f'{self.path.name}: a compressed file is damaged ({e})') from None
         if done != entry.size or h.hexdigest() != entry.sha256:
