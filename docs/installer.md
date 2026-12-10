@@ -185,8 +185,9 @@ each add-on package goes into `aoc/<index>/`. A .nup with an NSP or XCI as the o
 That RomFS image is not Nintendo's layout, so its SHA-256 is not the one `tools/data` records. It is checked by its
 files instead: `romfs.files_sha256` in the expected file is the SHA-256 over the path, size and SHA-256 of every file,
 which the setup reads from the .nup's own table before writing and checks against every file as it writes it. A release
-whose expected file has no `files_sha256` refuses a .nup with a plain message. Someone with the game records it once per
-release from a verified merged RomFS:
+whose expected file has no `files_sha256` refuses a .nup with a plain message. Neither release's is recorded yet, and
+they must be before the next release: `tools/make_release.py` stops while `recomplauncher.json` offers a .nup and
+either expected file lacks it. Someone with the game records it once per release from a verified merged RomFS:
 
 ```
 .venv-py314\Scripts\python tools\romfs_files_digest.py --romfs build\extracted\v301\romfs --write tools\data\expected-xc2-3.0.1.json
