@@ -170,7 +170,20 @@ void nvn_pins_each(void (*fn)(const tex_t *pin, void *ctx), void *ctx) {
 // adding control memory again releases the copies recorded there without walking every live copy. 4 KiB pages cost
 // about 500 lookups per AddControlMemory under the exclusive lock (1.4.3 field: 53 calls a frame, 2 MiB ranges, 3.7
 // copies per page), and the recording threads waited on it.
-typedef struct { uint64_t magic, bytes, made_at, used_at, deferred, cap; } copy_prefix;   // deferred: 0 unknown, 1 none, 2 some; cap: the block size copy_alloc gave
+typedef struct { uint64_t magic, bytes, made_at, used_at, deferred, cap; void *side; } copy_prefix;   // deferred: 0 unknown, 1 none, 2 some; cap: the block size copy_alloc gave; side: CopySide* (below), shared with clones
+
+// Per-copy side lists computed by check_recording's walk at EndRecording: the deferred-bind record offsets
+// (from the records start), the OP_BIND_UBO (addr, size) pairs and the OP_BIND_PROGRAM sequence. Submit
+// resolves deferred binds by offset and the uniform snapshot reads the lists, instead of walking the whole
+// recording again at submit (the walks at record, submit and replay were three passes over the same ops).
+// NULL on any copy that did not come from flatten_recording. Clones share the lists read-only: refs counts
+// the live copy plus each clone (under copy_lock), and copy_free drops one reference, the last freeing.
+typedef struct {
+    uint32_t *deferred; int ndef, cdef;
+    uint64_t *ubo; int nubo, cubo;        // (addr, size) pairs
+    const void **progs; int nprog, cprog;
+    int refs;
+} CopySide;
 _Static_assert(sizeof(copy_prefix) % 8 == 0, "records stay 8-byte aligned");
 typedef struct { uintptr_t lo, hi; uint8_t *copy; } cmd_copy;
 typedef struct { cmd_copy *v; uint32_t n, cap; } copy_bucket;
@@ -239,7 +252,18 @@ static copy_prefix *copy_alloc(uint64_t bytes) {
 // Frees a block from copy_alloc (its prefix holds the block size it was given) into the cache, evicting
 // the oldest blocks when the cache is full: the copies' sizes change with the scene, and a cache that refused new blocks
 // stayed full of sizes nothing asked for again (zero hits for the rest of a burst).
+static void side_free(CopySide *s) {
+    if (!s) return;
+    free(s->deferred), free(s->ubo), free(s->progs), free(s);
+}
+
+static void side_release(CopySide *s) {   // copy_lock held
+    if (s && --s->refs <= 0) side_free(s);
+}
+
 static void copy_free(copy_prefix *pf) {
+    side_release(pf->side);   // the live copy's reference and each clone's, alike (release_copies clears magic first)
+    pf->side = NULL;
     size_t cap = pf->cap;   // the real block size, not the payload
     if (!copy_cache_on() || cap > FL_MAX_BYTES) {
         free(pf);
@@ -298,20 +322,74 @@ static uint64_t copy_touch(uint64_t handle, uint64_t now, const char *what) {
     return bytes;
 }
 
+static int side_push(void **arr, int *n, int *cap, size_t elem) {
+    if (*n == *cap) {
+        int nc = *cap ? *cap * 2 : 64;
+        void *q = realloc(*arr, (size_t)nc * elem);
+        if (!q) return 0;
+        *arr = q, *cap = nc;
+    }
+    (*n)++;
+    return 1;
+}
+
 // Checks the recording [p, p + n), OP_BEGIN to OP_END: a corrupt record stops here, not in the replay.
-static void check_recording(const uint8_t *p, size_t n) {
+// Returns 1 when it holds a deferred bind (the condition resolve_deferred resolves: OP_BIND_TEX/IMG/SAMP
+// with a source array and 0 < n <= 32), so flatten_recording can preset copy_prefix.deferred and the submit
+// does not walk a recording known to hold none. When sidep is set it also fills the copy's side lists
+// (deferred offsets, UBO ranges, program sequence); any allocation failure frees them and leaves *sidep NULL
+// (submit falls back to walking, as before).
+static int check_recording(const uint8_t *p, size_t n, CopySide **sidep) {
+    CopySide *side = sidep ? *sidep : NULL;
+    int deferred = 0;
     for (size_t at = 0;;) {
         op_hdr h;
         memcpy(&h, p + at, sizeof h);
         if (h.size < 8 || (h.size & 7) || h.op >= OP_COUNT_ || h.op == OP_JUMP || h.op == OP_CALL || at + h.size > n ||
             (!at && h.op != OP_BEGIN))
             rt_fatal("nvn: corrupt recording at %p (op %u size %u)", (const void *)(p + at), h.op, h.size);
+        if ((h.op == OP_BIND_TEX || h.op == OP_BIND_IMG || h.op == OP_BIND_SAMP)) {
+            int def = 1;
+            if (h.size >= 8 + 24) {
+                int32_t nb;
+                uint64_t src;
+                memcpy(&nb, p + at + 8 + 8, 4);    // p_bind_handles.n
+                memcpy(&src, p + at + 8 + 16, 8);  // p_bind_handles.src
+                def = src && nb > 0 && nb <= 32;
+            }
+            if (def) {
+                deferred = 1;
+                if (side && (!side_push((void **)&side->deferred, &side->ndef, &side->cdef, sizeof(uint32_t)) ||
+                             (side->deferred[side->ndef - 1] = (uint32_t)at, 0))) {
+                    side_free(side), side = NULL;
+                    if (sidep) *sidep = NULL;
+                }
+            }
+        } else if (side && h.op == OP_BIND_UBO && h.size >= 8 + sizeof(p_bind_buf)) {
+            const p_bind_buf *b = (const p_bind_buf *)(p + at + 8);
+            if (!side_push((void **)&side->ubo, &side->nubo, &side->cubo, sizeof(uint64_t)) ||
+                !side_push((void **)&side->ubo, &side->nubo, &side->cubo, sizeof(uint64_t))) {
+                side_free(side), side = NULL;
+                if (sidep) *sidep = NULL;
+            } else {
+                side->ubo[side->nubo - 2] = b->addr;
+                side->ubo[side->nubo - 1] = b->size;
+            }
+        } else if (side && h.op == OP_BIND_PROGRAM && h.size >= 16) {
+            uint64_t prog;
+            memcpy(&prog, p + at + 8, 8);   // p_bind_program.prog
+            if (!side_push((void **)&side->progs, &side->nprog, &side->cprog, sizeof(const void *))) {
+                side_free(side), side = NULL;
+                if (sidep) *sidep = NULL;
+            } else side->progs[side->nprog - 1] = (const void *)(uintptr_t)prog;
+        }
         at += h.size;
         if (h.op == OP_END) {
             if (at != n) rt_fatal("nvn: recording at %p ends at %zu of %zu bytes", (const void *)p, at, n);
             break;
         }
     }
+    return deferred;
 }
 
 // The finished recording of o (OP_BEGIN to OP_END; the recording buffer is one block: recording emits no OP_JUMP) as a
@@ -325,7 +403,9 @@ static void check_recording(const uint8_t *p, size_t n) {
 static uint8_t *flatten_recording(cmd_t *o) {
     const uint8_t *p = o->seg + sizeof(copy_prefix);
     size_t n = (size_t)(o->cur - p), cap = (size_t)(o->end - o->seg);
-    check_recording(p, n);
+    CopySide *side = calloc(1, sizeof *side);
+    int deferred = check_recording(p, n, side ? &side : NULL);
+    if (side) side->refs = 1;   // this live copy's reference (check_recording freed it and NULLed side on failure)
     uint8_t *out;
     if (copy_cache_on() && 2 * (n + sizeof(copy_prefix)) >= cap && cap <= FL_MAX_BYTES) {
         out = o->seg;
@@ -339,7 +419,7 @@ static uint8_t *flatten_recording(cmd_t *o) {
         memcpy(out + sizeof(copy_prefix), p, n);
         cap = (size_t)((copy_prefix *)out)->cap;
     }
-    *(copy_prefix *)out = (copy_prefix){COPY_MAGIC, n, 0, 0, 0, cap};
+    *(copy_prefix *)out = (copy_prefix){COPY_MAGIC, n, 0, 0, deferred ? 2 : 1, cap, side};
     return out + sizeof(copy_prefix);
 }
 
@@ -1047,6 +1127,23 @@ NVN_API(nvnCommandBufferSetPatchSize) { (void)c; }
 // as the submit returns). The result is written into the recording copy.
 static uint64_t def_reads, def_changed, n_clones;
 
+// One deferred bind record at p: reads the game's current handles and writes them into the record.
+// 1 when it held a deferred bind (the condition resolve_deferred counts).
+static int resolve_one(const uint8_t *p) {
+    p_bind_handles *b = (p_bind_handles *)(uintptr_t)(p + 8);
+    if (!b->src || b->n <= 0 || b->n > 32) return 0;
+    uint64_t cur[32];
+    memcpy(cur, (const void *)(uintptr_t)b->src, 8 * (size_t)b->n);
+    __atomic_fetch_add(&def_reads, 1, __ATOMIC_RELAXED);
+    if (memcmp(cur, b->h, 8 * (size_t)b->n)) {
+        if (__atomic_fetch_add(&def_changed, 1, __ATOMIC_RELAXED) < 6)
+            NVN_LOG("deferred bind read new handles at submit: stage %d slot %d, %#llx at record -> %#llx",
+                    b->stage, b->first, (unsigned long long)b->h[0], (unsigned long long)cur[0]);
+        memcpy(b->h, cur, 8 * (size_t)b->n);
+    }
+    return 1;
+}
+
 static int resolve_deferred(const uint8_t *p, int depth) {   // returns the number of deferred binds
     int nd = 0;
     for (;;) {
@@ -1066,19 +1163,7 @@ static int resolve_deferred(const uint8_t *p, int depth) {   // returns the numb
             if (depth >= 16) rt_fatal("nvn: deferred bind resolution: call depth over 16");
             nd += resolve_deferred((const uint8_t *)(uintptr_t)t, depth + 1);
         } else if (h.op == OP_BIND_TEX || h.op == OP_BIND_IMG || h.op == OP_BIND_SAMP) {
-            p_bind_handles *b = (p_bind_handles *)(uintptr_t)(p + 8);
-            if (b->src && b->n > 0 && b->n <= 32) {
-                nd++;
-                uint64_t cur[32];
-                memcpy(cur, (const void *)(uintptr_t)b->src, 8 * (size_t)b->n);
-                __atomic_fetch_add(&def_reads, 1, __ATOMIC_RELAXED);
-                if (memcmp(cur, b->h, 8 * (size_t)b->n)) {
-                    if (__atomic_fetch_add(&def_changed, 1, __ATOMIC_RELAXED) < 6)
-                        NVN_LOG("deferred bind read new handles at submit: stage %d slot %d, %#llx at record -> %#llx",
-                                b->stage, b->first, (unsigned long long)b->h[0], (unsigned long long)cur[0]);
-                    memcpy(b->h, cur, 8 * (size_t)b->n);
-                }
-            }
+            nd += resolve_one(p);
         }
         p += h.size;
     }
@@ -1090,8 +1175,27 @@ static int resolve_deferred(const uint8_t *p, int depth) {   // returns the numb
 static void resolve_copy(uint64_t handle) {
     copy_prefix *pf = (copy_prefix *)(uintptr_t)handle - 1;
     if (pf->deferred == 1) return;
+    CopySide *side = pf->side;
+    if (side) {   // flattened copy: resolve only the recorded deferred offsets (clones share the lists)
+        for (int i = 0; i < side->ndef; i++) resolve_one((const uint8_t *)(uintptr_t)handle + side->deferred[i]);
+        pf->deferred = side->ndef ? 2 : 1;
+        return;
+    }
     int nd = resolve_deferred((const uint8_t *)(uintptr_t)handle, 0);
     pf->deferred = nd ? 2 : 1;
+}
+
+// The copy's side lists for the uniform snapshot's collect (vk_usnap.c): borrowed pointers, valid while the
+// copy lives (the caller holds the handle live across the submit, as for walking the records). 0 when the
+// copy has none (not from flatten_recording, or its lists could not be built): the caller walks instead.
+int nvn_copy_lists(uint64_t handle, const void ***progs, int *nprogs, const uint64_t **ubo, int *nubo) {
+    plat_mutex_lock_shared(&copy_lock);
+    copy_prefix *pf = copy_find(handle);
+    CopySide *s = pf ? pf->side : NULL;
+    plat_mutex_unlock_shared(&copy_lock);
+    if (!s) return 0;
+    *progs = s->progs, *nprogs = s->nprog, *ubo = s->ubo, *nubo = s->nubo / 2;
+    return 1;
 }
 
 void nvn_submit_prepare(const uint64_t *handles, int n) {
@@ -1122,6 +1226,7 @@ void nvn_submit_prepare_async(const uint64_t *handles, uint64_t *out, int n) {
             memcpy(cl, pf, sz);
             cl->cap = clcap;   // the clone
             cl->magic = 0;   // not a live handle: the game never sees it
+            if (cl->side) ((CopySide *)cl->side)->refs++;   // the clone's reference: the lists outlive the original
             cl->used_at = now;
             zombie_add(cl);
             out[i] = (uintptr_t)(cl + 1);

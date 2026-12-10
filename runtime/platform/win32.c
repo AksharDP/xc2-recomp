@@ -341,23 +341,35 @@ uint64_t plat_now_ns(void) {
 static __thread HANDLE sleep_timer;
 static __thread int sleep_timer_tried;
 
-void plat_wait_ns(uint64_t ns) {
+static HANDLE sleep_timer_try(void) {
     if (!sleep_timer_tried) {
         sleep_timer_tried = 1;
         sleep_timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     }
+    return sleep_timer;
+}
+
+void plat_wait_ns(uint64_t ns) {
+    HANDLE t = sleep_timer_try();
     LARGE_INTEGER due = {.QuadPart = -(LONGLONG)(ns / 100)};   // relative, 100 ns units
     if (!due.QuadPart) due.QuadPart = -1;
-    if (sleep_timer && SetWaitableTimerEx(sleep_timer, &due, 0, NULL, NULL, NULL, 0))
-        WaitForSingleObject(sleep_timer, INFINITE);
+    if (t && SetWaitableTimerEx(t, &due, 0, NULL, NULL, NULL, 0))
+        WaitForSingleObject(t, INFINITE);
     else Sleep((DWORD)((ns + 999999) / 1000000));
 }
 
-void plat_sleep_ns(uint64_t ns) {
-    uint64_t end = plat_now_ns() + ns;
-    if (ns > PLAT_SPIN_NS) plat_wait_ns(ns - PLAT_SPIN_NS);
-    while (plat_now_ns() < end) SwitchToThread();
+void plat_sleep_until(uint64_t at) {
+    int precise = sleep_timer_try() != NULL;   // with the high-resolution timer the wait below lands PLAT_SPIN_NS early and the tail spins; without it Sleep rounds up to whole ms, so only bulk-wait past 2 ms
+    for (;;) {
+        uint64_t now = plat_now_ns();
+        if (now >= at) return;
+        uint64_t rem = at - now;
+        if (rem > PLAT_SPIN_NS && (precise || rem > 2000000)) plat_wait_ns(rem - PLAT_SPIN_NS);
+        else SwitchToThread();
+    }
 }
+
+void plat_sleep_ns(uint64_t ns) { plat_sleep_until(plat_now_ns() + ns); }
 
 void plat_sleep_ms(uint32_t ms) { Sleep(ms); }
 
@@ -610,14 +622,17 @@ int plat_mem_state(uint64_t addr, uint64_t limit, uint64_t *end) {
 
 // Adapted from LAS Recomp runtime/platform/windows.c:40-63 @ da35b83 (MIT, Copyright (c) 2026 Peiikai): GetWriteWatch
 // with the reset flag.
-uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t max, int reset) {
+uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t max, int reset, int *complete) {
+    if (complete) *complete = 1;
     if (!max || !n) return 0;
     ULONG_PTR got = (ULONG_PTR)max;
     DWORD gran;
     _Static_assert(sizeof(PVOID) == sizeof(uint64_t), "page addresses are written straight into a uint64_t array");
     if (GetWriteWatch(reset ? WRITE_WATCH_FLAG_RESET : 0, (void *)(uintptr_t)addr, (SIZE_T)n, (PVOID *)pages, &got,
-                      &gran))
+                      &gran)) {
+        if (complete) *complete = 0;
         return UINT64_MAX;
+    }
     return got;
 }
 

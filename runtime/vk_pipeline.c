@@ -452,19 +452,8 @@ static int format_type(VkFormat f) {
     }
 }
 
-// Optimal-tiling (o = 1) or buffer (o = 0) features of a core format, cached.
-static VkFormatFeatureFlags format_features(VkFormat f, int optimal) {
-    static VkFormatFeatureFlags known[2][256];
-    static uint8_t have[2][256];
-    VkCtx *c = vk_ctx();
-    if (!c) return 0;
-    if ((unsigned)f < 256 && have[optimal][f]) return known[optimal][f];
-    VkFormatProperties p;
-    vkGetPhysicalDeviceFormatProperties(c->phys, f, &p);
-    VkFormatFeatureFlags r = optimal ? p.optimalTilingFeatures : p.bufferFeatures;
-    if ((unsigned)f < 256) known[optimal][f] = r, have[optimal][f] = 1;
-    return r;
-}
+// Optimal-tiling (o = 1) or buffer (o = 0) features of a core format, cached (vk_formats.c's shared cache).
+static VkFormatFeatureFlags format_features(VkFormat f, int optimal) { return vk_format_features(f, optimal); }
 
 // Vertex attribute formats by NVNformat (LAS Recomp exec.c vertex_format; MNG nvn_mtl.m vfmt for the XCX additions).
 typedef struct { VkFormat vk; uint8_t type; } VtxFmt;
@@ -2200,7 +2189,8 @@ static void pipe_worker(void *arg) {
             VkPipeline f = gpl_link(&j->s, &j->k, j->p->lay, 1, &final);   // releases P.lock while building
             j->p->fast_tried = 1;
             if (f && !j->p->info.pipeline) {
-                j->p->fast = j->p->info.pipeline = f, P.g.wlinks++;
+                j->p->fast = f, P.g.wlinks++;
+                __atomic_store_n(&j->p->info.pipeline, f, __ATOMIC_RELEASE);   // the pipe memo reads it lock-free
                 plat_cond_broadcast(&done_cv);
                 j->low = 1, j->worker = -1, P.g.requeued++;
                 j->prev = NULL, j->next = A.low;
@@ -2216,9 +2206,10 @@ static void pipe_worker(void *arg) {
         plat_mutex_unlock(&P.lock);
         VkPipeline pipe = create_graphics(&j->s, &j->k, j->l, j->fs_off);
         plat_mutex_lock(&P.lock);
-        if (pipe || !j->p->fast) j->p->info.pipeline = pipe;   // a failed optimised build keeps the fast-linked one
+        if (pipe || !j->p->fast) __atomic_store_n(&j->p->info.pipeline, pipe, __ATOMIC_RELEASE);   // a failed optimised build keeps the fast-linked one
         if (pipe && j->p->fast) P.g.swaps++;
         j->p->building = 0;
+        __atomic_store_n(&j->p->info.building, 0, __ATOMIC_RELEASE);
         j->p->job = NULL;
         if (pipe) {
             P.stats.graphics++, P.stats.async_built++;
@@ -2263,6 +2254,7 @@ static void workers_drain(void) {
     for (Job *j = A.low, *n; j; j = n) {   // queued prebuild jobs are dropped, not built
         n = j->next;
         j->p->building = 0, j->p->job = NULL;
+        __atomic_store_n(&j->p->info.building, 0, __ATOMIC_RELEASE);
         A.inflight--, K.left--;
         free(j);
     }
@@ -2356,6 +2348,7 @@ static Pipe *pipe_miss(const VkPipeState *s, const GKey *k, uint64_t h, int mode
     }
     j->p = p;
     p->building = 1, p->job = j;
+    __atomic_store_n(&p->info.building, 1, __ATOMIC_RELEASE);
     if (mode == 2) {
         j->prev = A.low_tail;
         if (A.low_tail) A.low_tail->next = j;
@@ -2495,7 +2488,8 @@ static VkPipeline graphics(const VkPipeState *s, const VkPipeInfo **info, int as
         }
         if (final) p->fast_tried = 1;
         if (f && !p->info.pipeline) {
-            p->fast = p->info.pipeline = f;
+            p->fast = f;
+            __atomic_store_n(&p->info.pipeline, f, __ATOMIC_RELEASE);   // the pipe memo reads it lock-free
             job_lower(p->job);
             plat_cond_broadcast(&done_cv);
         } else if (f) {
@@ -2518,6 +2512,7 @@ static VkPipeline graphics(const VkPipeState *s, const VkPipeInfo **info, int as
     if (wait) {
         perf_count(PERF_CNT_PIPE_SKIP);
         if (pending) *pending = 1;
+        if (info && p) *info = &p->info;   // publish the building entry: the draw-side pipe memo retains it
         return VK_NULL_HANDLE;
     }
     if (!p) return VK_NULL_HANDLE;
@@ -2550,9 +2545,10 @@ static void warm_builder(void *arg) {
         plat_mutex_unlock(&P.lock);
         VkPipeline pipe = create_graphics(&j->s, &j->k, j->l, j->fs_off);
         plat_mutex_lock(&P.lock);
-        if (pipe || !j->p->fast) j->p->info.pipeline = pipe;   // a failed optimised build keeps the fast-linked one
+        if (pipe || !j->p->fast) __atomic_store_n(&j->p->info.pipeline, pipe, __ATOMIC_RELEASE);   // a failed optimised build keeps the fast-linked one
         if (pipe && j->p->fast) P.g.swaps++;
         j->p->building = 0;
+        __atomic_store_n(&j->p->info.building, 0, __ATOMIC_RELEASE);
         j->p->job = NULL;
         if (pipe) {
             P.stats.graphics++, P.stats.async_built++, K.built++;
@@ -2750,9 +2746,21 @@ static struct {
     PlatMutex stat;
 } LB = {.stat = PLAT_MUTEX_INIT};
 
+// Lock-free last-pipeline cache by shader: compute pipelines are built synchronously and their Pipe entry
+// never changes afterwards, so a published entry (cs stored last, release) can be used without P.lock.
+#define CS_CACHE_N 256
+static struct { uintptr_t cs; Pipe *p; } cs_cache[CS_CACHE_N];   // accessed with __atomic builtins, as elsewhere
+
 VkPipeline vk_pipeline_compute(const GfxShader *cs, const VkPipeInfo **info) {
     if (info) *info = NULL;
     if (!cs || !ensure_init()) return VK_NULL_HANDLE;
+    __atomic_add_fetch(&P.stats.cs_calls, 1, __ATOMIC_RELAXED);
+    typeof(cs_cache[0]) *ce = &cs_cache[((uintptr_t)cs >> 4) & (CS_CACHE_N - 1)];
+    if (__atomic_load_n(&ce->cs, __ATOMIC_ACQUIRE) == (uintptr_t)cs) {
+        __atomic_add_fetch(&P.stats.cs_hits, 1, __ATOMIC_RELAXED);
+        if (info) *info = &ce->p->info;
+        return ce->p->info.pipeline;
+    }
     struct { const GfxShader *cs; uint32_t compute; } k = {cs, 1};
     uint64_t h = key_hash(&k, sizeof k);
     plat_mutex_lock(&P.lock);
@@ -2781,6 +2789,8 @@ VkPipeline vk_pipeline_compute(const GfxShader *cs, const VkPipeInfo **info) {
     }
     plat_mutex_unlock(&P.lock);
     if (!p) return VK_NULL_HANDLE;
+    ce->p = p;
+    __atomic_store_n(&ce->cs, (uintptr_t)cs, __ATOMIC_RELEASE);
     if (info) *info = &p->info;
     return p->info.pipeline;
 }
@@ -3119,57 +3129,81 @@ int vk_pipeline_warm_shaders(void) {
 
 // ---- dynamic state
 
-void vk_pipeline_set_dynamic(VkCommandBuffer cb, const VkPipeState *s) {
+// Emits the dynamic state groups whose inputs differ from prev (prev NULL: emit all, as before). Alternating
+// states A/B/A/B differ as wholes every draw, so the whole-state gate in the caller still runs this per such
+// draw; the groups (raster, vertex input, blend subgroups) change far less often than the state as a whole.
+void vk_pipeline_set_dynamic2(VkCommandBuffer cb, const VkPipeState *s, const VkPipeState *prev) {
     if (!ensure_init()) return;
+    __atomic_add_fetch(&P.stats.setdyn_calls, 1, __ATOMIC_RELAXED);
+    if (prev) __atomic_add_fetch(&P.stats.setdyn_prev, 1, __ATOMIC_RELAXED);
     const poly_st *pl = &s->poly;
     const ds_st *d = &s->ds;
-    // Front face. The replay's viewports have negative heights (y_flip), so Vulkan judges winding as OpenGL does, with
-    // NDC +y up. NVN judges it in window coordinates, which run downwards once the game picks the upper-left window
-    // origin: there the sense of clockwise is reversed, and the front face is mirrored. With the lower-left origin both
-    // agree and it maps unchanged. XC2 sets the upper-left origin at boot (nvnDeviceSetWindowOriginMode); mapped
-    // unchanged, every camera-facing triangle of its back-face-culled draws was culled: the floor on Gramps' back in
-    // the opening battle was missing, and props drew their far sides lit from behind (dark silhouettes).
-    int front_cw = (pl->front == NVN_FRONT_FACE_CW) != (nvn_origin_upper_left() != 0);
-    vkCmdSetCullMode(cb, (VkCullModeFlags)(pl->cull & 3));   // NVN_FACE_* has VkCullModeFlagBits' values
-    vkCmdSetFrontFace(cb, front_cw ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE);
-    vkCmdSetPrimitiveTopology(cb, vk_pipeline_topology(s->prim));
-    vkCmdSetDepthTestEnable(cb, d->dt);
-    vkCmdSetDepthWriteEnable(cb, d->dw);
-    vkCmdSetDepthCompareOp(cb, compare_op(d->df));
-    vkCmdSetStencilTestEnable(cb, d->st);
-    vkCmdSetStencilOp(cb, VK_STENCIL_FACE_FRONT_BIT, stencil_op(d->fail_f), stencil_op(d->zpass_f), stencil_op(d->zfail_f),
-                      compare_op(d->sf_f));
-    vkCmdSetStencilOp(cb, VK_STENCIL_FACE_BACK_BIT, stencil_op(d->fail_b), stencil_op(d->zpass_b), stencil_op(d->zfail_b),
-                      compare_op(d->sf_b));
-    // NVN_POLYGON_OFFSET_ENABLE_* bit of the polygon mode in use: point 1, line 2, fill 4
-    unsigned mode = pl->mode <= NVN_POLYGON_MODE_FILL ? pl->mode : NVN_POLYGON_MODE_FILL;
-    vkCmdSetDepthBiasEnable(cb, (pl->offset_en >> mode & 1) != 0);
-    vkCmdSetRasterizerDiscardEnable(cb, s->raster_discard != 0);
-    vkCmdSetPrimitiveRestartEnable(cb, s->prim_restart != 0);
-    if (P.dyn_vi && s->vs) {
+    int all = !prev;
+    if (all || memcmp(&prev->poly, &s->poly, sizeof s->poly)) {
+        // Front face. The replay's viewports have negative heights (y_flip), so Vulkan judges winding as OpenGL does, with
+        // NDC +y up. NVN judges it in window coordinates, which run downwards once the game picks the upper-left window
+        // origin: there the sense of clockwise is reversed, and the front face is mirrored. With the lower-left origin both
+        // agree and it maps unchanged. XC2 sets the upper-left origin at boot (nvnDeviceSetWindowOriginMode); mapped
+        // unchanged, every camera-facing triangle of its back-face-culled draws was culled: the floor on Gramps' back in
+        // the opening battle was missing, and props drew their far sides lit from behind (dark silhouettes).
+        int front_cw = (pl->front == NVN_FRONT_FACE_CW) != (nvn_origin_upper_left() != 0);
+        vkCmdSetCullMode(cb, (VkCullModeFlags)(pl->cull & 3));   // NVN_FACE_* has VkCullModeFlagBits' values
+        vkCmdSetFrontFace(cb, front_cw ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE);
+        // NVN_POLYGON_OFFSET_ENABLE_* bit of the polygon mode in use: point 1, line 2, fill 4
+        unsigned mode = pl->mode <= NVN_POLYGON_MODE_FILL ? pl->mode : NVN_POLYGON_MODE_FILL;
+        vkCmdSetDepthBiasEnable(cb, (pl->offset_en >> mode & 1) != 0);
+    }
+    if (all || prev->prim != s->prim) vkCmdSetPrimitiveTopology(cb, vk_pipeline_topology(s->prim));
+    if (all || memcmp(&prev->ds, &s->ds, sizeof s->ds)) {
+        vkCmdSetDepthTestEnable(cb, d->dt);
+        vkCmdSetDepthWriteEnable(cb, d->dw);
+        vkCmdSetDepthCompareOp(cb, compare_op(d->df));
+        vkCmdSetStencilTestEnable(cb, d->st);
+        vkCmdSetStencilOp(cb, VK_STENCIL_FACE_FRONT_BIT, stencil_op(d->fail_f), stencil_op(d->zpass_f), stencil_op(d->zfail_f),
+                          compare_op(d->sf_f));
+        vkCmdSetStencilOp(cb, VK_STENCIL_FACE_BACK_BIT, stencil_op(d->fail_b), stencil_op(d->zpass_b), stencil_op(d->zfail_b),
+                          compare_op(d->sf_b));
+    }
+    if (all || prev->raster_discard != s->raster_discard) vkCmdSetRasterizerDiscardEnable(cb, s->raster_discard != 0);
+    if (all || prev->prim_restart != s->prim_restart) vkCmdSetPrimitiveRestartEnable(cb, s->prim_restart != 0);
+    if (P.dyn_vi && s->vs &&
+        (all || prev->vs != s->vs || memcmp(prev->vattr, s->vattr, sizeof s->vattr) ||
+         memcmp(prev->vstream, s->vstream, sizeof s->vstream))) {
         VtxInput v;
         vertex_input(s, &v);
         rec_vertex_input(P.set_vi, cb, v.n_bind, v.b, v.n_attr, v.a);
+        __atomic_add_fetch(&P.stats.setdyn_vi, 1, __ATOMIC_RELAXED);
     }
-    if (P.dyn_clamp) rec_bool(P.set_clamp, cb, s->depth_clamp != 0);
-    if (P.dyn_poly) rec_polygon_mode(P.set_poly, cb, polygon_mode(pl->mode));
-    if (P.dyn_a2c) rec_bool((PFN_vkCmdSetDepthClampEnableEXT)P.set_a2c, cb, (VkBool32)a2c_host(s));   // the same signature
+    if (P.dyn_clamp && (all || prev->depth_clamp != s->depth_clamp)) rec_bool(P.set_clamp, cb, s->depth_clamp != 0);
+    if (P.dyn_poly && (all || prev->poly.mode != pl->mode)) rec_polygon_mode(P.set_poly, cb, polygon_mode(pl->mode));
+    if (P.dyn_a2c && (all || memcmp(&prev->ms, &s->ms, sizeof s->ms) || prev->samples != s->samples))
+        rec_bool((PFN_vkCmdSetDepthClampEnableEXT)P.set_a2c, cb, (VkBool32)a2c_host(s));   // the same signature
     int n = target_count(s);
     if (!n) return;
+    int pn = all ? 0 : target_count(prev);
+    int en_ch = all || n != pn || prev->color.blend_en != s->color.blend_en ||
+              memcmp(prev->color_fmt, s->color_fmt, sizeof s->color_fmt);
+    int eq_ch = all || n != pn || memcmp(prev->blend, s->blend, sizeof s->blend);
+    int wm_ch = eq_ch || en_ch || prev->fs != s->fs || memcmp(&prev->chmask, &s->chmask, sizeof s->chmask);
+    if (!en_ch && !eq_ch && !wm_ch) return;
     VkBool32 en[8];
     VkColorBlendEquationEXT eq[8];
     VkColorComponentFlags wm[8];
     for (int i = 0; i < n; i++) {
-        const blend_st *b = &s->blend[i];
-        en[i] = (s->color.blend_en >> i & 1) && blendable(target_format(s->color_fmt[i], NULL, NULL));
-        eq[i] = (VkColorBlendEquationEXT){blend_factor(b->src_rgb), blend_factor(b->dst_rgb), blend_op(b->eq_rgb),
-                                          blend_factor(b->src_a), blend_factor(b->dst_a), blend_op(b->eq_a)};
-        wm[i] = target_wmask(s, i);
+        if (en_ch) en[i] = (s->color.blend_en >> i & 1) && blendable(target_format(s->color_fmt[i], NULL, NULL));
+        if (eq_ch) {
+            const blend_st *b = &s->blend[i];
+            eq[i] = (VkColorBlendEquationEXT){blend_factor(b->src_rgb), blend_factor(b->dst_rgb), blend_op(b->eq_rgb),
+                                              blend_factor(b->src_a), blend_factor(b->dst_a), blend_op(b->eq_a)};
+        }
+        if (wm_ch) wm[i] = target_wmask(s, i);
     }
-    if (P.dyn_blend_en) rec_blend_enable(P.set_blend_en, cb, 0, (uint32_t)n, en);
-    if (P.dyn_blend_eq) rec_blend_equation(P.set_blend_eq, cb, 0, (uint32_t)n, eq);
-    if (P.dyn_wmask) rec_write_mask(P.set_wmask, cb, 0, (uint32_t)n, wm);
+    if (en_ch && P.dyn_blend_en) rec_blend_enable(P.set_blend_en, cb, 0, (uint32_t)n, en);
+    if (eq_ch && P.dyn_blend_eq) rec_blend_equation(P.set_blend_eq, cb, 0, (uint32_t)n, eq);
+    if (wm_ch && P.dyn_wmask) rec_write_mask(P.set_wmask, cb, 0, (uint32_t)n, wm);
 }
+
+void vk_pipeline_set_dynamic(VkCommandBuffer cb, const VkPipeState *s) { vk_pipeline_set_dynamic2(cb, s, NULL); }
 
 // ---- statistics, persistence, teardown
 
@@ -3206,6 +3240,13 @@ void vk_pipeline_save(void) {
                    "compute pipelines built on the replay thread %llu", (unsigned long long)P.g.pre_used[LIB_PR],
                    (unsigned long long)P.g.pre_used[LIB_FS], (unsigned long long)LB.cs_draw);
     }
+    if (P.ready)
+        rt_log("vk_pipeline: compute pipelines %llu calls (%llu lock-free cached), set_dynamic %llu calls (%llu with a previous state), %llu vertex-input emits",
+               (unsigned long long)__atomic_load_n(&P.stats.cs_calls, __ATOMIC_RELAXED),
+               (unsigned long long)__atomic_load_n(&P.stats.cs_hits, __ATOMIC_RELAXED),
+               (unsigned long long)__atomic_load_n(&P.stats.setdyn_calls, __ATOMIC_RELAXED),
+               (unsigned long long)__atomic_load_n(&P.stats.setdyn_prev, __ATOMIC_RELAXED),
+               (unsigned long long)__atomic_load_n(&P.stats.setdyn_vi, __ATOMIC_RELAXED));
     gfx_shader_record_flush(1);
     if (!P.ready || !P.cache || !P.cache_path[0]) return;
     // Not under P.lock: the driver synchronises P.cache, and holding P.lock through the copy and the file write (about
