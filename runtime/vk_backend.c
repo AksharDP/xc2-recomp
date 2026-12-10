@@ -60,11 +60,11 @@ static int pending, busy, present_thread;
 // written again from then on (vk_present_wait_blit).
 static uint64_t p_seq, blit_seq;
 
-// Sleeps on a high-resolution timer to 1 ms before at, then yields until at: the timer alone wakes up to ~0.5 ms late.
+// Sleeps to just before at (plat_sleep_until: abstime deadline, then a short spin tail): the plain timer alone
+// wakes up to ~0.5 ms late, yielding through the last millisecond deschedules under load, and a relative sleep
+// would add a full interval if this thread is descheduled between the clock read and the sleep.
 static void wait_until(uint64_t at) {
-    uint64_t now = kern_now_ns();
-    if (at > now + 1500000) plat_wait_ns(at - now - 1000000);
-    while (kern_now_ns() < at) plat_yield();
+    if (plat_now_ns() < at) plat_sleep_until(at);
 }
 
 // The two presents of a frame with a generated picture (the built-in frame generation; both blits are submitted): the
@@ -92,6 +92,8 @@ static void present_pair(const PresentJob *j, uint64_t f) {
 static void present_main(void *arg) {
     (void)arg;
     flight_thread_self(0, "vk present");
+    if (cfg_bool("XC2_TIMER_1MS")) plat_timer_1ms();   // as main (main.c): the opt-out keeps the default timer resolution for comparison runs
+    plat_thread_priority(PLAT_PRIO_ABOVE_NORMAL);   // the slot wait must not lose its CPU to guest/replay work (skipped without RLIMIT_NICE/CAP_SYS_NICE on Linux)
     uint64_t last = 0, last_queued = 0;
     plat_mutex_lock(&pl);
     for (;;) {
