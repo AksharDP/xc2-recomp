@@ -718,6 +718,17 @@ class NupTest(unittest.TestCase):
         self.assertTrue(romfs_verified(out, expected))
         self.assertFalse(romfs_verified(out, {'romfs': {'size': 1, 'sha256': 'x'}}))
         self.assertFalse(romfs_verified(out, {'romfs': {'size': 1, 'sha256': 'x', 'files_sha256': '0' * 64}}))
+        # NSP files over an install a .nup wrote: the NSP path merges again rather than keeping the .nup's image,
+        # whose size and SHA-256 are not the merged RomFS's
+        self.assertTrue(steps.romfs_from_nup(out))
+        self.assertFalse(steps.merged_romfs_verified(out, expected))
+        self.assertFalse(steps.romfs_from_nup(self.tmp / 'nowhere'))
+        merged = self.tmp / 'merged'
+        merged.mkdir()
+        (merged / 'romfs.bin').write_bytes(b'image')
+        (merged / 'index.json').write_text(json.dumps({'romfs_size': 1, 'romfs_sha256': 'x', 'files': []}))
+        self.assertFalse(steps.romfs_from_nup(merged))
+        self.assertTrue(steps.merged_romfs_verified(merged, expected))
 
     def test_damage_is_refused(self):
         data = bytearray(self.path.read_bytes())
