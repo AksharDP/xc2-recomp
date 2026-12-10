@@ -44,6 +44,7 @@ typedef struct Tex {
     VmaAllocation alloc;          // own memory; NULL when bound into pool memory
     VmaAllocation bound_to;       // the pool memory it is bound into
     uint32_t wgen;                // page generation of the last upload check
+    uint32_t lwgen[16];           // per-level page generation of the last upload (see level_mask)
     uint32_t checked;             // submit_epoch of the last check from a draw binding
     int uploaded, released;
     uint32_t n_up;                // uploads of this entry (vk_texture_debug)
@@ -697,8 +698,12 @@ void vk_texture_jobs_wait(void) {
     plat_mutex_unlock(&TJ.lock);
 }
 
-// Copies the whole storage into the image (every level and layer the image has).
-static void upload(Tex *e) {
+static uint32_t tex_levels(const Tex *e) { return nvn_tex_is_linear(&e->t.d) ? 1 : e->pub.levels; }
+static uint32_t tex_layers(const Tex *e) { return nvn_tex_is_linear(&e->t.d) ? 1 : e->pub.layers; }
+
+// Copies the storage into the image: every level and layer it has, or only the levels mask[lv] names
+// (a re-upload after writes to some levels only: level_mask).
+static void upload_m(Tex *e, const uint8_t *mask) {
     static volatile int32_t n_bad, n_undecoded;
     const tex_t *t = &e->t;
     const nvn_texdesc *d = &t->d;
@@ -725,7 +730,8 @@ static void upload(Tex *e) {
     VkBufferImageCopy *rg = calloc(n, sizeof *rg);
     VkAstcRegion *ar = agpu ? calloc(n, sizeof *ar) : NULL;
     VkDeviceSize total = 0, decoded = 0;
-    for (uint32_t lv = 0; lv < levels; lv++)
+    for (uint32_t lv = 0; lv < levels; lv++) {
+        if (mask && !mask[lv]) continue;
         for (uint32_t ly = 0; ly < layers; ly++) {
             uint32_t w = mip(d->width, lv), h = one_d ? 1 : mip(d->height, lv), sl = is3d ? mip(d->depth, lv) : 1;
             uint64_t texels = (uint64_t)w * h * sl, raw = (uint64_t)(w + bw - 1) / bw * bpb * ((h + bh - 1) / bh) * sl;
@@ -735,12 +741,18 @@ static void upload(Tex *e) {
             total += (out + 15) & ~15ull;
             decoded += texels * 4;
         }
+    }
+    n = k;   // the copies and regions actually recorded
     VkCommandBuffer cb = vk_upload_begin();
     VkBuffer sb, rbuf = VK_NULL_HANDLE;
     VmaAllocation ralloc = NULL;
-    uint8_t *stg = vk_staging(total, &sb, NULL), *rmap = acheck ? vk_staging(decoded, &rbuf, &ralloc) : NULL;
+    VkDeviceSize stg_off = 0;
+    uint8_t *stg = vk_staging_arena(total, &sb, &stg_off);
+    if (!stg) stg = vk_staging(total, &sb, NULL);
+    uint8_t *rmap = acheck ? vk_staging(decoded, &rbuf, &ralloc) : NULL;
     k = 0;
-    for (uint32_t lv = 0; lv < levels; lv++)
+    for (uint32_t lv = 0; lv < levels; lv++) {
+        if (mask && !mask[lv]) continue;
         for (uint32_t ly = 0; ly < layers; ly++, k++) {
             uint32_t w = rg[k].imageExtent.width, h = rg[k].imageExtent.height, sl = rg[k].imageExtent.depth;
             uint32_t rb = (w + bw - 1) / bw * (uint32_t)bpb, rows = (h + bh - 1) / bh;
@@ -754,7 +766,7 @@ static void upload(Tex *e) {
                 memset(tmp ? tmp : dst, 0, raw);
             }
             if (agpu) {
-                ar[k] = (VkAstcRegion){.src = rg[k].bufferOffset, .w = w, .h = h, .slices = sl, .level = lv, .layer = ly};
+                ar[k] = (VkAstcRegion){.src = rg[k].bufferOffset + stg_off, .w = w, .h = h, .slices = sl, .level = lv, .layer = ly};
             } else if (astc) {
                 uint64_t a0 = perf_begin();
                 for (uint32_t z = 0; z < sl; z++)
@@ -770,14 +782,16 @@ static void upload(Tex *e) {
             }
             free(tmp);
         }
+    }
     uint8_t *raw_copy = acheck ? malloc(total) : NULL;
     if (raw_copy) memcpy(raw_copy, stg, total);
+    for (uint32_t i = 0; i < n; i++) rg[i].bufferOffset += stg_off;   // the copies read from the arena offset
     barrier(cb, ALL_RW, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
     int checked = 0;
     if (agpu) {
         uint64_t a0 = perf_begin();
-        checked = vk_astc_record(cb, sb, total, ar, (int)n, e->f.astc_bw, e->f.astc_bh, e->f.astc_srgb, e->pub.image,
-                                 e->pub.aspect, rbuf);
+        checked = vk_astc_record(cb, sb, total + stg_off, ar, (int)n, e->f.astc_bw, e->f.astc_bh, e->f.astc_srgb,
+                                 e->pub.image, e->pub.aspect, rbuf);   // the regions name arena offsets: the range includes stg_off
         perf_end(PERF_ASTC, a0);
         if (!checked)
             log_limited(&n_undecoded, "ASTC texture %#llx (fmt %#x %ux%u) not decoded on the GPU: left as it was",
@@ -791,6 +805,7 @@ static void upload(Tex *e) {
         vk_upload_flush(1);
         if (checked) {
             vmaInvalidateAllocation(vk_ctx()->vma, ralloc, 0, VK_WHOLE_SIZE);
+            for (uint32_t i = 0; i < n; i++) ar[i].src -= stg_off;   // raw_copy starts at the allocation, not the arena
             astc_check(e, raw_copy, ar, (int)n, rmap);
         }
         vmaDestroyBuffer(vk_ctx()->vma, rbuf, ralloc);
@@ -840,13 +855,60 @@ static void mark_gpu_written_as(Tex *e, uint64_t fence, uint64_t seq) {
 
 static void mark_gpu_written(Tex *e, uint64_t fence) { mark_gpu_written_as(e, fence, ++gpu_writes); }
 
+// Full upload, then every level's generation is the entry's last check generation.
+static void upload(Tex *e) {
+    upload_m(e, NULL);
+    uint32_t levels = tex_levels(e);
+    for (uint32_t lv = 0; lv < levels && lv < 16; lv++) e->lwgen[lv] = e->wgen;
+}
+
+// Per-level freshness for a re-upload: mask[lv] is set when any layer of level lv was written since its
+// last upload (or is untracked). Updates lwgen per level (and wgen to the newest). 1 when any level is dirty.
+static int level_mask(Tex *e, int snap, uint8_t *mask) {
+    const nvn_texdesc *d = &e->t.d;
+    uint32_t levels = tex_levels(e), layers = tex_layers(e);
+    uint64_t ls = e->t.L.layer_size;
+    int any = 0;
+    for (uint32_t lv = 0; lv < levels; lv++) {
+        uint64_t lo = nvn_tex_level_offset(d, lv);
+        uint64_t hi = lv + 1 < levels ? nvn_tex_level_offset(d, lv + 1) : ls;
+        if (hi <= lo) hi = ls;   // linear textures report offset 0
+        uint32_t now = e->lwgen[lv];
+        uint32_t first_now = UINT32_MAX;   // the first layer's check generation: see the commit below
+        int dirty = 0;
+        for (uint32_t ly = 0; ly < layers; ly++) {
+            uint64_t a = e->pub.addr + ly * ls + lo;
+            int ch = snap ? vk_mem_changed_snap(a, hi - lo, e->lwgen[lv], submit_epoch, &now)
+                          : vk_mem_changed(a, hi - lo, e->lwgen[lv], &now);
+            if (now < first_now) first_now = now;
+            if (ch) dirty = 1;   // 1 written, -1 not tracked: both re-upload the level
+        }
+        // Commit the earliest layer's generation, not the last: a write into an already-checked layer, stamped
+        // by another query before a later layer's check advanced now, must stay newer than lwgen so the next
+        // check sees it (committing the last now would bury it). A layer stamped at a later generation than the
+        // committed one only costs one extra re-upload next time.
+        e->lwgen[lv] = first_now == UINT32_MAX ? now : first_now;
+        if (e->lwgen[lv] > e->wgen) e->wgen = e->lwgen[lv];
+        mask[lv] = (uint8_t)dirty;
+        any |= dirty;
+    }
+    return any;
+}
+
 // A mirrored texture is uploaded on first use and again when its storage pages carry a newer write generation.
+// The re-upload copies only the levels written since (level_mask); levels past 16 keep the whole-storage check.
 static void make_fresh(Tex *e) {
     if (!e->pub.mirrored || e->pub.gpu_owned) return;
     uint64_t size = e->t.L.size;
     if (!e->uploaded) {
         vk_mem_changed(e->pub.addr, size, 0, &e->wgen);   // resets the write bits before the storage is read
         upload(e);
+        return;
+    }
+    if (tex_levels(e) <= 16) {
+        uint8_t mask[16];
+        e->last_ch = level_mask(e, 0, mask);
+        if (e->last_ch) upload_m(e, mask);
         return;
     }
     uint32_t now;
@@ -861,8 +923,14 @@ static void make_fresh(Tex *e) {
 // after it, during this replay) keeps its write-watch bit and is caught by the next submission's snapshot.
 static void make_fresh_snap(Tex *e) {
     if (!e->pub.mirrored || e->pub.gpu_owned) return;
-    uint32_t now;
     n_checks++;
+    if (e->uploaded && tex_levels(e) <= 16) {
+        uint8_t mask[16];
+        e->last_ch = level_mask(e, 1, mask);
+        if (e->last_ch) upload_m(e, mask);
+        return;
+    }
+    uint32_t now;
     int ch = vk_mem_changed_snap(e->pub.addr, e->t.L.size, e->uploaded ? e->wgen : 0, submit_epoch, &now);
     e->wgen = now;
     if (!e->uploaded) { upload(e); return; }

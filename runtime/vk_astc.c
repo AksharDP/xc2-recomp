@@ -8,8 +8,8 @@
 //
 // The decode is recorded into the upload batch (vk_memory.c) in chunks of at most 32 MiB of texels: a chunk's raw
 // blocks go from staging to a device-local scratch buffer, its dispatches write RGBA8 texels behind them, and a
-// buffer-to-image copy puts them into the image; the next chunk reuses the scratch after a barrier. The scratch
-// buffer is freed once the batch completes (vk_defer_buffer).
+// buffer-to-image copy puts them into the image; the next chunk reuses the scratch after a barrier. Scratch
+// buffers are pooled by size and returned at the batch's retirement (runtime/vk_memory.c vk_defer_astc_scratch).
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -105,6 +105,62 @@ static struct {
     int tab_uploaded;
 } G = {.mode = -1};
 static uint64_t n_dispatch, n_texels, n_chunks;   // n_chunks: the breadcrumb number of the next scratch chunk
+
+// Decode scratch buffers, pooled by size: a record takes the smallest free scratch that fits (or creates one),
+// and returns it at its batch's retirement (vk_astc_scratch_return from the deferred-destruction list in
+// vk_memory.c) instead of destroying it per texture. g_lock held.
+#define ASTC_SCRATCH_KEEP 16
+#define ASTC_SCRATCH_KEEP_BYTES (256ull << 20)
+typedef struct AstcScratch {
+    struct AstcScratch *next;
+    VkBuffer buf;
+    VmaAllocation alloc;
+    VkDeviceSize size;
+} AstcScratch;
+static AstcScratch *astc_pooled;
+static int astc_npooled;
+static uint64_t astc_pooled_bytes;
+static int astc_pool_dead;          // vk_astc_release ran: returns destroy instead of pooling
+
+// *have: the buffer's actual size (a pooled one can be larger than need; the pool accounts by it).
+static int astc_scratch_get(VkDeviceSize need, VkBuffer *buf, VmaAllocation *alloc, VkDeviceSize *have) {
+    VkCtx *c = vk_ctx();
+    plat_mutex_lock(&g_lock);
+    AstcScratch **best = NULL;
+    for (AstcScratch **pp = &astc_pooled; *pp; pp = &(*pp)->next)
+        if ((*pp)->size >= need && (!best || (*pp)->size < (*best)->size)) best = pp;
+    if (best) {
+        AstcScratch *s = *best;
+        *best = s->next, astc_npooled--, astc_pooled_bytes -= s->size;
+        *buf = s->buf, *alloc = s->alloc, *have = s->size;
+        free(s);
+        plat_mutex_unlock(&g_lock);
+        return 1;
+    }
+    *have = need;
+    plat_mutex_unlock(&g_lock);
+    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = need,
+                             .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                                      VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+    VmaAllocationCreateInfo aci = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    return vmaCreateBuffer(c->vma, &bi, &aci, buf, alloc, NULL) == VK_SUCCESS;
+}
+
+void vk_astc_scratch_return(VkBuffer buf, VmaAllocation alloc, VkDeviceSize size) {
+    VkCtx *c = vk_ctx();
+    plat_mutex_lock(&g_lock);
+    if (!astc_pool_dead && astc_npooled < ASTC_SCRATCH_KEEP && astc_pooled_bytes + size <= ASTC_SCRATCH_KEEP_BYTES) {
+        AstcScratch *s = calloc(1, sizeof *s);
+        if (s) {
+            *s = (AstcScratch){astc_pooled, buf, alloc, size};
+            astc_pooled = s, astc_npooled++, astc_pooled_bytes += size;
+            plat_mutex_unlock(&g_lock);
+            return;
+        }
+    }
+    plat_mutex_unlock(&g_lock);
+    if (c) vmaDestroyBuffer(c->vma, buf, alloc);
+}
 
 // XC2_ASTC_TIME=1 (or vk_astc_time_enable): timestamps around the dispatches of each scratch chunk (the decode
 // alone) and around a whole vk_astc_record call (one texture upload or WriteTexels: copies and barriers included),
@@ -369,7 +425,6 @@ static VkDeviceSize region_in(const VkAstcRegion *r, uint32_t bw, uint32_t bh) {
 int vk_astc_record(VkCommandBuffer cb, VkBuffer src, VkDeviceSize src_size, const VkAstcRegion *rg, int n, uint32_t bw,
                    uint32_t bh, int srgb, VkImage img, VkImageAspectFlags aspect, VkBuffer readback) {
     static volatile int32_t n_fail;
-    (void)src_size;
     VkCtx *c = vk_ctx();
     if (!c || !vk_astc_gpu() || bw < 4 || bh < 4 || bw > 12 || bh > 12) return 0;
     plat_mutex_lock_shared(&g_lock);
@@ -380,6 +435,12 @@ int vk_astc_record(VkCommandBuffer cb, VkBuffer src, VkDeviceSize src_size, cons
     VkDeviceSize out_total = 0, cap_in = 0, cap_out = 0, ci = 0, co = 0;
     for (int i = 0; i < n; i++) {
         VkDeviceSize o = region_out(&rg[i]), b = region_in(&rg[i], bw, bh);
+        if (rg[i].src + b > src_size) {   // a region past the declared source range must not be read from
+            if (plat_inc32(&n_fail) <= 16)
+                rt_log("vk: ASTC region %d at %#llx+%llu is past the %#llx-byte source: texture left undecoded", i,
+                       (unsigned long long)rg[i].src, (unsigned long long)b, (unsigned long long)src_size);
+            return 0;
+        }
         if (co && co + o > CHUNK_OUT) ci = co = 0;
         ci += b, co += o, out_total += o;
         if (ci > cap_in) cap_in = ci;
@@ -388,13 +449,10 @@ int vk_astc_record(VkCommandBuffer cb, VkBuffer src, VkDeviceSize src_size, cons
     if (!out_total) return 1;
     VkDeviceSize al = c->props.limits.minStorageBufferOffsetAlignment;   // the texels bind at cap_in
     if (al > 1) cap_in = (cap_in + al - 1) / al * al;
-    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = cap_in + cap_out,
-                             .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
-                                      VK_BUFFER_USAGE_TRANSFER_DST_BIT};
-    VmaAllocationCreateInfo aci = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
     VkBuffer sb;
     VmaAllocation sa;
-    if (vmaCreateBuffer(c->vma, &bi, &aci, &sb, &sa, NULL) != VK_SUCCESS) {
+    VkDeviceSize have;
+    if (!astc_scratch_get(cap_in + cap_out, &sb, &sa, &have)) {
         if (plat_inc32(&n_fail) <= 16)
             rt_log("vk: ASTC scratch buffer of %llu bytes failed: texture left undecoded",
                    (unsigned long long)(cap_in + cap_out));
@@ -434,9 +492,19 @@ int vk_astc_record(VkCommandBuffer cb, VkBuffer src, VkDeviceSize src_size, cons
         w[i] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = (uint32_t)i,
                                       .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                                       .pBufferInfo = &dbi[i]};
-    VkBufferImageCopy *copies = calloc((size_t)n, sizeof *copies);
-    VkBufferCopy *bcp = calloc((size_t)n, sizeof *bcp);
-    if (!copies || !bcp) rt_fatal("vk: out of memory (ASTC regions)");
+    // Records are serialized by the upload batch's cmd_lock and the arrays are only read while recording into
+    // cb, so they are kept for reuse instead of a calloc/free pair per texture.
+    static VkBufferImageCopy *copies;
+    static VkBufferCopy *bcp;
+    static int copies_cap;
+    if (n > copies_cap) {
+        int cap = copies_cap ? copies_cap * 2 : 64;
+        while (cap < n) cap *= 2;
+        VkBufferImageCopy *nc = realloc(copies, (size_t)cap * sizeof *nc);
+        VkBufferCopy *nb = realloc(bcp, (size_t)cap * sizeof *nb);
+        if (!nc || !nb) rt_fatal("vk: out of memory (ASTC regions)");
+        copies = nc, bcp = nb, copies_cap = cap;
+    }
     VkDeviceSize rb_off = 0;
     int chunks = 0;
     for (int i0 = 0; i0 < n; chunks++) {
@@ -507,8 +575,7 @@ int vk_astc_record(VkCommandBuffer cb, VkBuffer src, VkDeviceSize src_size, cons
         vk_astc_time_summary();
     }
     n_dispatch += (uint64_t)n;
-    free(copies), free(bcp);
-    vk_defer_buffer(sb, sa);
+    vk_defer_astc_scratch(sb, sa, have);   // the pool accounts the buffer it actually retained
     return 1;
 }
 
@@ -520,6 +587,11 @@ void vk_astc_release(void) {
     t_pool = VK_NULL_HANDLE, t_dev = VK_NULL_HANDLE;
     plat_mutex_unlock(&t_lock);
     plat_mutex_lock(&g_lock);
+    astc_pool_dead = 1;
+    if (c) {
+        for (AstcScratch *s = astc_pooled, *next; s; s = next) next = s->next, vmaDestroyBuffer(c->vma, s->buf, s->alloc), free(s);
+    }
+    astc_pooled = NULL, astc_npooled = 0, astc_pooled_bytes = 0;
     if (c && G.dev == c->device) {
         if (G.pipe) vkDestroyPipeline(c->device, G.pipe, NULL);
         if (G.layout) vkDestroyPipelineLayout(c->device, G.layout, NULL);

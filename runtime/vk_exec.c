@@ -1043,7 +1043,7 @@ int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t 
     int given = next_set;
     next_mem = next_ubo = NULL, next_set = 0;
     if (!n && given) vk_mem_capture_drop(mcap), vk_usnap_capture_drop(ucap);
-    if (n && !given) mcap = vk_mem_capture(), ucap = vk_usnap_capture(handles, n);   // the probes' own submissions
+    if (n && !given) mcap = vk_mem_capture(), ucap = vk_usnap_capture(mcap, handles, n);   // the probes' own submissions
     if (!x_ready) state_reset(ex), vk_dump_init(), x_ready = 1;
     ex->cb = cb;
     ex->fence = fence;

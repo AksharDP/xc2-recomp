@@ -1635,6 +1635,7 @@ static VkBufferCopy *sregions;         // replay: regions copied from the arena
 static int csregions;
 static volatile int64_t m_stage_bytes, m_stage_direct;   // since the last summary: staged bytes, ranges left to the GPU
 static volatile int64_t m_stage_arena_n, m_stage_arena_bytes;   // arenas made so far
+static volatile int64_t ug_made, ug_served;   // upload arenas made / allocations served, since the last mirror summary
 
 static StageArena *stage_get(uint64_t need) {
     plat_mutex_lock(&stage_lock);
@@ -1647,7 +1648,7 @@ static StageArena *stage_get(uint64_t need) {
     if (!(a = calloc(1, sizeof *a))) return NULL;
     a->size = need < STAGE_MIN ? STAGE_MIN : (need + STAGE_MIN - 1) & ~(STAGE_MIN - 1);
     VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = a->size,
-                             .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
+                             .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT};
     // Shadow captures are read back on the CPU too (shadow_overlay): cached memory there.
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
                                   .flags = (shadow_on ? VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT
@@ -2194,6 +2195,27 @@ void *vk_mem_capture(void) {
     plat_mutex_unlock(&mirror_stat_lock);
     perf_span(PERF_SPAN_CAPTURE, span0);
     return cap;
+}
+
+// 1 when [addr, addr+size) lies wholly in the given capture's staged ranges: its bytes are already copied in
+// the staging arena at *off in *buf (map: the arena's host mapping). The arena lives until that capture
+// completes, like a usnap arena, and its buffers carry UNIFORM_BUFFER_BIT (stage_get) for exactly this reuse.
+// The capture is passed in (vk_usnap_capture of the same submission), never a shared "last" one: two
+// submitting threads' captures must not cross.
+int vk_mem_staged_find(const void *capv, uint64_t addr, uint64_t size, VkBuffer *buf, VkDeviceSize *off,
+                       const uint8_t **map) {
+    MCap *cap = (MCap *)capv;
+    if (!cap || !cap->st || cap->shadow) return 0;
+    for (int i = 0; i < cap->n; i++) {
+        const CRange *r = &cap->c[i];
+        if (r->src == CAP_LIVE) continue;
+        uint64_t glo = r->r->import_lo + r->off;
+        if (addr >= glo && addr + size <= glo + r->size) {
+            *buf = cap->st->buf, *off = r->src + (addr - glo), *map = cap->st->map;
+            return 1;
+        }
+    }
+    return 0;
 }
 
 static void capture_free(MCap *c) {
@@ -3073,6 +3095,7 @@ static void mirror_log(uint64_t frame) {
                  (long long)plat_xchg64(&v_pages, 0), (long long)plat_xchg64(&v_skipped, 0),
                  (long long)plat_xchg64(&v_mismatch, 0));
     double sb = (double)plat_xchg64(&m_stage_bytes, 0), sd = (double)plat_xchg64(&m_stage_direct, 0);
+    uint64_t ug_s = (uint64_t)plat_xchg64(&ug_served, 0), ug_m = (uint64_t)plat_xchg64(&ug_made, 0);
     char wbd[160] = "";
     if (mirror_wb_diff)
         snprintf(wbd, sizeof wbd, " (changed by the GPU %.3f MiB, CPU bytes written in flight kept %.1f KiB in %.1f pages "
@@ -3085,7 +3108,7 @@ static void mirror_log(uint64_t frame) {
            "in %.1f ranges (staged %.3f MiB, %.1f ranges read on the GPU, %.3f MiB left out for write-backs in flight; "
            "staging arenas %lld, %.1f MiB), first use %.2f pools %.3f MiB, prologues with a live read %.2f, write-back %.3f MiB in %.1f "
            "ranges%s, flush calls %.1f (%.3f MiB), queries %.1f at capture (%.1f MiB) + %.1f at first use, prologues "
-           "%.2f, capture cpu %.3f ms%s",
+           "%.2f, capture cpu %.3f ms, %llu upload-arena allocations (%llu arenas made) since the last line%s",
            (unsigned long long)frame, (long long)m_live_n, m_live_bytes / M, (long long)m_host_n, m_host_bytes / M,
            (long long)m_refused_n[MR_BUDGET],
            m_refused_bytes[MR_BUDGET] / M, (long long)m_refused_n[MR_UNTRACKED], (long long)m_refused_n[MR_OVERLAP],
@@ -3093,7 +3116,8 @@ static void mirror_log(uint64_t frame) {
            a.upload_copies / f, sb / f / M, sd / f, a.left_out / f / M, (long long)m_stage_arena_n,
            m_stage_arena_bytes / M, a.first_n / f, a.first_bytes / f / M, a.live_subs / f,
            a.wb_bytes / f / M, a.wb_copies / f, wbd, fc / f, fb / f / M, a.cap_queries / f, a.cap_qbytes / f / M,
-           a.create_queries / f, a.prologues / f, qpc_ms(a.cap_t) / f, ver);
+           a.create_queries / f, a.prologues / f, qpc_ms(a.cap_t) / f, (unsigned long long)ug_s,
+           (unsigned long long)ug_m, ver);
 }
 
 // With XC2_TRACE=perf every 600 frames: what holds device-local memory, to see what grows over a long session.
@@ -3163,16 +3187,35 @@ void vk_mem_class_log(const VkPhysicalDeviceProperties *p, const VkPhysicalDevic
 
 // ---------------------------------------------------------------- upload batches and deferred destruction
 typedef struct { VkBuffer buf; VmaAllocation alloc; } Staging;
+// Upload staging arenas (vk_staging_arena): one buffer per batch arena, bump-suballocated by the uploads that
+// record into the batch and returned to the free list when the batch's fence completes (free_staging), instead
+// of a vmaCreateBuffer/vmaDestroyBuffer pair per staging buffer. Created in the default pool: arena creation is
+// rare (the pool below reuses them), so the staging pool's lock contention does not apply.
+#define UG_MIN (4ull << 20)
+#define UG_KEEP 16
+#define UG_KEEP_BYTES (256ull << 20)
+typedef struct UgArena {
+    struct UgArena *next;
+    VkBuffer buf;
+    VmaAllocation alloc;
+    uint8_t *map;
+    VkDeviceSize size, used;
+} UgArena;
+static UgArena *ug_free;            // cmd_lock: arenas whose batches completed
+static int ug_nfree;
+static uint64_t ug_bytes;
+
 typedef struct {
     VkCommandBuffer cb;
     VkFence fence;
     uint64_t seq;
     Staging *stg;
     int nstg, cap;
+    UgArena *arenas, *ug_cur;       // arenas this batch suballocates from (ug_cur: the one being filled)
 } Batch;
 
-enum { DEAD_IMAGE = 1, DEAD_IMAGE_VMA, DEAD_VIEW, DEAD_BUFFER_VMA };
-typedef struct { int kind; uint64_t handle; VmaAllocation alloc; uint64_t seq, tl; } Dead;
+enum { DEAD_IMAGE = 1, DEAD_IMAGE_VMA, DEAD_VIEW, DEAD_BUFFER_VMA, DEAD_ASTC_SCRATCH };
+typedef struct { int kind; uint64_t handle; VmaAllocation alloc; uint64_t seq, tl; VkDeviceSize size; } Dead;
 
 static PlatRMutex cmd_lock;
 static PlatOnce cmd_once = PLAT_ONCE_INIT;
@@ -3203,6 +3246,13 @@ static void grow(void **arr, int *cap, size_t elem) {
 static void free_staging(VkCtx *c, Batch *b) {
     for (int i = 0; i < b->nstg; i++) vmaDestroyBuffer(c->vma, b->stg[i].buf, b->stg[i].alloc);
     b->nstg = 0;
+    for (UgArena *a = b->arenas, *next; a; a = next) {
+        next = a->next;
+        if (ug_nfree < UG_KEEP && ug_bytes + a->size <= UG_KEEP_BYTES) {
+            a->next = ug_free, ug_free = a, ug_nfree++, ug_bytes += a->size;
+        } else vmaDestroyBuffer(c->vma, a->buf, a->alloc), free(a);
+    }
+    b->arenas = b->ug_cur = NULL;
 }
 
 // Batches complete in submission order (one queue): retire from the front while their fences are signalled.
@@ -3233,6 +3283,7 @@ static void collect_locked(VkCtx *c) {
         case DEAD_IMAGE_VMA: vmaDestroyImage(c->vma, (VkImage)(uintptr_t)d->handle, d->alloc); break;
         case DEAD_VIEW: vkDestroyImageView(c->device, (VkImageView)(uintptr_t)d->handle, NULL); break;
         case DEAD_BUFFER_VMA: vmaDestroyBuffer(c->vma, (VkBuffer)(uintptr_t)d->handle, d->alloc); break;
+        case DEAD_ASTC_SCRATCH: vk_astc_scratch_return((VkBuffer)(uintptr_t)d->handle, d->alloc, d->size); break;
         }
     }
     ndead = k;
@@ -3327,6 +3378,45 @@ void *vk_staging(VkDeviceSize size, VkBuffer *buf, VmaAllocation *alloc) {
     return info.pMappedData;
 }
 
+// cmd_lock held (inside vk_upload_begin/end): bump-suballocates size bytes of the open batch's current arena
+// (a free-list arena that fits, else a new one), *off aligned to 16. NULL when no arena can be made or the
+// request is larger than a kept arena: the caller falls back to vk_staging(size, buf, NULL) with offset 0.
+void *vk_staging_arena(VkDeviceSize size, VkBuffer *buf, VkDeviceSize *off) {
+    if (size > UG_KEEP_BYTES) return NULL;
+    UgArena *a = open_b.ug_cur;
+    VkDeviceSize o = a ? (a->used + 15) & ~15ull : 0;
+    if (!a || o + size > a->size) {
+        VkDeviceSize want = (size + 15) & ~15ull;
+        UgArena **best = NULL;
+        for (UgArena **pp = &ug_free; *pp; pp = &(*pp)->next)
+            if ((*pp)->size >= want && (!best || (*pp)->size < (*best)->size)) best = pp;
+        if (best) {
+            a = *best, *best = a->next, ug_nfree--, ug_bytes -= a->size, a->used = 0;
+        } else {
+            a = calloc(1, sizeof *a);
+            if (!a) return NULL;
+            a->size = want < UG_MIN ? UG_MIN : (want + (1ull << 20) - 1) & ~((1ull << 20) - 1);
+            VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = a->size,
+                                     .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+            VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+                                          .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT};
+            VmaAllocationInfo info;
+            if (vmaCreateBuffer(vk_ctx()->vma, &bi, &ai, &a->buf, &a->alloc, &info) != VK_SUCCESS) {
+                free(a);
+                return NULL;
+            }
+            a->map = info.pMappedData;
+            plat_inc64(&ug_made);
+        }
+        a->next = open_b.arenas, open_b.arenas = a, open_b.ug_cur = a;
+        o = 0;
+    }
+    a->used = o + size;
+    *buf = a->buf, *off = o;
+    plat_inc64(&ug_served);
+    return a->map + o;
+}
+
 uint64_t vk_upload_flush(int wait) {
     plat_once(&cmd_once, cmd_init, NULL);
     plat_rmutex_lock(&cmd_lock);
@@ -3336,6 +3426,7 @@ uint64_t vk_upload_flush(int wait) {
     if (open_active) vk_texture_jobs_wait();
     if (c && open_active) {
         for (int i = 0; i < open_b.nstg; i++) vmaFlushAllocation(c->vma, open_b.stg[i].alloc, 0, VK_WHOLE_SIZE);
+        for (UgArena *a = open_b.arenas; a; a = a->next) vmaFlushAllocation(c->vma, a->alloc, 0, VK_WHOLE_SIZE);
         vk_crumb(open_b.cb, VK_CRUMB_UPLOAD_END, open_b.seq);
         vkEndCommandBuffer(open_b.cb);
         VkSubmitInfo si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &open_b.cb};
@@ -3384,6 +3475,17 @@ void vk_defer_image(VkImage img, VmaAllocation alloc) {
 void vk_defer_view(VkImageView view) { if (view) defer(DEAD_VIEW, (uint64_t)(uintptr_t)view, NULL); }
 void vk_defer_buffer(VkBuffer buf, VmaAllocation alloc) {
     if (buf) defer(DEAD_BUFFER_VMA, (uint64_t)(uintptr_t)buf, alloc);
+}
+
+// An ASTC decode scratch: retired like other deferred buffers, then returned to runtime/vk_astc.c's pool
+// (vk_astc_scratch_return) or destroyed.
+void vk_defer_astc_scratch(VkBuffer buf, VmaAllocation alloc, VkDeviceSize size) {
+    if (!buf) return;
+    plat_once(&cmd_once, cmd_init, NULL);
+    plat_rmutex_lock(&cmd_lock);
+    if (ndead == cap_dead) grow((void **)&dead, &cap_dead, sizeof *dead);
+    dead[ndead++] = (Dead){DEAD_ASTC_SCRATCH, (uint64_t)(uintptr_t)buf, alloc, open_active ? open_b.seq : next_seq, tl_noted, size};
+    plat_rmutex_unlock(&cmd_lock);
 }
 
 void vk_mem_note_submit(uint64_t timeline_value) {
@@ -3438,6 +3540,8 @@ void vk_mem_shutdown(void) {
     nspare = 0;
     if (cmd_pool) vkDestroyCommandPool(c->device, cmd_pool, NULL);
     cmd_pool = VK_NULL_HANDLE;
+    for (UgArena *a = ug_free, *next; a; a = next) next = a->next, vmaDestroyBuffer(c->vma, a->buf, a->alloc), free(a);
+    ug_free = NULL, ug_nfree = 0, ug_bytes = 0;
     if (stg_pool) vmaDestroyPool(c->vma, stg_pool);   // after retire: no staging buffer is left in it
     stg_pool = NULL;
     stg_pool_tried = 0;
