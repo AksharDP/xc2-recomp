@@ -93,6 +93,12 @@ class ShadowCaptureLifetimeTest(unittest.TestCase):
         run = subprocess.run([str(self.exe), 'unused'], capture_output=True, text=True, timeout=10)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
+    def test_mirror_writeback_preserves_cpu_bytes_and_thaws_before_writing(self):
+        for mode in ('mirror-changed', 'mirror-unchanged'):
+            with self.subTest(mode=mode):
+                run = subprocess.run([str(self.exe), mode], capture_output=True, text=True, timeout=10)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

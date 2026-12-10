@@ -171,6 +171,7 @@ static void handle(const SDL_Event *e) {
     case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
     case SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED:
         density_update();
+        gfx_window_refresh_clear();   // another monitor (or mode): its rate must not stand in for this one's if the query fails
         refresh_rate_update();
         gfx_window_mark_dirty();
         break;
