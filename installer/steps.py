@@ -20,6 +20,7 @@ import os
 import re
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import threading
@@ -34,6 +35,7 @@ from .runner import InstallError, Step
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'tools'))
 import extract  # noqa: E402
 import xc2_languages  # noqa: E402
+import xc2_nup  # noqa: E402
 import xc2_titles  # noqa: E402
 from extract_exefs import (common_tickets, container_entries, load_keys, nca_ctr_key, nca_inventory)  # noqa: E402
 from package_select import program_nca  # noqa: E402
@@ -239,6 +241,97 @@ def expected_update(ctx):
     return expected_of(ctx, game_version(ctx))
 
 
+# ---- a .nup instead of NSP or XCI files (tools/xc2_nup.py)
+# A .nup holds the game unencrypted: no keys, no merge. Its base package with the update packages laid over it gives
+# the ExeFS and the RomFS, and its add-on packages the add-on content. --base names it; --update may name a second .nup
+# with the update (a .nup of the base game alone). Read by content, not by the extension.
+
+def uses_nup(ctx):
+    base = getattr(ctx.options, 'base', None)
+    return bool(base) and xc2_nup.is_nup(base)
+
+
+def open_nups(paths):
+    """The .nup packages at paths, opened and checked: [base .nup, update .nup or nothing]."""
+    nups = []
+    for name, path in paths:
+        try:
+            nups.append(xc2_nup.Nup(path))
+        except xc2_nup.NupError as e:
+            raise InstallError('check.input_damaged', input=name, path=str(path), detail=str(e)) from None
+        except OSError as e:
+            raise InstallError('check.file_unreadable', input=name, detail=str(e)) from None
+    return nups
+
+
+def nup_game(ctx):
+    """The game's .nup packages (open_nups), opened once per run."""
+    if getattr(ctx, 'nups', None) is None:
+        o = ctx.options
+        ctx.nups = open_nups([('base', Path(o.base))] + ([('update', Path(o.update))] if o.update else []))
+    return ctx.nups
+
+
+def nup_packages(nups, kind):
+    return [(n, p) for n in nups for p in n.of_kind(kind)]
+
+
+def nup_parts(nups):
+    """(the .nup and package of the base game, of the newest update); InstallError when either is missing."""
+    bases, updates = nup_packages(nups, xc2_nup.BASE), nup_packages(nups, xc2_nup.UPDATE)
+    if len(bases) != 1:
+        raise InstallError('check.nup_no_base', path=str(nups[0].path))
+    if not updates:
+        raise InstallError('check.nup_no_update')
+    return bases[0], max(updates, key=lambda x: x[1].version)
+
+
+def nup_languages(nups):
+    """The game languages of the RomFS the .nup packages make (bf2.arh read from them, tools/xc2_languages.py)."""
+    found = xc2_nup.layered_romfs(nups).get('bf2.arh')
+    if not found:
+        raise InstallError('check.languages_unreadable', detail='the .nup holds no bf2.arh')
+    try:
+        return xc2_languages.languages(xc2_languages.arh_folders(found[0].read(found[1])))
+    except xc2_nup.NupError as e:
+        raise InstallError('check.input_damaged', input='base', path=str(found[0].path), detail=str(e)) from None
+    except (ValueError, struct.error) as e:   # not an archive the game reads
+        raise InstallError('check.languages_unreadable', detail=str(e)) from None
+
+
+def nup_region(nups, need_update=True):
+    """The release of the .nup packages' base game; InstallError when the update is another release's or game's.
+    need_update False: packages without an update pass (the window's language probe)."""
+    bases, updates = nup_packages(nups, xc2_nup.BASE), nup_packages(nups, xc2_nup.UPDATE)
+    if need_update or len(bases) != 1:
+        nup_parts(nups)
+    base = bases[0][1]
+    region = xc2_titles.of_title(base.title)
+    if region is None:
+        raise InstallError('check.base_not_game', detail=f'title {base.title}')
+    for _, update in updates:
+        if not update.title_id:   # not stated (an update dumped without main.npdm); its main's hash names it later
+            continue
+        found = xc2_titles.of_title(update.title)
+        if found is not region:
+            raise InstallError('check.region_mismatch', base=region.name, update=found.name if found else update.title)
+    return region
+
+
+def nup_aoc(nups, region):
+    """[(the .nup, add-on package, AddOnContentIndex)] of the .nup packages; InstallError for another release's."""
+    found = []
+    for n, p in nup_packages(nups, xc2_nup.ADDON):
+        index = region.aoc_index(p.title)
+        if index is None:
+            other = xc2_titles.of_aoc(p.title)
+            if other:
+                raise InstallError('check.dlc_other_region', path=str(n.path), dlc=other[0].name, game=region.name)
+            raise InstallError('check.dlc_not_game', path=f'{n.path} ({p.title})')
+        found.append((n, p, index))
+    return found
+
+
 class Watch(threading.Thread):
     """Polls a measure() of bytes written while a long call runs and reports it as progress."""
 
@@ -431,6 +524,8 @@ class Check(Step):
     def inputs(self, ctx):
         """Open both files with the keys as the extraction will."""
         o = ctx.options
+        if uses_nup(ctx) or (o.update and xc2_nup.is_nup(o.update)):
+            return self.nup_inputs(ctx)
         for name in ('base', 'update', 'keys'):
             path = getattr(o, name)
             if not path:
@@ -464,6 +559,30 @@ class Check(Step):
                 dlc_record(f, path, keys, region)
         del keys
         ctx.languages = game_languages(o.base, o.update, o.keys)
+        ctx.reporter.log(f'check: the game files have text for {" ".join(ctx.languages)}')
+
+    def nup_inputs(self, ctx):
+        """Open the .nup packages: no keys. The base game's title id names the release, as for an NSP or XCI."""
+        o = ctx.options
+        for name in ('base', 'update'):
+            path = getattr(o, name)
+            if path and not Path(path).is_file():
+                raise InstallError('check.input_missing', input=name, path=str(path))
+        # the update of a .nup base game is in it or in a second .nup: the NSP update patches the base game's NCA
+        if not o.base or not uses_nup(ctx) or (o.update and not xc2_nup.is_nup(o.update)):
+            raise InstallError('check.nup_mixed')
+        nups = nup_game(ctx)
+        region = nup_region(nups)
+        if not ctx.layout.supports(region):
+            raise InstallError('check.region_unsupported', region=region.name, title=region.title)
+        ctx.region = region
+        ctx.reporter.log(f'check: {region.name} release ({region.title}) from '
+                         + ', '.join(f'{p.title} v{p.version} kind {p.kind} in {n.path.name}'
+                                     for n in nups for p in n.packages))
+        nup_aoc(nups, region)
+        if dlc_inputs(ctx):   # add-on NSPs beside the .nup: those are encrypted and need the keys
+            self.dlc_files(ctx)
+        ctx.languages = nup_languages(nups)
         ctx.reporter.log(f'check: the game files have text for {" ".join(ctx.languages)}')
 
     @staticmethod
@@ -522,6 +641,8 @@ class Check(Step):
                 kept = romfs.stat().st_size
         extract_peak = extract.merge_need(romfs_size) - kept if ctx.will_run('extract') else 0
         packs = [p.stat().st_size for p in dlc_inputs(ctx) if p.is_file()] if ctx.will_run('dlc') else []
+        if uses_nup(ctx) and ctx.will_run('dlc'):   # the add-on packages of a .nup, unpacked loose
+            packs += [sum(e.size for e in p.romfs.values()) for _, p, _ in nup_aoc(nup_game(ctx), game_region(ctx))]
         settled = romfs_size - kept + sum(packs)
         dlc_peak = settled + sum(sorted(packs)[-DLC_JOBS:])   # DLC_JOBS images at once beside the unpacked files
         cache = OBJECT_CACHE if ctx.will_run('compile') and not object_cache(ctx).is_dir() else 0
@@ -551,16 +672,25 @@ class Check(Step):
         logs.mkdir(parents=True, exist_ok=True)
         region = game_region(ctx)
         versions = {v: expected_of(ctx, v) for v in known_versions(ctx)}
-        for name, is_update in (('base', False), ('update', True)):
-            out = work / name
-            remove(out)
-            try:
-                extract.extract_exefs(Path(getattr(o, name)), Path(o.keys), out, logs, update=is_update)
-            except extract.DamagedFile as e:
-                raise InstallError('check.input_damaged', input=name, path=str(e.path), detail=e.detail) from None
-            except ValueError:
-                raise InstallError('check.exefs_failed', input=name, log=str(logs / f'extract_exefs-{name}.log')) \
-                    from None
+        if uses_nup(ctx):
+            # the ExeFS of the base game and of the newest update, from the .nup as they are
+            for name, (nup, package) in zip(('base', 'update'), nup_parts(nup_game(ctx))):
+                remove(work / name)
+                try:
+                    xc2_nup.write_tree(nup, package.exefs, work / name / 'exefs')
+                except xc2_nup.NupError as e:
+                    raise InstallError('check.input_damaged', input=name, path=str(nup.path), detail=str(e)) from None
+        else:
+            for name, is_update in (('base', False), ('update', True)):
+                out = work / name
+                remove(out)
+                try:
+                    extract.extract_exefs(Path(getattr(o, name)), Path(o.keys), out, logs, update=is_update)
+                except extract.DamagedFile as e:
+                    raise InstallError('check.input_damaged', input=name, path=str(e.path), detail=e.detail) from None
+                except ValueError:
+                    raise InstallError('check.exefs_failed', input=name, log=str(logs / f'extract_exefs-{name}.log')) \
+                        from None
         problems = extract.exefs_problems(work / 'base' / 'exefs', expected_of(ctx, BASE))
         if problems:
             raise InstallError('check.base_wrong_version', modules=', '.join(problems))
@@ -570,6 +700,15 @@ class Check(Step):
             found = 'unknown'
         if found not in versions:
             raise InstallError('check.update_wrong_version', found=found, wanted=' / '.join(versions))
+        if uses_nup(ctx):
+            # The RomFS a .nup gives is checked by its files (tools/xc2_nup.py files_digest), from the hashes in its
+            # table now and against the data as the extraction writes it. tools/romfs_files_digest.py records the value
+            # once per release from a merged NSP RomFS; a release without it cannot be set up from a .nup yet.
+            digest = versions[found]['romfs'].get('files_sha256')
+            if not digest:
+                raise InstallError('check.nup_no_digest', version=found, release=region.name)
+            if xc2_nup.romfs_digest(xc2_nup.layered_romfs(nup_game(ctx))) != digest:
+                raise InstallError('check.nup_romfs_wrong', version=found)
         recorded = xc2_titles.BY_KEY.get(ctx.state.get('region'), xc2_titles.DEFAULT)
         # another update or another release than the recorded one: every step builds again from it
         if found != ctx.state.get('version', SUPPORTED[0]) or region is not recorded:
@@ -695,6 +834,13 @@ class Extract(Step):
     def current(self, ctx, record):
         # Another update file than the recorded one extracts again; the check then identifies it.
         update, known = getattr(ctx.options, 'update', None), ctx.state['inputs'].get('update')
+        if uses_nup(ctx):   # another .nup than the recorded one (by size and time) writes the game data again
+            for name in ('base', 'update'):
+                path, known = getattr(ctx.options, name, None), ctx.state['inputs'].get(name) or {}
+                if path and Path(path).is_file() and (Path(path).stat().st_size, Path(path).stat().st_mtime_ns) != \
+                        (known.get('size'), known.get('mtime_ns')):
+                    return False
+            update = None
         if update and known and Path(update).is_file():
             st = Path(update).stat()
             if (st.st_size, st.st_mtime_ns) != (known.get('size'), known.get('mtime_ns')) \
@@ -716,12 +862,18 @@ class Extract(Step):
             return True
         image = ctx.dest / 'romfs' / 'romfs.bin'
         rep = ctx.reporter
+        want = expected_update(ctx)['romfs']['sha256']
+        report = json.loads((image.parent / 'index.json').read_text())
+        if report.get('source') == 'nup':   # current() found its files digest; the image is the one it wrote
+            want = report.get('romfs_sha256')
         digest = file_sha256(image, lambda d, t: rep.progress('check', 'verify_romfs', d, t, 'bytes'))
-        return digest == expected_update(ctx)['romfs']['sha256']
+        return digest == want
 
     def run(self, ctx):
         o, dest, rep = ctx.options, ctx.dest, ctx.reporter
         expected = expected_update(ctx)
+        if uses_nup(ctx):
+            return self.from_nup(ctx, expected)
         base, update, keys = Path(o.base), Path(o.update), Path(o.keys)
         inputs = {}
         for name, path in (('base', base), ('update', update)):
@@ -753,13 +905,7 @@ class Extract(Step):
             except ValueError:
                 raise InstallError('check.exefs_failed', input='update',
                                    log=str(ctx.temp / 'logs' / 'extract_exefs-update.log')) from None
-        remove(dest / 'exefs')
-        shutil.move(staged, dest / 'exefs')
-        problems = extract.exefs_problems(dest / 'exefs', expected)
-        if problems:
-            raise InstallError('extract.exefs_mismatch', version=game_version(ctx), modules=', '.join(problems))
-        if extract.sha256(dest / 'exefs' / 'main.npdm') != expected['exefs_sha256']['main.npdm']:
-            rep.warning('warn.npdm_differs', version=game_version(ctx))
+        self.place_exefs(ctx, staged, expected)
 
         romfs = dest / 'romfs'
         if self.id in ctx.forced:
@@ -770,6 +916,65 @@ class Extract(Step):
         if report['romfs_size'] != expected['romfs']['size'] or report['romfs_sha256'] != expected['romfs']['sha256']:
             raise InstallError('extract.romfs_mismatch', version=game_version(ctx), size=report['romfs_size'],
                                sha256=report['romfs_sha256'][:16])
+        (dest / 'profile').mkdir(exist_ok=True)
+        st = (romfs / 'romfs.bin').stat()
+        return {'romfs_size': st.st_size, 'romfs_mtime_ns': st.st_mtime_ns}
+
+    def place_exefs(self, ctx, staged, expected):
+        """Move the update's ExeFS the check extracted into the install folder and check its code modules."""
+        dest = ctx.dest
+        remove(dest / 'exefs')
+        shutil.move(staged, dest / 'exefs')
+        problems = extract.exefs_problems(dest / 'exefs', expected)
+        if problems:
+            raise InstallError('extract.exefs_mismatch', version=game_version(ctx), modules=', '.join(problems))
+        if extract.sha256(dest / 'exefs' / 'main.npdm') != expected['exefs_sha256']['main.npdm']:
+            ctx.reporter.warning('warn.npdm_differs', version=game_version(ctx))
+
+    def from_nup(self, ctx, expected):
+        """The ExeFS and RomFS from the .nup packages: written, not merged, and checked file by file
+        (tools/xc2_nup.py write_romfs)."""
+        o, dest = ctx.options, ctx.dest
+        # recorded by size and time only: current() writes again for another .nup, and reading 14 GB to tell would
+        # take as long as writing
+        ctx.state['inputs'] = {name: {'name': Path(path).name, 'size': Path(path).stat().st_size,
+                                      'mtime_ns': Path(path).stat().st_mtime_ns, 'nup': True}
+                               for name, path in (('base', o.base), ('update', o.update)) if path}
+        ctx.save()
+        dest.mkdir(parents=True, exist_ok=True)
+        ctx.reporter.progress('extract', 'exefs', force=True)
+        nups = nup_game(ctx)
+        staged = ctx.temp / 'check' / 'update' / 'exefs'
+        if not staged.is_dir():
+            nup, package = nup_parts(nups)[1]
+            try:
+                xc2_nup.write_tree(nup, package.exefs, staged)
+            except xc2_nup.NupError as e:
+                raise InstallError('check.input_damaged', input='update', path=str(nup.path), detail=str(e)) from None
+        self.place_exefs(ctx, staged, expected)
+
+        romfs = dest / 'romfs'
+        if self.id in ctx.forced:
+            remove(romfs)
+        if not extract.romfs_verified(romfs, expected):
+            remove(romfs)   # an image of other game files, or of NSP files
+            sources = xc2_nup.layered_romfs(nups)
+            written = [0]
+            watch = Watch(ctx.reporter, 'extract')
+            watch.set('unpack', lambda: written[0], max(1, sum(e.size for _, e in sources.values())))
+            watch.start()
+            try:
+                xc2_nup.write_romfs(sources, romfs, progress=lambda done, total: written.__setitem__(0, done))
+            except xc2_nup.NupError as e:
+                raise InstallError('check.input_damaged', input='base', path=str(o.base), detail=str(e)) from None
+            except OSError as e:
+                raise InstallError('extract.nup_failed', detail=str(e), log=str(ctx.reporter.log_path or '')) from None
+            finally:
+                watch.stop()
+        if not extract.romfs_verified(romfs, expected):
+            report = json.loads((romfs / 'index.json').read_text())
+            raise InstallError('extract.romfs_mismatch', version=game_version(ctx), size=report['romfs_size'],
+                               sha256=report.get('files_sha256', '')[:16])
         (dest / 'profile').mkdir(exist_ok=True)
         st = (romfs / 'romfs.bin').stat()
         return {'romfs_size': st.st_size, 'romfs_mtime_ns': st.st_mtime_ns}
@@ -833,6 +1038,8 @@ class Dlc(Step):
 
     def key(self, ctx):
         files = dlc_inputs(ctx)
+        if uses_nup(ctx):   # the add-on packages a .nup holds: unpacked again when the .nup changes
+            files = [Path(ctx.options.base), *files]
         if not files:   # nothing chosen: whatever is recorded stays current
             return ctx.state.get('steps', {}).get('dlc', {}).get('key') or fingerprint('dlc-1')
         # a missing file must reach the check (check.input_missing), not fail planning here
@@ -842,12 +1049,35 @@ class Dlc(Step):
     def current(self, ctx, record):
         return all((ctx.dest / 'aoc' / str(i)).is_dir() for i in record.get('indices', []))
 
+    def from_nup(self, ctx):
+        """Unpack the RomFS of each add-on package of the .nup into aoc/<index>/, as dlc_romfs does for an NSP: under
+        a name the game does not mount, renamed when complete. Returns the indices."""
+        nups = nup_game(ctx)
+        packs = nup_aoc(nups, game_region(ctx))
+        indices = []
+        for i, (nup, package, index) in enumerate(packs):
+            ctx.reporter.progress('dlc', 'extract', i, len(packs), 'files', force=True)
+            part, out = ctx.dest / 'aoc' / f'.{index}.part', ctx.dest / 'aoc' / str(index)
+            remove(part)
+            try:
+                xc2_nup.write_tree(nup, package.romfs, part)
+            except xc2_nup.NupError as e:
+                remove(part)
+                raise InstallError('check.input_damaged', input='dlc', path=str(nup.path), detail=str(e)) from None
+            remove(out)
+            os.replace(part, out)
+            ctx.reporter.log(f'dlc: add-on content {index} ({package.title}) from {nup.path.name}')
+            indices.append(index)
+        return indices
+
     def run(self, ctx):
         files, dest, rep = dlc_inputs(ctx), ctx.dest, ctx.reporter
         # packs an earlier run extracted stay installed (add-ons can be added a few at a time) and stay recorded, so
         # current() keeps checking them; a pack chosen again is extracted again
         before = [i for i in (ctx.state.get('steps', {}).get('dlc') or {}).get('indices', [])
                   if (dest / 'aoc' / str(i)).is_dir()]
+        if uses_nup(ctx):
+            before = sorted(set(before) | set(self.from_nup(ctx)))
         if not files:
             return {'indices': before}
         keys_path = Path(ctx.options.keys)

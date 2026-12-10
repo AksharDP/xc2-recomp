@@ -7,6 +7,7 @@ import io
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import unittest
@@ -596,6 +597,179 @@ class EventsTest(unittest.TestCase):
             used |= set(re.findall(r"warning\('([a-z_.]+)'", source))
             used |= {f'phase.{s}.{p}' for s, p in re.findall(r"progress\('(\w+)', '(\w+)'[,)]", source)}
         self.assertEqual(sorted(i for i in used if i not in catalog), [])
+
+
+def make_nup(path, packages, compress=True):
+    """Write a small .nup (a55uka/nup SPEC.md v1) for the tests: packages are (title id, version, kind,
+    {'exefs': {path: bytes}, 'romfs': {path: bytes}}). Files go in as zstd frames when compression.zstd is there."""
+    import hashlib
+    import struct
+    try:
+        from compression import zstd
+    except ImportError:
+        zstd = None
+    pool, dirs, files, refs, records = bytearray(), [], [], [], []
+
+    def intern(text):
+        data = text.encode()
+        pool.extend(data)
+        return len(pool) - len(data), len(data)
+
+    def add_dir(label, node):
+        dirs.append([intern(label), node, 0, 0])
+        return len(dirs) - 1
+
+    for title, version, kind, trees in packages:
+        root = {k: {} for k in trees}
+        for top, mapping in trees.items():
+            for p, data in mapping.items():
+                d = root[top]
+                *parents, leaf = p.split('/')
+                for part in parents:
+                    d = d.setdefault(part, {})
+                d[leaf] = data
+        records.append([title, version, kind, add_dir('', root)])
+    i = 0
+    while i < len(dirs):   # breadth first: each directory's children take one contiguous run of slots
+        node = dirs[i][1]
+        dirs[i][2], dirs[i][3] = len(refs), len(node)
+        for label in sorted(node, key=str.encode):
+            if isinstance(node[label], dict):
+                refs.append(('d', add_dir(label, node[label])))
+            else:
+                files.append((intern(label), node[label]))
+                refs.append(('f', len(files) - 1))
+        i += 1
+    index_of = {id(d[1]): k for k, d in enumerate(dirs)}
+    for rec in records:
+        root = dirs[rec[3]][1]
+        rec += [index_of[id(root[top])] if top in root else 0xFFFFFFFF for top in ('exefs', 'romfs')]
+    toc_size = 0x30 + 0x40 * len(records) + 0x18 * len(dirs) + 0x50 * len(files) + 4 * len(refs) + len(pool)
+    blob = -(-(0x80 + toc_size) // 16) * 16
+    toc, extents, at = bytearray(), bytearray(), blob
+    stored = []
+    for _, data in files:
+        packed = zstd.compress(data) if zstd and compress and data else data
+        codec = 1 if packed is not data else 0
+        stored.append((at if data else 0, packed, codec))
+        extents.extend(packed + bytes(-len(packed) % 16))
+        at += len(packed) + (-len(packed) % 16)
+    pool_off = toc_size - len(pool)
+    toc += struct.pack('<4sIQQQQQ', b'TOC\x01', len(records), len(dirs), len(files), pool_off, len(pool), 0)
+    for title, version, kind, root, exefs, romfs in records:
+        toc += struct.pack('<QIIIIBBHIQI20s', title, root, exefs, romfs, version, kind, 0, 0, 0, 0, 0, bytes(20))
+    for (off, n), _, first, count in dirs:
+        toc += struct.pack('<IIIIQ', off, n, first, count, 0)
+    for ((off, n), data), (extent, packed, codec) in zip(files, stored):
+        toc += struct.pack('<IIQQQ32sBBH12s', off, n, len(data), extent, len(packed), hashlib.sha256(data).digest(),
+                           codec, 0, 0, bytes(12))
+    toc += struct.pack(f'<{len(refs)}I', *(i if k == 'd' else len(dirs) + i for k, i in refs)) + pool
+    body = bytes(toc) + bytes(blob - 0x80 - len(toc)) + bytes(extents)
+    head = struct.pack('<4sHHQQ32sQQII16s32s', b'NUP\x01', 0x80, 1, 0x80, len(toc), hashlib.sha256(toc).digest(),
+                       blob, 0x80 + len(body), len(records), 0, bytes(16), bytes(32))
+    Path(path).write_bytes(head + body)
+
+
+XC2 = 0x0100E95004038000   # the Americas and Europe release (tools/xc2_titles.py)
+BASE_ROMFS = {'bf2.arh': b'base arh', 'stream/a.bin': b'a' * 33, 'old.bin': b'o', 'empty.bin': b''}
+UPDATE_ROMFS = {'bf2.arh': b'update arh!', 'stream/a.bin': b'b' * 40, 'new.bin': b'n' * 17}
+
+
+class NupTest(unittest.TestCase):
+    """A .nup instead of NSP files (tools/xc2_nup.py, installer/steps.py): read without keys, the update laid over the
+    base game, the RomFS written as one image with index.json and checked against its files digest."""
+
+    def setUp(self):
+        import xc2_nup
+        self.nup = xc2_nup
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.path = self.tmp / 'game.nup'
+        make_nup(self.path, [(XC2, 0, 0, {'exefs': {'main': b'base main', 'main.npdm': b'npdm'},
+                                          'romfs': BASE_ROMFS}),
+                             (XC2 + 0x800, 0x110000, 1, {'exefs': {'main': b'update main'}, 'romfs': UPDATE_ROMFS}),
+                             (XC2 + 0x1001, 0, 2, {'romfs': {'aoc.bin': b'dlc'}})])
+
+    def test_packages_and_layered_romfs(self):
+        n = self.nup.Nup(self.path)
+        self.assertEqual([(p.kind, p.title) for p in n.packages],
+                         [(0, '0100E95004038000'), (1, '0100E95004038800'), (2, '0100E95004039001')])
+        layered = self.nup.layered_romfs([n])
+        self.assertEqual(sorted(layered), sorted({**BASE_ROMFS, **UPDATE_ROMFS}))
+        self.assertEqual(n.read(layered['bf2.arh'][1]), b'update arh!')
+        self.assertEqual(n.read(layered['old.bin'][1]), b'o')
+
+    def test_romfs_image_index_and_digest(self):
+        import romfs_files_digest
+        from extract import romfs_verified
+        n = self.nup.Nup(self.path)
+        out = self.tmp / 'romfs'
+        report = self.nup.write_romfs(self.nup.layered_romfs([n]), out)
+        image = (out / 'romfs.bin').read_bytes()
+        self.assertEqual(json.loads((out / 'index.json').read_text()), report)
+        self.assertEqual(len(image), report['romfs_size'])
+        for item in report['files']:
+            self.assertEqual(item['offset'] % 16, 0)
+            want = {**BASE_ROMFS, **UPDATE_ROMFS}[item['path']]
+            self.assertEqual(image[item['offset']:item['offset'] + item['size']], want)
+        # the digest tool reads the same value from the image as the .nup's table gives
+        self.assertEqual(romfs_files_digest.digest(out)[0], report['files_sha256'])
+        expected = {'romfs': {'size': 1, 'sha256': 'x', 'files_sha256': report['files_sha256']}}
+        self.assertTrue(romfs_verified(out, expected))
+        self.assertFalse(romfs_verified(out, {'romfs': {'size': 1, 'sha256': 'x'}}))
+        self.assertFalse(romfs_verified(out, {'romfs': {'size': 1, 'sha256': 'x', 'files_sha256': '0' * 64}}))
+
+    def test_damage_is_refused(self):
+        data = bytearray(self.path.read_bytes())
+        broken = self.tmp / 'broken.nup'
+        broken.write_bytes(bytes(data[:-16]))   # cut short
+        with self.assertRaises(self.nup.NupError):
+            self.nup.Nup(broken)
+        toc = bytearray(data)
+        toc[0x90] ^= 1   # inside the table of contents
+        broken.write_bytes(bytes(toc))
+        with self.assertRaises(self.nup.NupError):
+            self.nup.Nup(broken)
+        n = self.nup.Nup(self.path)
+        entry = self.nup.layered_romfs([n])['stream/a.bin'][1]
+        blob = bytearray(data)
+        blob[entry.extent + entry.stored // 2] ^= 0xFF   # inside a file's data
+        broken.write_bytes(bytes(blob))
+        with self.assertRaises(self.nup.NupError):
+            self.nup.Nup(broken).read(entry)
+        self.assertFalse(self.nup.is_nup(ROOT / 'README.md'))
+        self.assertTrue(self.nup.is_nup(self.path))
+
+    def test_release_update_and_addons(self):
+        catalog = json.loads((ROOT / 'installer' / 'text' / 'en.json').read_text(encoding='utf-8'))
+        nups = steps.open_nups([('base', self.path)])
+        region = steps.nup_region(nups)
+        self.assertEqual(region.key, 'us')
+        self.assertEqual([i for _, _, i in steps.nup_aoc(nups, region)], [1])
+        base_only = self.tmp / 'base.nup'
+        make_nup(base_only, [(XC2, 0, 0, {'romfs': BASE_ROMFS})])
+        update_only = self.tmp / 'update.nup'
+        make_nup(update_only, [(XC2 + 0x800, 0x110000, 1, {'romfs': UPDATE_ROMFS})])
+        with self.assertRaises(runner.InstallError) as cm:
+            steps.nup_region(steps.open_nups([('base', base_only)]))
+        self.assertEqual(cm.exception.id, 'check.nup_no_update')
+        catalog[cm.exception.id].format(**cm.exception.params)
+        self.assertEqual(steps.nup_region(steps.open_nups([('base', base_only)]), need_update=False).key, 'us')
+        # a .nup of the base game alone with the update in a second .nup
+        pair = steps.open_nups([('base', base_only), ('update', update_only)])
+        self.assertEqual(steps.nup_region(pair).key, 'us')
+        layered = self.nup.layered_romfs(pair)
+        self.assertEqual(layered['bf2.arh'][0].read(layered['bf2.arh'][1]), b'update arh!')
+
+    def test_window_asks_no_keys_for_a_nup(self):
+        from installer import guilogic
+        form = guilogic.Form(base=str(self.path), lang='en-US', dest=str(self.tmp / 'install'))
+        self.assertEqual(form.problems(), [])
+        self.assertEqual(guilogic.probe_inputs(str(self.path), '', ''), (str(self.path), None, None))
+        self.assertNotIn('--keys', guilogic.probe_command('python', (str(self.path), None, None)))
+        nsp = self.tmp / 'game.nsp'
+        nsp.write_bytes(b'PFS0')
+        self.assertIn('ui.need_keys', guilogic.Form(base=str(nsp), lang='en-US', dest=str(self.tmp / 'x')).problems())
 
 
 def gpu(name, api=(1, 4, 0), type_=1, usable=True, missing=(), host_import=True):
