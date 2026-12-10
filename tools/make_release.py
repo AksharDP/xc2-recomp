@@ -473,7 +473,7 @@ def check_nup_digests():
     """Stop when recomplauncher.json offers a .nup and a release's expected file lacks romfs.files_sha256: the setup
     refuses every .nup of that release, so the release would offer players a format that fails."""
     inputs = json.loads((ROOT / 'recomplauncher.json').read_text(encoding='utf-8'))['inputs']
-    if not any('nup' in f.get('extensions', []) for i in inputs for f in i['formats']):
+    if not any('nup' in f.get('extensions', []) for i in inputs for f in i.get('formats', [])):
         return
     missing = [f'tools/data/{n}' for n in NUP_EXPECTED
                if not json.loads((ROOT / 'tools' / 'data' / n).read_text(encoding='utf-8'))['romfs'].get('files_sha256')]
