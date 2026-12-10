@@ -8,7 +8,8 @@
 #define VK_VARYING_SUPPORT_BYTES 1424u
 
 // Rebuild smooth fragment inputs from the original triangle, before host clipping loses precision.
-// Returns the number of repaired inputs, or 0 when the pair cannot be transformed safely.
-// Successful outputs are malloc-owned. Failure leaves both outputs NULL and the inputs untouched.
+// Returns the number of repaired inputs, 0 when the pair cannot be transformed safely, or -1 when memory ran out (a
+// later call may succeed, so the caller does not keep that answer). Successful outputs are malloc-owned. Failure
+// leaves both outputs NULL and the inputs untouched.
 int vk_varying_rewrite(const uint32_t *vs, size_t vn, const uint32_t *fs, size_t fn, unsigned locations,
                        uint32_t **vout, size_t *vwords, uint32_t **fout, size_t *fwords);

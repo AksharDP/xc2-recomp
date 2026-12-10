@@ -100,6 +100,16 @@ def evaluate(path, viewport, positions, attributes):
         elif op == 12 and a[3] == 50:
             x, y, z = (value[i] for i in a[4:7])
             value[a[1]] = f32(x * y + z)
+        elif op == 12 and a[3] == 4:  # FAbs
+            value[a[1]] = abs(value[a[4]])
+        elif op == 12 and a[3] == 40:  # FMax
+            value[a[1]] = max(value[a[4]], value[a[5]])
+        elif op == 180:  # OpFOrdEqual
+            value[a[1]] = value[a[2]] == value[a[3]]
+        elif op == 167:  # OpLogicalAnd
+            value[a[1]] = value[a[2]] and value[a[3]]
+        elif op == 169:  # OpSelect
+            value[a[1]] = value[a[3]] if value[a[2]] else value[a[4]]
         elif op == 80:
             if all(i in value for i in a[2:]):
                 value[a[1]] = [value[i] for i in a[2:]]
@@ -135,7 +145,7 @@ def main():
     parser.add_argument("--validator", default="spirv-val")
     a = parser.parse_args()
     BUILD.mkdir(parents=True, exist_ok=True)
-    driver = a.driver or BUILD / ("varying_repair.exe" if os.name == "nt" else "varying_repair")
+    driver = a.driver.resolve() if a.driver else BUILD / ("varying_repair.exe" if os.name == "nt" else "varying_repair")
     if not a.driver:
         run(os.environ.get("CC", "cc"), "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-g",
             ROOT / "tests/varying_repair.c", ROOT / "runtime/vk_varying.c", "-o", driver)
@@ -215,6 +225,58 @@ void main() { target = colour + vec4(float(material) * 0.0); }
         assert imports == [b"GLSL.std.450\0\0\0\0"]
         assert evaluate(fo, [0., 720., 1280., -720.], positions, {0: constant})[0] == constant[0]
         print(env, "missing-math-import regression passed")
+        viewport = [0., 720., 1280., -720.]
+        q = [f32(f32(.6) * 2 - 1), f32(f32(.4) * 2 - 1)]
+        # A fragment on the edge between vertices 1 and 2 takes their value, however large vertex 0's is: a
+        # difference form taken about vertex 0 would lose the edge's value to rounding.
+        positions = [[.2, 1., 0., 1.], [-.8, q[1], 0., 1.], [1.2, q[1], 0., 1.]]
+        actual = evaluate(fo, viewport, positions, {0: [[2. ** 25] * 4, [1.] * 4, [1.] * 4]})[0]
+        assert max(abs(x - 1.) for x in actual) < 1e-6, actual
+        # A common scale of the clip coordinates draws the same triangle; the weights must not overflow or underflow.
+        positions = [[-2., -2., 0., 1.], [2., -2., 0., 1.], [0., 2., 0., 2.]]
+        values = [[.25, .5, .75, 1.], [.5, 1., 1.5, 2.], [1., 2., 3., 4.]]
+        expected = oracle(positions, q, values)
+        for scale in (2. ** -80, 2. ** 70):
+            scaled = [[f32(c * scale) for c in vertex] for vertex in positions]
+            actual = evaluate(fo, viewport, scaled, {0: values})[0]
+            assert max(abs(x - y) for x, y in zip(actual, expected)) < 2e-5, (scale, actual, expected)
+        print(env, "edge value and clip-scale regressions passed")
+        # An input read through InterpolateAtCentroid needs an Input pointer: it keeps its own path while the other
+        # smooth input is repaired.
+        centroid = BUILD / "centroid.frag"
+        centroid.write_text(fragment.replace("layout(location=1) flat in int material;",
+                                             "layout(location=1) flat in int material;\nlayout(location=2) in vec4 shade;")
+                            .replace("target = colour", "target = interpolateAtCentroid(shade) + colour"))
+        centroid_vertex = BUILD / "centroid.vert"
+        centroid_vertex.write_text(vertex.replace("layout(location=1) flat out int material;",
+                                                  "layout(location=1) flat out int material;\nlayout(location=2) out vec4 shade;")
+                                   .replace("colour = position * 0.25;", "colour = position * 0.25; shade = position;"))
+        run(a.glslang, "-V", "--target-env", env, centroid, "-o", BUILD / "centroid.frag.spv")
+        run(a.glslang, "-V", "--target-env", env, centroid_vertex, "-o", BUILD / "centroid.vert.spv")
+        assert run(driver, BUILD / "centroid.vert.spv", BUILD / "centroid.frag.spv", vo, fo).stdout.strip() == "repaired inputs: 1"
+        for out in (vo, fo):
+            run(a.validator, "--target-env", env, out)
+        print(env, "explicit interpolation regression passed")
+        # A Location on a block member is outside the pass's location mask: it declines rather than risk an overlap.
+        block_vertex, block_fragment = BUILD / "block.vert", BUILD / "block.frag"
+        block_vertex.write_text(vertex.replace("void main() {", "out Extra { layout(location=2) vec4 extra; } blk;\nvoid main() { blk.extra = position;"))
+        block_fragment.write_text(fragment.replace("void main()", "in Extra { layout(location=2) vec4 extra; } blk;\nvoid main()")
+                                  .replace("target = colour", "target = blk.extra + colour"))
+        run(a.glslang, "-V", "--target-env", env, block_vertex, "-o", BUILD / "block.vert.spv")
+        run(a.glslang, "-V", "--target-env", env, block_fragment, "-o", BUILD / "block.frag.spv")
+        declined = subprocess.run([str(driver), str(BUILD / "block.vert.spv"), str(BUILD / "block.frag.spv"), str(vo), str(fo)],
+                                  capture_output=True)
+        assert declined.returncode == 3, declined.stdout
+        print(env, "block member location regression passed")
+        # A support UBO the shader declares but never reads: the repair reads it, so from SPIR-V 1.4 it must be in
+        # the entry point's interface.
+        unused = BUILD / "unused-support.frag"
+        unused.write_text(fragment.replace("void main()", "layout(set=0,binding=0) uniform Support { vec4 original; };\nvoid main()"))
+        run(a.glslang, "-V", "--target-env", env, unused, "-o", BUILD / "unused-support.frag.spv")
+        run(driver, BUILD / "vert.spv", BUILD / "unused-support.frag.spv", vo, fo)
+        for out in (vo, fo):
+            run(a.validator, "--target-env", env, out)
+        print(env, "unused support-buffer regression passed")
 
 
 if __name__ == "__main__":

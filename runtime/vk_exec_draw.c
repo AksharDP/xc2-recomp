@@ -1926,6 +1926,15 @@ static VkDescriptorSet alloc_set(VkExec *ex, VkDescriptorSetLayout layout) {
     return VK_NULL_HANDLE;
 }
 
+// The host viewport of a guest viewport (x, y, w, h): extents at least 1, and the y flip as a negative height. The
+// rasterizer (record_fixed) and the varying repair's copy in the support buffer (support_fill) both take it from here,
+// so interpolation always uses the viewport the triangle is drawn with.
+static void host_viewport(float x, float y, float w, float h, float out[4]) {
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+    out[0] = x, out[1] = y + h, out[2] = w, out[3] = -h;
+}
+
 static void support_in(const VkExec *ex, float in[5]) {
     in[0] = ex->in_pass && ex->has_vp ? ex->vp[0][2] : (float)ex->pass_w;
     in[1] = ex->in_pass && ex->has_vp ? ex->vp[0][3] : (float)ex->pass_h;
@@ -1942,10 +1951,10 @@ static void support_fill(uint8_t *b, const float in[5]) {
     memcpy(b + 160, size, 16);
     const float one = 1.0f;
     memcpy(b + 1392, &point_size, 4);   // point_size (translator patch 0008): vertex shaders that write none output it
-    // Match record_fixed's viewport, including its origin, negative height and clamping. This is dynamic data:
-    // camera/viewport changes reuse the pipeline but must never reuse the previous draw's support buffer.
-    float vw = w < 1 ? 1 : w, vh = h < 1 ? 1 : h;
-    float viewport[4] = {in[3], in[4] + vh, vw, -vh};
+    // This is dynamic data: camera/viewport changes reuse the pipeline but must never reuse the previous draw's
+    // support buffer. The size fields above keep the unclamped extents.
+    float viewport[4];
+    host_viewport(in[3], in[4], w, h, viewport);
     memcpy(b + VK_VARYING_VIEWPORT_OFFSET, viewport, sizeof viewport);
     for (int i = 0; i < 73; i++) memcpy(b + 192 + 16 * i, &one, 4);   // render scale 1: the host renders at guest size
 }
@@ -2396,9 +2405,9 @@ static void record_fixed(VkExec *ex) {
     if (ex->dirty & VK_EXEC_DIRTY_VIEWPORT) {
         float x = 0, y = 0, w = (float)ex->pass_w, h = (float)ex->pass_h;
         if (ex->has_vp) x = ex->vp[0][0], y = ex->vp[0][1], w = ex->vp[0][2], h = ex->vp[0][3];
-        if (w < 1) w = 1;
-        if (h < 1) h = 1;
-        VkViewport v = {x, y + h, w, -h, ex->depth_range[0], ex->depth_range[1]};   // the y flip: negative height
+        float hv[4];
+        host_viewport(x, y, w, h, hv);
+        VkViewport v = {hv[0], hv[1], hv[2], hv[3], ex->depth_range[0], ex->depth_range[1]};
         vkCmdSetViewportWithCount(cb, 1, &v);
         ex->recorded++;
     }

@@ -8,10 +8,11 @@
 #include <string.h>
 
 enum { EXT = 10, IMPORT = 11, EXTINST = 12, ENTRY = 15, MODE = 16, CAP = 17,
-       INT = 21, FLOAT = 22, VECTOR = 23, ARRAY = 28, STRUCT = 30, POINTER = 32, CONSTANT = 43,
+       BOOL = 20, INT = 21, FLOAT = 22, VECTOR = 23, ARRAY = 28, STRUCT = 30, POINTER = 32, CONSTANT = 43,
        FUNCTION = 54, VARIABLE = 59, LOAD = 61, STORE = 62, ACCESS = 65, INACCESS = 66,
        DECORATE = 71, MEMBER = 72, EXTRACT = 81, CONSTRUCT = 80, FADD = 129, FSUB = 131,
-       FMUL = 133, FDIV = 136, LABEL = 248, RETURN = 253,
+       FMUL = 133, FDIV = 136, LAND = 167, SELECT = 169, FORDEQUAL = 180, LABEL = 248, RETURN = 253,
+       FABS = 4, FMAX = 40, FMA = 50, INTERPOLATE_FIRST = 76, INTERPOLATE_LAST = 78,   // GLSL.std.450
        INPUT = 1, OUTPUT = 3, PRIVATE = 6, UNIFORM = 2,
        BUILTIN = 11, NOPERSPECTIVE = 13, FLAT = 14, CENTROID = 16, SAMPLE = 17,
        LOCATION = 30, COMPONENT = 31, OFFSET = 35, BLOCK = 2, SET = 34, BINDING = 33,
@@ -49,7 +50,8 @@ typedef struct {
 } Id;
 typedef struct {
     const uint32_t *w; size_t n, first_function;
-    uint32_t bound, next, entry, float_t, vec4, uint_t, glsl;
+    uint32_t bound, next, entry, float_t, vec4, uint_t, bool_t, glsl;
+    int member_location;   // an interface block member carries its own Location
     Id *id;
     Words annotations, declarations;
 } Module;
@@ -59,7 +61,7 @@ static int parse(Module *m, const uint32_t *w, size_t n, unsigned stage) {
     if (n < 5 || w[0] != 0x07230203 || !w[3] || w[3] > (1u << 20)) return 0;
     m->w = w, m->n = n, m->bound = m->next = w[3];
     m->id = calloc(m->bound, sizeof *m->id);
-    if (!m->id) return 0;
+    if (!m->id) return -1;
     for (uint32_t i = 0; i < m->bound; i++)
         m->id[i].loc = m->id[i].builtin = m->id[i].descriptor_set = m->id[i].binding = UINT32_MAX;
     unsigned entries = 0;
@@ -101,6 +103,9 @@ static int parse(Module *m, const uint32_t *w, size_t n, unsigned stage) {
         }
         if (op == MEMBER && len >= 5 && p[1] < m->bound && p[3] == BUILTIN && p[4] == POSITION)
             m->id[p[1]].builtin = POSITION, m->id[p[1]].member = p[2];
+        // A Location on a block member is not seen by plan's location mask, so a new varying could overlap it.
+        if (op == MEMBER && len >= 5 && p[3] == LOCATION) m->member_location = 1;
+        if (op == BOOL && len == 2 && p[1] < m->bound) m->bool_t = p[1];
         if (op == FUNCTION && !m->first_function) m->first_function = at;
         at += len;
     }
@@ -152,7 +157,16 @@ static uint32_t binary(Module *m, Words *b, unsigned op, uint32_t a, uint32_t c)
     return id;
 }
 static uint32_t emit_fma(Module *m, Words *b, uint32_t a, uint32_t c, uint32_t d) {
-    uint32_t id = fresh(m); E(b, EXTINST, m->float_t, id, m->glsl, 50, a, c, d); return id;
+    uint32_t id = fresh(m); E(b, EXTINST, m->float_t, id, m->glsl, FMA, a, c, d); return id;
+}
+static uint32_t emit_math1(Module *m, Words *b, unsigned op, uint32_t a) {
+    uint32_t id = fresh(m); E(b, EXTINST, m->float_t, id, m->glsl, op, a); return id;
+}
+static uint32_t emit_math2(Module *m, Words *b, unsigned op, uint32_t a, uint32_t c) {
+    uint32_t id = fresh(m); E(b, EXTINST, m->float_t, id, m->glsl, op, a, c); return id;
+}
+static uint32_t emit_bool(Module *m, Words *b, unsigned op, uint32_t a, uint32_t c) {
+    uint32_t id = fresh(m); E(b, op, m->bool_t, id, a, c); return id;
 }
 static uint32_t indexed_load(Module *m, Words *b, uint32_t ptr_type, uint32_t type, uint32_t var, uint32_t index) {
     uint32_t p = fresh(m); E(b, ACCESS, ptr_type, p, var, index); return load(m, b, type, p);
@@ -169,9 +183,25 @@ typedef struct {
     uint32_t v_index, v_output_ptr;
 } Pair;
 
+// InterpolateAtCentroid/Sample/Offset need an Input pointer: an input they read keeps its original path, since
+// the rewrite would turn its variable into a Private copy.
+static int interpolated_explicitly(const Module *m, uint32_t var) {
+    if (!m->glsl) return 0;
+    for (size_t at = m->first_function; at < m->n; at += m->w[at] >> 16) {
+        const uint32_t *s = m->w + at;
+        if ((s[0] & 65535) != EXTINST || (s[0] >> 16) < 6 || s[3] != m->glsl ||
+            s[4] < INTERPOLATE_FIRST || s[4] > INTERPOLATE_LAST) continue;
+        uint32_t ptr = s[5];
+        for (unsigned depth = 0; ptr < m->bound && ptr != var && m->id[ptr].root && depth < 64; depth++) ptr = m->id[ptr].root;
+        if (ptr == var) return 1;
+    }
+    return 0;
+}
+
 static int plan(Pair *p, unsigned locations) {
     Module *v = &p->v, *f = &p->f;
     uint32_t used = 0;
+    if (v->member_location || f->member_location) return 0;
     if (!locations || locations > 32) locations = 32;
     for (uint32_t i = 1; i < v->bound; i++) {
         Id *d = &v->id[i];
@@ -198,7 +228,7 @@ static int plan(Pair *p, unsigned locations) {
         unsigned count = components(f, value_type(f, i));
         if (!simple_type(f, value_type(f, i))) return 0;
         used |= 1u << d->loc;
-        if (!count || count > 4 || d->flags) continue;
+        if (!count || count > 4 || d->flags || interpolated_explicitly(f, i)) continue;
         // Both stages must actually declare the location, with the same float type width.
         int found = 0;
         for (uint32_t j = 1; j < v->bound; j++)
@@ -227,6 +257,7 @@ static void declare(Pair *p) {
     Module *v = &p->v, *f = &p->f;
     if (!v->uint_t) { v->uint_t = fresh(v); E(&v->declarations, INT, v->uint_t, 32, 0); }
     if (!f->uint_t) { f->uint_t = fresh(f); E(&f->declarations, INT, f->uint_t, 32, 0); }
+    if (!f->bool_t) { f->bool_t = fresh(f); E(&f->declarations, BOOL, f->bool_t); }
     p->v_output_ptr = pointer(v, OUTPUT, v->vec4);
     p->position_out = fresh(v);
     E(&v->declarations, VARIABLE, p->v_output_ptr, p->position_out, OUTPUT);
@@ -300,13 +331,23 @@ static void fragment_body(Pair *p) {
         uint32_t relative = binary(f, b, FDIV, binary(f, b, FSUB, pixel, origin), extent);
         q[c] = emit_fma(f, b, relative, two, minus_one);
     }
+    uint32_t vec[3], w[3], abs_w[3];
+    for (unsigned i = 0; i < 3; i++) {
+        vec[i] = indexed_load(f, b, input_ptr, f->vec4, p->position_in, index[i]);
+        w[i] = extract(f, b, vec[i], 3);
+        abs_w[i] = emit_math1(f, b, FABS, w[i]);
+    }
+    // One scale for all three vertices leaves the weights unchanged (it cancels in edge / sum) but keeps the
+    // determinant's products in range: scaled by the largest |w|, the relative coordinates stay near the size of the
+    // projected triangle whatever the clip-space scale, where unscaled they square it and can overflow or underflow.
+    uint32_t one = constant(f, f->float_t, 0x3f800000);
+    uint32_t largest = emit_math2(f, b, FMAX, abs_w[0], emit_math2(f, b, FMAX, abs_w[1], abs_w[2]));
+    uint32_t inverse = binary(f, b, FDIV, one, largest);
     uint32_t relative[3][2];
     for (unsigned i = 0; i < 3; i++) {
-        uint32_t vec = indexed_load(f, b, input_ptr, f->vec4, p->position_in, index[i]);
-        uint32_t w = extract(f, b, vec, 3);
         for (unsigned c = 0; c < 2; c++) {
             uint32_t negative_q = binary(f, b, FMUL, q[c], minus_one);
-            relative[i][c] = emit_fma(f, b, negative_q, w, extract(f, b, vec, c));
+            relative[i][c] = binary(f, b, FMUL, emit_fma(f, b, negative_q, w[i], extract(f, b, vec[i], c)), inverse);
         }
     }
     uint32_t edge[3];
@@ -319,16 +360,20 @@ static void fragment_body(Pair *p) {
         edge[i] = emit_fma(f, b, a[0], d[1], negative);
     }
     uint32_t sum = binary(f, b, FADD, edge[0], binary(f, b, FADD, edge[1], edge[2]));
-    uint32_t weights[2] = {binary(f, b, FDIV, edge[1], sum), binary(f, b, FDIV, edge[2], sum)};
+    uint32_t weights[3];
+    for (unsigned i = 0; i < 3; i++) weights[i] = binary(f, b, FDIV, edge[i], sum);
     for (unsigned i = 0; i < p->n; i++) {
         Varying *a = &p->vary[i]; uint32_t values[3], out[4] = {0};
         for (unsigned j = 0; j < 3; j++) values[j] = indexed_load(f, b, a->input_ptr, a->type, a->array_var, index[j]);
         for (unsigned c = 0; c < a->count; c++) {
             uint32_t x[3];
             for (unsigned j = 0; j < 3; j++) x[j] = a->count == 1 ? values[j] : extract(f, b, values[j], c);
-            // Difference form preserves a constant attribute exactly, even when the weights round.
-            out[c] = emit_fma(f, b, weights[0], binary(f, b, FSUB, x[1], x[0]), x[0]);
-            out[c] = emit_fma(f, b, weights[1], binary(f, b, FSUB, x[2], x[0]), out[c]);
+            // A weighted sum: a vertex of weight 0 contributes nothing, however large its value, so a fragment on an
+            // edge gets the edge's own values. Rounded weights need not sum to 1, so a constant attribute takes its
+            // value directly.
+            uint32_t sum_c = emit_fma(f, b, weights[0], x[0], emit_fma(f, b, weights[1], x[1], binary(f, b, FMUL, weights[2], x[2])));
+            uint32_t same = emit_bool(f, b, LAND, emit_bool(f, b, FORDEQUAL, x[0], x[1]), emit_bool(f, b, FORDEQUAL, x[1], x[2]));
+            out[c] = fresh(f); E(b, SELECT, f->float_t, out[c], same, x[0], sum_c);
         }
         uint32_t result = out[0];
         if (a->count > 1) {
@@ -337,6 +382,12 @@ static void fragment_body(Pair *p) {
         }
         E(b, STORE, a->old, result);
     }
+}
+
+static int listed(const Words *args, size_t from, uint32_t id) {
+    for (size_t i = from; i < args->n; i++)
+        if (args->p[i] == id) return 1;
+    return 0;
 }
 
 static int rewrite(Pair *p, Module *m, int fragment, Words *out) {
@@ -377,8 +428,10 @@ static int rewrite(Pair *p, Module *m, int fragment, Words *out) {
             if (fragment) {
                 append(&args, &p->position_in, 1);
                 for (unsigned i = 0; i < p->n; i++) append(&args, &p->vary[i].array_var, 1);
-                if (p->coord >= m->bound) append(&args, &p->coord, 1);
-                if (w[1] >= 0x00010400 && p->viewport >= m->bound) append(&args, &p->viewport, 1);
+                // A declared but unused FragCoord or support UBO may be missing from the list; the repair reads both.
+                // Inputs are listed in every version, other globals from SPIR-V 1.4.
+                if (!listed(&args, prefix - 1, p->coord)) append(&args, &p->coord, 1);
+                if (w[1] >= 0x00010400 && !listed(&args, prefix - 1, p->viewport)) append(&args, &p->viewport, 1);
             } else append(&args, &p->position_out, 1);
             inst(out, ENTRY, args.p, args.n); if (args.failed) out->failed = 1; free(args.p);
         } else if (fragment && op == STRUCT && s[1] == p->viewport_struct) {
@@ -422,8 +475,14 @@ static int rewrite(Pair *p, Module *m, int fragment, Words *out) {
 int vk_varying_rewrite(const uint32_t *vs, size_t vn, const uint32_t *fs, size_t fn, unsigned locations,
                        uint32_t **vout, size_t *vwords, uint32_t **fout, size_t *fwords) {
     *vout = *fout = NULL; *vwords = *fwords = 0;
-    Pair p = {0}; Words v = {0}, f = {0}; int result = 0;
-    if (!parse(&p.v, vs, vn, 0) || !parse(&p.f, fs, fn, 4) || !plan(&p, locations)) goto done;
+    Pair p = {0}; Words v = {0}, f = {0}; int result = 0, parsed;
+    if ((parsed = parse(&p.v, vs, vn, 0)) <= 0 || (parsed = parse(&p.f, fs, fn, 4)) <= 0) {
+        result = parsed < 0 ? -1 : 0;
+        goto done;
+    }
+    if (!plan(&p, locations)) goto done;
+    // From here on the pair is transformable: a failure is an allocation failure, which a later call may not hit.
+    result = -1;
     p.root = calloc(p.f.bound, sizeof *p.root), p.private_ptr = calloc(p.f.bound, sizeof *p.private_ptr);
     if (!p.root || !p.private_ptr) goto done;
     declare(&p);

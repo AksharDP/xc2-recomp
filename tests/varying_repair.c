@@ -22,7 +22,7 @@ int main(int argc, char **argv) {
     uint32_t *v = read_words(argv[1], &vn), *f = read_words(argv[2], &fn), *vo = NULL, *fo = NULL;
     if (!v || !f) { free(v); free(f); return 2; }
     int count = vk_varying_rewrite(v, vn, f, fn, argc == 6 ? (unsigned)atoi(argv[5]) : 32, &vo, &nv, &fo, &nf);
-    int result = count ? write_words(argv[3], vo, nv) && write_words(argv[4], fo, nf) ? 0 : 2 : 3;
+    int result = count > 0 ? write_words(argv[3], vo, nv) && write_words(argv[4], fo, nf) ? 0 : 2 : 3;
     printf("repaired inputs: %d\n", count);
     free(v); free(f); free(vo); free(fo); return result;
 }

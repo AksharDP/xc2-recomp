@@ -1338,13 +1338,18 @@ static uint32_t target_wmask(const VkPipeState *s, int i) {
 
 uint32_t vk_pipeline_target_wmask(const VkPipeState *s, int i) { return target_wmask(s, i); }
 
+typedef struct VaryingPair VaryingPair;
+static const VaryingPair *varying_pair(const VkPipeState *s);
+
 static void gkey_fill(const VkPipeState *s, GKey *k) {
     memset(k, 0, sizeof *k);
     k->vs = s->vs, k->fs = s->fs, k->gs = s->gs;
     k->indep = (uint8_t)P.indep;
+    // Set only for a pair the rewrite repaired: a quad pair it declines keeps its shaders, so it keeps the GPL paths too.
     k->varying = P.varying_repair && s->fs && !s->gs && s->samples <= 1 && !s->raster_discard &&
                  s->poly.cull == NVN_FACE_NONE && s->poly.mode == NVN_POLYGON_MODE_FILL &&
-                 (s->prim == NVN_DRAW_PRIMITIVE_QUADS || s->prim == NVN_DRAW_PRIMITIVE_QUAD_STRIP);
+                 (s->prim == NVN_DRAW_PRIMITIVE_QUADS || s->prim == NVN_DRAW_PRIMITIVE_QUAD_STRIP) &&
+                 varying_pair(s) != NULL;
     k->n_color = (uint8_t)target_count(s);
     for (int i = 0; i < k->n_color; i++) k->color[i] = target_format(s->color_fmt[i], NULL, NULL);
     int d, st;
@@ -1455,14 +1460,15 @@ static VkShaderModule gs_module(const VkPipeState *s, const uint32_t **vcode, ui
 }
 
 // A repaired stage depends on both shaders. Cache that work once per pair, including pairs the pass declines;
-// render-target/blend variants reuse the transformed SPIR-V without running the rewrite for each pipeline.
-typedef struct VaryingPair {
+// render-target/blend variants reuse the transformed SPIR-V without running the rewrite for each pipeline. A rewrite
+// that ran out of memory is not cached, so a later pipeline of the pair tries again.
+struct VaryingPair {
     struct VaryingPair *next;
     const GfxShader *vs, *fs;
     uint32_t *v, *f;
     size_t vn, fn;
     int repaired;
-} VaryingPair;
+};
 #define VARYING_BUCKETS 256
 static VaryingPair *varying_pairs[VARYING_BUCKETS];
 static PlatMutex varying_lock = PLAT_MUTEX_INIT;
@@ -1481,11 +1487,16 @@ static const VaryingPair *varying_pair(const VkPipeState *s) {
         unsigned slots = (limits->maxVertexOutputComponents < limits->maxFragmentInputComponents
                            ? limits->maxVertexOutputComponents : limits->maxFragmentInputComponents) / 4;
         p->repaired = vk_varying_rewrite(v, (size_t)vn, f, (size_t)fn, slots, &p->v, &p->vn, &p->f, &p->fn);
-        p->next = varying_pairs[bucket], varying_pairs[bucket] = p;
-        if (p->repaired) LOG_ONCE("vk: cloud-sea interpolation: repaired %d smooth inputs; shader pairs cached", p->repaired);
+        if (p->repaired < 0) {
+            LOG_ONCE("vk: cloud-sea interpolation: out of memory rewriting a shader pair; it is drawn unrepaired");
+            free(p), p = NULL;
+        } else {
+            p->next = varying_pairs[bucket], varying_pairs[bucket] = p;
+            if (p->repaired) LOG_ONCE("vk: cloud-sea interpolation: repaired %d smooth inputs; shader pairs cached", p->repaired);
+        }
     }
     plat_mutex_unlock(&varying_lock);
-    return p && p->repaired ? p : NULL;
+    return p && p->repaired > 0 ? p : NULL;
 }
 
 static void varying_pairs_destroy(void) {
