@@ -297,6 +297,14 @@ def write_romfs(sources, output, progress=None):
                     handles[nup.path] = nup.path.open('rb')
                 nup.copy(handles[nup.path], entry, out, advance)
                 at = item['offset'] + item['size']
+    except BaseException:
+        # a damaged file or a write error: the half-written image (full size, from the truncate) is not left in the
+        # install folder
+        for f in handles.values():
+            f.close()
+        handles.clear()
+        shutil.rmtree(part, ignore_errors=True)
+        raise
     finally:
         for f in handles.values():
             f.close()

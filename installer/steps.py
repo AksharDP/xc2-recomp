@@ -329,7 +329,24 @@ def nup_aoc(nups, region):
                 raise InstallError('check.dlc_other_region', path=str(n.path), dlc=other[0].name, game=region.name)
             raise InstallError('check.dlc_not_game', path=f'{n.path} ({p.title})')
         found.append((n, p, index))
-    return found
+    # one package per index: the newest, and of equal versions the later .nup's (the update .nup), as the NSP path
+    # extracts each index once
+    newest = {}
+    for n, p, index in found:
+        if index not in newest or p.version >= newest[index][1].version:
+            newest[index] = (n, p, index)
+    return sorted(newest.values(), key=lambda x: x[2])
+
+
+def nup_write_tree(ctx, nup, tree, output, name):
+    """xc2_nup.write_tree with its errors as InstallError: damage in the .nup names the input, a write that fails
+    (a full disk, a file in the way) says so."""
+    try:
+        xc2_nup.write_tree(nup, tree, output)
+    except xc2_nup.NupError as e:
+        raise InstallError('check.input_damaged', input=name, path=str(nup.path), detail=str(e)) from None
+    except OSError as e:
+        raise InstallError('extract.nup_failed', detail=str(e), log=str(ctx.reporter.log_path or '')) from None
 
 
 class Watch(threading.Thread):
@@ -676,10 +693,7 @@ class Check(Step):
             # the ExeFS of the base game and of the newest update, from the .nup as they are
             for name, (nup, package) in zip(('base', 'update'), nup_parts(nup_game(ctx))):
                 remove(work / name)
-                try:
-                    xc2_nup.write_tree(nup, package.exefs, work / name / 'exefs')
-                except xc2_nup.NupError as e:
-                    raise InstallError('check.input_damaged', input=name, path=str(nup.path), detail=str(e)) from None
+                nup_write_tree(ctx, nup, package.exefs, work / name / 'exefs', name)
         else:
             for name, is_update in (('base', False), ('update', True)):
                 out = work / name
@@ -947,10 +961,7 @@ class Extract(Step):
         staged = ctx.temp / 'check' / 'update' / 'exefs'
         if not staged.is_dir():
             nup, package = nup_parts(nups)[1]
-            try:
-                xc2_nup.write_tree(nup, package.exefs, staged)
-            except xc2_nup.NupError as e:
-                raise InstallError('check.input_damaged', input='update', path=str(nup.path), detail=str(e)) from None
+            nup_write_tree(ctx, nup, package.exefs, staged, 'update')
         self.place_exefs(ctx, staged, expected)
 
         romfs = dest / 'romfs'
@@ -1038,8 +1049,9 @@ class Dlc(Step):
 
     def key(self, ctx):
         files = dlc_inputs(ctx)
-        if uses_nup(ctx):   # the add-on packages a .nup holds: unpacked again when the .nup changes
-            files = [Path(ctx.options.base), *files]
+        if uses_nup(ctx):   # the add-on packages the .nup files hold: unpacked again when either .nup changes
+            update = getattr(ctx.options, 'update', None)
+            files = [Path(ctx.options.base), *([Path(update)] if update else []), *files]
         if not files:   # nothing chosen: whatever is recorded stays current
             return ctx.state.get('steps', {}).get('dlc', {}).get('key') or fingerprint('dlc-1')
         # a missing file must reach the check (check.input_missing), not fail planning here
@@ -1060,10 +1072,10 @@ class Dlc(Step):
             part, out = ctx.dest / 'aoc' / f'.{index}.part', ctx.dest / 'aoc' / str(index)
             remove(part)
             try:
-                xc2_nup.write_tree(nup, package.romfs, part)
-            except xc2_nup.NupError as e:
+                nup_write_tree(ctx, nup, package.romfs, part, 'dlc')
+            except InstallError:
                 remove(part)
-                raise InstallError('check.input_damaged', input='dlc', path=str(nup.path), detail=str(e)) from None
+                raise
             remove(out)
             os.replace(part, out)
             ctx.reporter.log(f'dlc: add-on content {index} ({package.title}) from {nup.path.name}')

@@ -761,6 +761,42 @@ class NupTest(unittest.TestCase):
         layered = self.nup.layered_romfs(pair)
         self.assertEqual(layered['bf2.arh'][0].read(layered['bf2.arh'][1]), b'update arh!')
 
+    def test_addons_from_two_nups(self):
+        base, update = self.tmp / 'base.nup', self.tmp / 'update.nup'
+        make_nup(base, [(XC2, 0, 0, {'romfs': BASE_ROMFS}), (XC2 + 0x1001, 0, 2, {'romfs': {'aoc.bin': b'one'}})])
+        make_nup(update, [(XC2 + 0x800, 0x110000, 1, {'romfs': UPDATE_ROMFS}),
+                          (XC2 + 0x1001, 0, 2, {'romfs': {'aoc.bin': b'two'}})])
+        reporter = SimpleNamespace(progress=lambda *a, **k: None, log=lambda *a: None, log_path=None)
+        ctx = SimpleNamespace(options=SimpleNamespace(base=str(base), update=str(update), dlc=None), state={},
+                              dest=self.tmp / 'install', reporter=reporter)
+        # an index in both .nup files is unpacked once, from the update .nup
+        with mock.patch.object(steps, 'game_region', lambda c: steps.xc2_titles.of_title('0100E95004038000')):
+            self.assertEqual(steps.Dlc().from_nup(ctx), [1])
+        self.assertEqual((ctx.dest / 'aoc' / '1' / 'aoc.bin').read_bytes(), b'two')
+        # replacing the update .nup unpacks its add-ons again
+        before = steps.Dlc().key(ctx)
+        make_nup(update, [(XC2 + 0x800, 0x110000, 1, {'romfs': UPDATE_ROMFS}),
+                          (XC2 + 0x1001, 0, 2, {'romfs': {'aoc.bin': b'a newer add-on'}})])
+        self.assertNotEqual(steps.Dlc().key(ctx), before)
+
+    def test_failed_writes_are_reported_and_cleaned_up(self):
+        n = self.nup.Nup(self.path)
+        reporter = SimpleNamespace(log_path=None)
+        blocked = self.tmp / 'blocked'
+        blocked.write_bytes(b'')   # a file where the output folder goes
+        with self.assertRaises(runner.InstallError) as cm:
+            steps.nup_write_tree(SimpleNamespace(reporter=reporter), n, n.packages[2].romfs, blocked, 'dlc')
+        self.assertEqual(cm.exception.id, 'extract.nup_failed')
+        # a damaged file leaves no half-written image behind
+        sources = self.nup.layered_romfs([n])
+        e = sources['old.bin'][1]
+        sources['old.bin'] = (n, self.nup.NupFile(e.size, e.extent, e.stored, '0' * 64, e.codec))
+        out = self.tmp / 'install' / 'romfs'
+        out.parent.mkdir()
+        with self.assertRaises(self.nup.NupError):
+            self.nup.write_romfs(sources, out)
+        self.assertEqual(list(out.parent.iterdir()), [])
+
     def test_window_asks_no_keys_for_a_nup(self):
         from installer import guilogic
         form = guilogic.Form(base=str(self.path), lang='en-US', dest=str(self.tmp / 'install'))
