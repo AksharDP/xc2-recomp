@@ -18,6 +18,7 @@
 #include "cfg.h"
 #include "gfx.h"
 #include "host.h"
+#include "memory_diff.h"
 #include "nvn_api.h"
 #include "nvn_pool_index.h"
 #include "vk.h"
@@ -1320,17 +1321,8 @@ void vk_gpu_written(uint64_t addr, uint64_t size) {
                 const uint8_t *src = r->smap + (addr - r->import_lo);
                 uint8_t *dst = (uint8_t *)(uintptr_t)addr;
                 uint64_t diff = 0;
-                if (snap) {
-                    for (uint64_t k = 0; k < size;) {   // runs of changed bytes, 8 at a time where whole words match
-                        if (k + 8 <= size && !memcmp(src + k, snap + k, 8)) { k += 8; continue; }
-                        if (src[k] == snap[k]) { k++; continue; }
-                        uint64_t j = k;
-                        while (j < size && src[j] != snap[j]) j++;
-                        memcpy(dst + k, src + k, j - k);
-                        diff += j - k;
-                        k = j;
-                    }
-                } else memcpy(dst, src, size);
+                if (snap) diff = memory_copy_changed(dst, src, snap, size);
+                else memcpy(dst, src, size);
                 plat_mutex_lock(&shadow_lock);
                 s_diff_bytes += diff;
             }
@@ -2537,15 +2529,9 @@ static void wb_done(void *arg) {
                 const uint8_t *bm = j->bufs[p->b].map + p->off + (x - p->lo);
                 uint8_t *dst = g + (x - a->lo);
                 uint64_t n = y - x;
-                for (uint64_t k = 0; k < n;) {   // runs of changed bytes, 8 at a time where whole words match
-                    if (k + 8 <= n && !memcmp(src + k, bm + k, 8)) { k += 8; continue; }
-                    if (src[k] == bm[k]) { k++; continue; }
-                    uint64_t e = k;
-                    while (e < n && src[e] != bm[e]) e++;
+                if (memcmp(src, bm, n)) {
                     if (!thawed++) mem_thaw(a->lo, a->hi - a->lo);
-                    memcpy(dst + k, src + k, e - k);
-                    changed += (int64_t)(e - k);
-                    k = e;
+                    changed += (int64_t)memory_copy_changed(dst, src, bm, n);
                 }
                 if (y == p->hi) lo++;
             }
