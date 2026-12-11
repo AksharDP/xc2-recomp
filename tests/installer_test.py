@@ -819,6 +819,20 @@ class NupTest(unittest.TestCase):
         layered = self.nup.layered_romfs(pair)
         self.assertEqual(layered['bf2.arh'][0].read(layered['bf2.arh'][1]), b'update arh!')
 
+    def test_both_release_scripts_check_the_nup_digests_first(self):
+        # tools/make_release.py check_nup_digests stops a release that offers a .nup its expected files cannot check;
+        # the Windows and the Linux release both run it before they touch the release folder
+        import make_release
+        import make_release_linux
+        for script in (make_release, make_release_linux):
+            out = self.tmp / script.__name__
+            with self.subTest(script=script.__name__), \
+                    mock.patch.object(make_release, 'check_nup_digests', side_effect=SystemExit('no digest')), \
+                    mock.patch.object(sys, 'argv', [script.__name__, '--out', str(out)]):
+                with self.assertRaises(SystemExit):
+                    script.main()
+                self.assertFalse(out.exists())
+
     def test_update_without_npdm_is_refused_before_anything_is_written(self):
         catalog = json.loads((ROOT / 'installer' / 'text' / 'en.json').read_text(encoding='utf-8'))
         base_only = self.tmp / 'base.nup'
