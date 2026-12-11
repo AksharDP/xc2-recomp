@@ -528,10 +528,8 @@ static void sweep_released(void) {
     while (nreleased > RELEASED_MAX && rel_head) destroy_tex(rel_head);
 
     static int low_memory = -1;
-    if (low_memory < 0) {
-        const char *setting = cfg_get("XC2_LOW_TEXTURE_CACHE");
-        low_memory = setting && !strcmp(setting, "1");
-    }
+    // cfg_bool, as the menu's toggle reads it: any value but 0 turns it on (default 0, runtime/cfg.c)
+    if (low_memory < 0) low_memory = cfg_bool("XC2_LOW_TEXTURE_CACHE");
     if (!low_memory) return;
 
     // Leave recently released images available for immediate reuse. Check periodically
