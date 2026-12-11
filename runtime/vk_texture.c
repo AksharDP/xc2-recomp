@@ -511,8 +511,47 @@ static void destroy_tex(Tex *e) {
 // Dropping all of them at once when the count passed 4096 destroyed thousands of images in one frame: 333-422 ms
 // frames every 40-50 s on a GTX 1050 Ti, then the textures still in use were created and uploaded again.
 #define RELEASED_MAX 2048
+#define RELEASED_LOW_MEMORY_BYTES (64ull * 1024 * 1024)
+#define RELEASED_SWEEP_INTERVAL 16
+#define RELEASED_SWEEP_LIMIT 32
+
+static uint64_t released_cpu_backed_bytes(VkCtx *c, const Tex *e) {
+    if (!e->alloc || !e->pub.mirrored || e->pub.gpu_owned || e->gpu_dirty || e->wr_fence) return 0;
+    VmaAllocationInfo ai;
+    vmaGetAllocationInfo(c->vma, e->alloc, &ai);
+    return ai.size;
+}
+
 static void sweep_released(void) {
     while (nreleased > RELEASED_MAX && rel_head) destroy_tex(rel_head);
+
+    static int low_memory = -1;
+    if (low_memory < 0) {
+        const char *setting = cfg_get("XC2_LOW_TEXTURE_CACHE");
+        low_memory = setting && !strcmp(setting, "1");
+    }
+    if (!low_memory) return;
+
+    // Leave recently released images available for immediate reuse. Check periodically
+    // and limit each sweep so a burst of releases cannot destroy the cache in one call.
+    static unsigned releases;
+    if (++releases % RELEASED_SWEEP_INTERVAL) return;
+    VkCtx *c = vk_ctx();
+    uint64_t bytes = 0;
+    for (Tex *e = rel_head; e; e = e->rel_next)
+        bytes += released_cpu_backed_bytes(c, e);
+
+    unsigned dropped = 0;
+    for (Tex *e = rel_head; e && bytes > RELEASED_LOW_MEMORY_BYTES && dropped < RELEASED_SWEEP_LIMIT;) {
+        Tex *next = e->rel_next;
+        uint64_t size = released_cpu_backed_bytes(c, e);
+        if (size) {
+            destroy_tex(e);
+            bytes -= size;
+            dropped++;
+        }
+        e = next;
+    }
 }
 
 // ---------------------------------------------------------------- uploads
