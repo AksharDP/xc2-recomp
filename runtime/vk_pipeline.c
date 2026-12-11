@@ -230,9 +230,12 @@ static int ensure_init(void) {
     }
     VkCtx *c = vk_ctx();
     P.device = c->device;
-    P.varying_repair = c->has_barycentric;
-    rt_log("vk: cloud-sea interpolation repair %s (fragmentShaderBarycentric %d)",
-           P.varying_repair ? "on" : "off", c->has_barycentric);
+    // XC2_VARYING_REPAIR=0 turns the repair off on a GPU that could run it: every quad pipeline then keeps its
+    // translated shaders and its graphics pipeline libraries, as on a GPU without fragment shader barycentrics.
+    int repair_setting = cfg_bool("XC2_VARYING_REPAIR");
+    P.varying_repair = c->has_barycentric && repair_setting;
+    rt_log("vk: cloud-sea interpolation repair %s (fragmentShaderBarycentric %d, XC2_VARYING_REPAIR %d)",
+           P.varying_repair ? "on" : "off", c->has_barycentric, repair_setting);
     VkPhysicalDevicePushDescriptorPropertiesKHR pd = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR};
     VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &pd};
     vkGetPhysicalDeviceProperties2(c->phys, &p2);
