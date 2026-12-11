@@ -699,6 +699,34 @@ class NupTest(unittest.TestCase):
         self.assertEqual(n.read(layered['bf2.arh'][1]), b'update arh!')
         self.assertEqual(n.read(layered['old.bin'][1]), b'o')
 
+    def test_crafted_tables_and_data_are_refused_cleanly(self):
+        import hashlib
+        import struct
+        # a zstd frame larger than its record says stops at the record's size, not at the end of the frame
+        big = self.tmp / 'big.nup'
+        make_nup(big, [(XC2 + 0x1001, 0, 2, {'romfs': {'x.bin': bytes(4 << 20)}})])
+        n = self.nup.Nup(big)
+        e = n.packages[0].romfs['x.bin']
+        if e.codec == self.nup.ZSTD:
+            out = io.BytesIO()
+            with self.assertRaises(self.nup.NupError), n.path.open('rb') as f:
+                n.copy(f, self.nup.NupFile(1, e.extent, e.stored, e.sha256, e.codec), out)
+            self.assertLessEqual(len(out.getvalue()), 1)
+        # a name that is not UTF-8 (the table's hash made to match)
+        bad = self.tmp / 'bad.nup'
+        make_nup(bad, [(XC2 + 0x1001, 0, 2, {'romfs': {'Zname.bin': b'x'}})])
+        data = bytearray(bad.read_bytes())
+        data[data.index(b'Zname.bin')] = 0xFF
+        toc_size = struct.unpack_from('<Q', data, 16)[0]
+        data[24:56] = hashlib.sha256(bytes(data[0x80:0x80 + toc_size])).digest()
+        bad.write_bytes(bytes(data))
+        with self.assertRaises(self.nup.NupError):
+            self.nup.Nup(bad)
+        # folders nested deeper than Python's recursion limit
+        deep = self.tmp / 'deep.nup'
+        make_nup(deep, [(XC2 + 0x1001, 0, 2, {'romfs': {'/'.join(['d'] * 1200) + '/x.bin': b'x'}})])
+        self.assertEqual(len(self.nup.Nup(deep).packages[0].romfs), 1)
+
     def test_romfs_image_index_and_digest(self):
         import romfs_files_digest
         from extract import romfs_verified
