@@ -277,13 +277,18 @@ def nup_packages(nups, kind):
 
 
 def nup_parts(nups):
-    """(the .nup and package of the base game, of the newest update); InstallError when either is missing."""
+    """(the .nup and package of the base game, of the newest update); InstallError when either is missing, or when the
+    update's ExeFS has no main.npdm: Extract.place_exefs replaces the installed ExeFS with it and the game reads that
+    file at start (runtime/boot.c check_npdm), so an update without it is refused here, before anything is written."""
     bases, updates = nup_packages(nups, xc2_nup.BASE), nup_packages(nups, xc2_nup.UPDATE)
     if len(bases) != 1:
         raise InstallError('check.nup_no_base', path=str(nups[0].path))
     if not updates:
         raise InstallError('check.nup_no_update')
-    return bases[0], max(updates, key=lambda x: x[1].version)
+    newest = max(updates, key=lambda x: x[1].version)
+    if 'main.npdm' not in newest[1].exefs:
+        raise InstallError('check.nup_no_npdm', path=str(newest[0].path))
+    return bases[0], newest
 
 
 def nup_languages(nups):

@@ -673,6 +673,7 @@ def make_nup(path, packages, compress=True):
 XC2 = 0x0100E95004038000   # the Americas and Europe release (tools/xc2_titles.py)
 BASE_ROMFS = {'bf2.arh': b'base arh', 'stream/a.bin': b'a' * 33, 'old.bin': b'o', 'empty.bin': b''}
 UPDATE_ROMFS = {'bf2.arh': b'update arh!', 'stream/a.bin': b'b' * 40, 'new.bin': b'n' * 17}
+UPDATE_EXEFS = {'main': b'update main', 'main.npdm': b'npdm'}
 
 
 class NupTest(unittest.TestCase):
@@ -687,7 +688,7 @@ class NupTest(unittest.TestCase):
         self.path = self.tmp / 'game.nup'
         make_nup(self.path, [(XC2, 0, 0, {'exefs': {'main': b'base main', 'main.npdm': b'npdm'},
                                           'romfs': BASE_ROMFS}),
-                             (XC2 + 0x800, 0x110000, 1, {'exefs': {'main': b'update main'}, 'romfs': UPDATE_ROMFS}),
+                             (XC2 + 0x800, 0x110000, 1, {'exefs': UPDATE_EXEFS, 'romfs': UPDATE_ROMFS}),
                              (XC2 + 0x1001, 0, 2, {'romfs': {'aoc.bin': b'dlc'}})])
 
     def test_packages_and_layered_romfs(self):
@@ -806,7 +807,7 @@ class NupTest(unittest.TestCase):
         base_only = self.tmp / 'base.nup'
         make_nup(base_only, [(XC2, 0, 0, {'romfs': BASE_ROMFS})])
         update_only = self.tmp / 'update.nup'
-        make_nup(update_only, [(XC2 + 0x800, 0x110000, 1, {'romfs': UPDATE_ROMFS})])
+        make_nup(update_only, [(XC2 + 0x800, 0x110000, 1, {'exefs': UPDATE_EXEFS, 'romfs': UPDATE_ROMFS})])
         with self.assertRaises(runner.InstallError) as cm:
             steps.nup_region(steps.open_nups([('base', base_only)]))
         self.assertEqual(cm.exception.id, 'check.nup_no_update')
@@ -817,6 +818,38 @@ class NupTest(unittest.TestCase):
         self.assertEqual(steps.nup_region(pair).key, 'us')
         layered = self.nup.layered_romfs(pair)
         self.assertEqual(layered['bf2.arh'][0].read(layered['bf2.arh'][1]), b'update arh!')
+
+    def test_update_without_npdm_is_refused_before_anything_is_written(self):
+        catalog = json.loads((ROOT / 'installer' / 'text' / 'en.json').read_text(encoding='utf-8'))
+        base_only = self.tmp / 'base.nup'
+        make_nup(base_only, [(XC2, 0, 0, {'exefs': {'main': b'base main', 'main.npdm': b'npdm'},
+                                          'romfs': BASE_ROMFS})])
+        no_npdm = self.tmp / 'update.nup'
+        make_nup(no_npdm, [(XC2 + 0x800, 0x110000, 1, {'exefs': {'main': b'update main'}, 'romfs': UPDATE_ROMFS})])
+        with self.assertRaises(runner.InstallError) as cm:
+            steps.nup_region(steps.open_nups([('base', base_only), ('update', no_npdm)]))
+        self.assertEqual(cm.exception.id, 'check.nup_no_npdm')
+        self.assertEqual(cm.exception.params['path'], str(no_npdm))
+        catalog[cm.exception.id].format(**cm.exception.params)
+        # Extract.from_nup takes the update through nup_parts too: the installed ExeFS stays as it is
+        dest = self.tmp / 'install'
+        (dest / 'exefs').mkdir(parents=True)
+        (dest / 'exefs' / 'main').write_bytes(b'installed')
+        reporter = SimpleNamespace(progress=lambda *a, **k: None, log=lambda *a: None, log_path=None)
+        ctx = SimpleNamespace(options=SimpleNamespace(base=str(base_only), update=str(no_npdm), dlc=None),
+                              state={'inputs': {}}, dest=dest, temp=self.tmp / 'temp', forced=set(),
+                              save=lambda: None, reporter=reporter)
+        with self.assertRaises(runner.InstallError) as cm:
+            steps.Extract().from_nup(ctx, {})
+        self.assertEqual(cm.exception.id, 'check.nup_no_npdm')
+        self.assertEqual((dest / 'exefs' / 'main').read_bytes(), b'installed')
+        # an add-on .nup picked as the update: the update comes from the game's .nup, or there is none
+        dlc_only = self.tmp / 'dlc.nup'
+        make_nup(dlc_only, [(XC2 + 0x1001, 0, 2, {'romfs': {'aoc.bin': b'dlc'}})])
+        self.assertEqual(steps.nup_region(steps.open_nups([('base', self.path), ('update', dlc_only)])).key, 'us')
+        with self.assertRaises(runner.InstallError) as cm:
+            steps.nup_region(steps.open_nups([('base', base_only), ('update', dlc_only)]))
+        self.assertEqual(cm.exception.id, 'check.nup_no_update')
 
     def test_addons_from_two_nups(self):
         base, update = self.tmp / 'base.nup', self.tmp / 'update.nup'

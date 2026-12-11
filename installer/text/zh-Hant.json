@@ -66,6 +66,7 @@
  "check.nup_mixed": ".nup 遊戲本體的更新檔須在同一個 .nup 或第二個 .nup 中，.nup 更新檔也須搭配 .nup 遊戲本體。請都選擇 .nup 檔案，或選擇 NSP/XCI 檔案並附上 prod.keys。",
  "check.nup_no_base": "{path} 須包含《異度神劍2》的遊戲本體（一個本體包）。請將遊戲本體與更新檔一起製作成 .nup，或在此選擇遊戲本體的 .nup，並將更新檔的 .nup 選為更新檔。",
  "check.nup_no_update": "該 .nup 不含更新檔。遊戲需要 3.0.1 更新檔（日版為 3.0.0）：請製作包含更新檔的 .nup，或另選一個包含更新檔的 .nup 作為更新檔。",
+ "check.nup_no_npdm": "{path} 中的更新檔缺少程式檔案（ExeFS）中的 main.npdm，無法安裝。請用完整的 3.0.1 更新檔（日版為 3.0.0）重新製作 .nup。",
  "check.nup_no_digest": "本安裝程式暫不能使用《異度神劍2》{release} {version} 更新檔的 .nup：尚無該遊戲資料在 .nup 形式下的參考校驗碼。目前請使用 NSP 或 XCI 檔案並附上 prod.keys。",
  "check.nup_romfs_wrong": ".nup 中的遊戲資料與 {version} 更新檔不符：部分檔案不同或缺失。請用遊戲本體和更新檔重新製作 .nup。",
  "check.base_not_game": "遊戲本體檔案不是《異度神劍2》（{detail}）。",

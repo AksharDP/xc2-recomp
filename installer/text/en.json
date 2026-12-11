@@ -66,6 +66,7 @@
  "check.nup_mixed": "A .nup base game takes its update from the same .nup or from a second .nup, and a .nup update needs a .nup base game. Choose both as .nup files, or the NSP or XCI files with prod.keys.",
  "check.nup_no_base": "{path} must hold the base game of Xenoblade Chronicles 2 (one base package). Make the .nup from the base game together with its update, or choose the base game .nup here and the update .nup as the update.",
  "check.nup_no_update": "The .nup holds no update. The game needs update 3.0.1 (3.0.0 for the Japanese release): make the .nup with the update, or choose a second .nup with it as the update.",
+ "check.nup_no_npdm": "The update in {path} has no main.npdm in its program files (ExeFS), so it cannot be installed. Make the .nup again from the whole 3.0.1 update (3.0.0 for the Japanese release).",
  "check.nup_no_digest": "This setup cannot use a .nup of update {version} of the {release} release yet: it has no reference checksum of that game data in .nup form. Use the NSP or XCI files with prod.keys for now.",
  "check.nup_romfs_wrong": "The game data in the .nup does not match update {version}: some files differ or are missing. Make the .nup again from your base game and update.",
  "check.base_not_game": "The base game file is not Xenoblade Chronicles 2 ({detail}).",
