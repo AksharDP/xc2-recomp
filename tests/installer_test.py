@@ -821,13 +821,15 @@ class NupTest(unittest.TestCase):
 
     def test_both_release_scripts_check_the_nup_digests_first(self):
         # tools/make_release.py check_nup_digests stops a release that offers a .nup its expected files cannot check;
-        # the Windows and the Linux release both run it before they touch the release folder
+        # the Windows and the Linux release both run it before they touch the release folder (a script that would go
+        # on fails at its first folder made, not by starting a release build)
         import make_release
         import make_release_linux
         for script in (make_release, make_release_linux):
             out = self.tmp / script.__name__
             with self.subTest(script=script.__name__), \
                     mock.patch.object(make_release, 'check_nup_digests', side_effect=SystemExit('no digest')), \
+                    mock.patch.object(Path, 'mkdir', side_effect=AssertionError('the release folder was made')), \
                     mock.patch.object(sys, 'argv', [script.__name__, '--out', str(out)]):
                 with self.assertRaises(SystemExit):
                     script.main()
