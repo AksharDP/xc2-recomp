@@ -27,6 +27,13 @@ uint64_t nvn_bl_offset(uint32_t x, uint32_t y, uint32_t z, uint32_t row_bytes, u
 // Geometry of a level as the two functions above use it; -1 for textures they reject.
 int nvn_deswizzle_geom(const nvn_texdesc *d, unsigned level, unsigned layer, uint32_t *row_bytes, uint32_t *rows,
                        uint32_t *slices, uint64_t *base, unsigned *th, unsigned *td, uint32_t *bpb);
+// The same with the layout already computed (no layout recomputation per level/layer).
+int nvn_deswizzle_geom_L(const nvn_texdesc *d, const nvn_texlayout *L, unsigned level, unsigned layer, uint32_t *row_bytes,
+                         uint32_t *rows, uint32_t *slices, uint64_t *base, unsigned *th, unsigned *td, uint32_t *bpb);
+int nvn_deswizzle_L(const nvn_texdesc *d, const nvn_texlayout *L, unsigned level, unsigned layer, const void *src_storage,
+                    void *dst_linear, size_t dst_pitch);
+int nvn_texels_box_L(const nvn_texdesc *d, const nvn_texlayout *L, unsigned level, unsigned layer, uint32_t x, uint32_t y,
+                     uint32_t z, uint32_t wb, uint32_t h, void *storage, void *rows, size_t pitch, int to_linear);
 // The copy loop on its own, for callers that know the level geometry (bl points at the level's first byte).
 void tex_bl_copy(uint8_t *bl, uint8_t *lin, size_t pitch, uint32_t row_bytes, uint32_t rows, uint32_t slices,
                  unsigned th, unsigned td, int to_linear);
@@ -65,3 +72,6 @@ typedef struct TexVkFormat {
 int tex_vk_format(int nvn_format, TexVkFormat *out);
 // 1 when vk_ctx()->phys reports every bit of f->need for f->vk in optimal tiling. Needs vk_init().
 int tex_vk_format_supported(const TexVkFormat *f);
+// Optimal-tiling (optimal=1) or buffer features of a Vulkan format, cached per physical device (the probes
+// recreate it in-process: a device change clears the cache). Formats past the cache query directly.
+VkFormatFeatureFlags vk_format_features(VkFormat f, int optimal);

@@ -496,15 +496,16 @@ int plat_no_power_throttling(void) { return 0; }   // Linux has no per-process p
 // yielding so the deadline is met closely, as on Windows.
 #define PLAT_SPIN_NS 100000u
 
-void plat_sleep_ns(uint64_t ns) {
-    uint64_t end = plat_now_ns() + ns;
-    if (ns > PLAT_SPIN_NS) {
-        uint64_t at = end - PLAT_SPIN_NS;
-        struct timespec ts = {(time_t)(at / 1000000000u), (long)(at % 1000000000u)};
+void plat_sleep_until(uint64_t at) {
+    if (at > PLAT_SPIN_NS) {
+        uint64_t t = at - PLAT_SPIN_NS;
+        struct timespec ts = {(time_t)(t / 1000000000u), (long)(t % 1000000000u)};
         while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR) {}
     }
-    while (plat_now_ns() < end) sched_yield();
+    while (plat_now_ns() < at) sched_yield();
 }
+
+void plat_sleep_ns(uint64_t ns) { plat_sleep_until(plat_now_ns() + ns); }
 
 void plat_wait_ns(uint64_t ns) {
     struct timespec ts = {(time_t)(ns / 1000000000u), (long)(ns % 1000000000u)};
@@ -916,9 +917,13 @@ int plat_mem_state(uint64_t addr, uint64_t limit, uint64_t *end) {
     return v == PS_FREE ? PLAT_MEM_FREE : v == PS_RESERVED ? PLAT_MEM_RESERVED : v - PS_NONE;
 }
 
-uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t max, int reset) {
+uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t max, int reset, int *complete) {
+    if (complete) *complete = 1;
     if (!max || !n) return 0;
-    if (ww_fd < 0) return UINT64_MAX;
+    if (ww_fd < 0) {
+        if (complete) *complete = 0;
+        return UINT64_MAX;
+    }
     struct page_region r[256];
     uint64_t got = 0;
     for (uint64_t at = addr, end = addr + n; at < end && got < max;) {
@@ -934,7 +939,10 @@ uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t m
                                   .category_anyof_mask = PAGE_IS_PRESENT | PAGE_IS_SWAPPED,
                                   .return_mask = PAGE_IS_WRITTEN};
         long k = ioctl(pm_fd, PAGEMAP_SCAN, &arg);
-        if (k < 0) return UINT64_MAX;
+        if (k < 0) {   // earlier chunks already reset their pages' bits: hand those pages back, do not lose them
+            if (complete) *complete = 0;
+            return got ? got : UINT64_MAX;
+        }
         for (long i = 0; i < k; i++)
             for (uint64_t p = r[i].start; p < r[i].end && got < max; p += PG) pages[got++] = p;
         if (arg.walk_end <= at) break;
