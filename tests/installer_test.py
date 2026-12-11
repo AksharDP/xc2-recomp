@@ -751,6 +751,24 @@ class NupTest(unittest.TestCase):
         self.assertFalse(self.nup.is_nup(ROOT / 'README.md'))
         self.assertTrue(self.nup.is_nup(self.path))
 
+    def test_loose_names_stay_in_their_folder(self):
+        problem = self.nup.loose_names_problem
+        self.assertIsNone(problem(['main', 'main.npdm', 'stream/a.bin', 'a.b.c', 'CONSOLE.bin', 'com10']))
+        for bad in (['C:evil'], ['a:stream'], ['dir/CON'], ['nul.txt'], ['aux .bin'], ['x.'], ['.. /up'], ['dir/x '],
+                    ['a?b'], ['tab\there'], ['A.bin', 'a.bin'], ['a', 'a/b'], ['A/b', 'a']):
+            with self.subTest(paths=bad):
+                self.assertIsNotNone(problem(bad))
+        # a crafted add-on whose file names a drive: refused before any file is written
+        crafted = self.tmp / 'crafted.nup'
+        make_nup(crafted, [(XC2 + 0x1001, 0, 2, {'romfs': {'ok.bin': b'fine', 'C:evil.bin': b'escape'}})])
+        n = self.nup.Nup(crafted)
+        out = self.tmp / 'aoc'
+        with self.assertRaises(self.nup.NupError):
+            self.nup.write_tree(n, n.packages[0].romfs, out)
+        self.assertFalse(out.exists())
+        self.nup.write_tree(self.nup.Nup(self.path), self.nup.Nup(self.path).packages[2].romfs, out)
+        self.assertEqual((out / 'aoc.bin').read_bytes(), b'dlc')
+
     def test_release_update_and_addons(self):
         catalog = json.loads((ROOT / 'installer' / 'text' / 'en.json').read_text(encoding='utf-8'))
         nups = steps.open_nups([('base', self.path)])
