@@ -19,20 +19,41 @@ enum { EXT = 10, IMPORT = 11, EXTINST = 12, ENTRY = 15, MODE = 16, CAP = 17,
        POSITION = 0, FRAGCOORD = 15, VIEWPORTINDEX = 10, PERVERTEX = 5285, BARYCENTRIC = 5284 };
 
 typedef struct { uint32_t *p; size_t n, cap; int failed; } Words;
-static void append(Words *b, const uint32_t *w, size_t n) {
-    if (b->failed) return;
-    if (n > SIZE_MAX / sizeof *w - b->n) { b->failed = 1; return; }
-    if (b->n + n > b->cap) {
-        size_t cap = (b->n + n) * 2 + 64;
-        uint32_t *p = realloc(b->p, cap * sizeof *p);
-        if (!p) { b->failed = 1; return; }
-        b->p = p, b->cap = cap;
+static int reserve(Words *b, size_t n) {
+    if (b->failed) return 0;
+    size_t max_words = SIZE_MAX / sizeof *b->p;
+    if (n > max_words - b->n) {
+        b->failed = 1;
+        return 0;
     }
-    memcpy(b->p + b->n, w, n * sizeof *w), b->n += n;
+    size_t needed = b->n + n;
+    if (needed > b->cap) {
+        size_t capacity = max_words;
+        if (needed <= (max_words - 64) / 2) capacity = needed * 2 + 64;
+        uint32_t *words = realloc(b->p, capacity * sizeof *words);
+        if (!words) {
+            b->failed = 1;
+            return 0;
+        }
+        b->p = words;
+        b->cap = capacity;
+    }
+    return 1;
+}
+static void append(Words *b, const uint32_t *w, size_t n) {
+    if (!n || !reserve(b, n)) return;
+    memcpy(b->p + b->n, w, n * sizeof *w);
+    b->n += n;
 }
 static void inst(Words *b, unsigned op, const uint32_t *args, size_t n) {
-    uint32_t h = (uint32_t)((n + 1) << 16) | op;
-    append(b, &h, 1), append(b, args, n);
+    // A declaration scan must only see complete instructions, including after an allocation failure.
+    if (n >= 65535 || !reserve(b, n + 1)) {
+        b->failed = 1;
+        return;
+    }
+    b->p[b->n] = (uint32_t)((n + 1) << 16) | op;
+    if (n) memcpy(b->p + b->n + 1, args, n * sizeof *args);
+    b->n += n + 1;
 }
 #define E(b, op, ...) do { const uint32_t args_[] = {__VA_ARGS__}; inst((b), (op), args_, sizeof args_ / sizeof *args_); } while (0)
 static void string_inst(Words *b, unsigned op, const char *s) {

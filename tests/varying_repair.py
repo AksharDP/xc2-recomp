@@ -150,6 +150,10 @@ def main():
     if not a.driver:
         run(os.environ.get("CC", "cc"), "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-g",
             ROOT / "tests/varying_repair.c", ROOT / "runtime/vk_varying.c", "-o", driver)
+        allocation_driver = BUILD / ("varying_allocation.exe" if os.name == "nt" else "varying_allocation")
+        run(os.environ.get("CC", "cc"), "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-g",
+            ROOT / "tests/varying_allocation.c", "-o", allocation_driver)
+        print(run(allocation_driver).stdout.strip())
     vertex = """#version 450
 layout(location=0) in vec4 position;
 layout(location=0) out vec4 colour;
