@@ -117,13 +117,14 @@
 # least split_us microseconds long (0 to 20000).
 # split_draws = 64
 # split_us = 1000
-# Subdivide the large quads of the cloud sea into a grid of triangles (2 to 64; 0 = off), an experiment for its shimmer on
-# Mesa GPUs. Applies to draws of 4 to 16 quads whose vertex shader reads only a position.
-# quad_split = 0
 
 # Vulkan.
 # Vulkan validation layer: checks every call and slows the game down a lot. Needs the layer installed (Vulkan SDK).
 # vk_validation = 0
+# Interpolate the attributes of quad draws from their original vertices (the cloud sea's shimmer fix), 0 or 1. Used
+# only where the GPU supports fragment shader barycentrics. It covers every quad draw without culling, the menus
+# included, and builds those pipelines whole instead of from shader libraries; 0 draws them as the GPU interpolates.
+# varying_repair = 1
 # A thread of its own makes the Vulkan calls of each frame, 0 or 1. Default: on, except on AMD GPUs.
 # vk_recorder = 1
 # Dynamic vertex input, 0 or 1. Default: on, except on Intel's older integrated GPU drivers (Vulkan 1.3.215 and older).

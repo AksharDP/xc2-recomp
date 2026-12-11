@@ -53,6 +53,7 @@
 #include "nvn_hmap.h"
 #include "platform/platform.h"
 #include "tex.h"
+#include "vk_varying.h"
 
 #define LOG_ONCE(...) do { static volatile int32_t once_; if (!plat_xchg32(&once_, 1)) rt_log(__VA_ARGS__); } while (0)
 
@@ -82,6 +83,7 @@ static struct {
     int dyn_vi, dyn_clamp, dyn_poly, dyn_blend_en, dyn_blend_eq, dyn_wmask, dyn_a2c;
     int f_logic_op, f_depth_clamp, f_fill_non_solid, f_dual_src;
     int pv_last;                       // provokingVertexLast enabled: NVN's default is the last vertex
+    int varying_repair;                // original-vertex interpolation on GPUs with fragment shader barycentrics
     VkShaderStageFlags sg32_stages;    // stages that accept requiredSubgroupSize = 32 (0: not available)
     VkDynamicState dyn[32];
     uint32_t n_dyn;
@@ -228,6 +230,12 @@ static int ensure_init(void) {
     }
     VkCtx *c = vk_ctx();
     P.device = c->device;
+    // XC2_VARYING_REPAIR=0 turns the repair off on a GPU that could run it: every quad pipeline then keeps its
+    // translated shaders and its graphics pipeline libraries, as on a GPU without fragment shader barycentrics.
+    int repair_setting = cfg_bool("XC2_VARYING_REPAIR");
+    P.varying_repair = c->has_barycentric && repair_setting;
+    rt_log("vk: cloud-sea interpolation repair %s (fragmentShaderBarycentric %d, XC2_VARYING_REPAIR %d)",
+           P.varying_repair ? "on" : "off", c->has_barycentric, repair_setting);
     VkPhysicalDevicePushDescriptorPropertiesKHR pd = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR};
     VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &pd};
     vkGetPhysicalDeviceProperties2(c->phys, &p2);
@@ -1270,7 +1278,7 @@ typedef struct {                       // normalized: zero where the state is dy
     uint32_t color[8], depth, stencil; // VkFormat
     uint8_t n_color, samples, topo_class, minus_w;
     uint8_t clamp, poly_mode, a2c, logic_op;   // logic_op: VkLogicOp + 1 when enabled
-    uint8_t blend_en, dsb, fbl, pad;  // dsb: an enabled target blends with a SRC1 factor; fbl: VkPipeState.feedback
+    uint8_t blend_en, dsb, fbl, varying;  // varying: paired shaders use original-vertex interpolation
     uint32_t wmask;
     uint8_t blend[8][6];               // src, dst, op, src alpha, dst alpha, alpha op (VkBlendFactor / VkBlendOp)
     uint32_t attr_fmt[32], attr_off[32];
@@ -1322,10 +1330,18 @@ static uint32_t target_wmask(const VkPipeState *s, int i) {
 
 uint32_t vk_pipeline_target_wmask(const VkPipeState *s, int i) { return target_wmask(s, i); }
 
+typedef struct VaryingPair VaryingPair;
+static const VaryingPair *varying_pair(const VkPipeState *s);
+
 static void gkey_fill(const VkPipeState *s, GKey *k) {
     memset(k, 0, sizeof *k);
     k->vs = s->vs, k->fs = s->fs, k->gs = s->gs;
     k->indep = (uint8_t)P.indep;
+    // Set only for a pair the rewrite repaired: a quad pair it declines keeps its shaders, so it keeps the GPL paths too.
+    k->varying = P.varying_repair && s->fs && !s->gs && s->samples <= 1 && !s->raster_discard &&
+                 s->poly.cull == NVN_FACE_NONE && s->poly.mode == NVN_POLYGON_MODE_FILL &&
+                 (s->prim == NVN_DRAW_PRIMITIVE_QUADS || s->prim == NVN_DRAW_PRIMITIVE_QUAD_STRIP) &&
+                 varying_pair(s) != NULL;
     k->n_color = (uint8_t)target_count(s);
     for (int i = 0; i < k->n_color; i++) k->color[i] = target_format(s->color_fmt[i], NULL, NULL);
     int d, st;
@@ -1435,14 +1451,70 @@ static VkShaderModule gs_module(const VkPipeState *s, const uint32_t **vcode, ui
     return gm;
 }
 
+// A repaired stage depends on both shaders. Cache that work once per pair, including pairs the pass declines;
+// render-target/blend variants reuse the transformed SPIR-V without running the rewrite for each pipeline. A rewrite
+// that ran out of memory is not cached, so a later pipeline of the pair tries again.
+struct VaryingPair {
+    struct VaryingPair *next;
+    const GfxShader *vs, *fs;
+    uint32_t *v, *f;
+    size_t vn, fn;
+    int repaired;
+};
+#define VARYING_BUCKETS 256
+static VaryingPair *varying_pairs[VARYING_BUCKETS];
+static PlatMutex varying_lock = PLAT_MUTEX_INIT;
+
+static const VaryingPair *varying_pair(const VkPipeState *s) {
+    uint64_t hash = ((uintptr_t)s->vs >> 4) ^ ((uintptr_t)s->fs >> 7);
+    unsigned bucket = (unsigned)(hash % VARYING_BUCKETS);
+    plat_mutex_lock(&varying_lock);
+    VaryingPair *p = varying_pairs[bucket];
+    while (p && (p->vs != s->vs || p->fs != s->fs)) p = p->next;
+    if (!p && (p = calloc(1, sizeof *p))) {
+        p->vs = s->vs, p->fs = s->fs;
+        uint64_t vn, fn;
+        const uint32_t *v = gfx_shader_spirv(s->vs, &vn), *f = gfx_shader_spirv(s->fs, &fn);
+        const VkPhysicalDeviceLimits *limits = &vk_ctx()->props.limits;
+        p->repaired = vk_varying_rewrite(v, (size_t)vn, f, (size_t)fn, limits->maxVertexOutputComponents,
+                                         limits->maxFragmentInputComponents, &p->v, &p->vn, &p->f, &p->fn);
+        if (p->repaired < 0) {
+            LOG_ONCE("vk: cloud-sea interpolation: out of memory rewriting a shader pair; it is drawn unrepaired");
+            free(p), p = NULL;
+        } else {
+            p->next = varying_pairs[bucket], varying_pairs[bucket] = p;
+            if (p->repaired) LOG_ONCE("vk: cloud-sea interpolation: repaired %d smooth inputs; shader pairs cached", p->repaired);
+        }
+    }
+    plat_mutex_unlock(&varying_lock);
+    return p && p->repaired > 0 ? p : NULL;
+}
+
+static void varying_pairs_destroy(void) {
+    // Pipeline workers and library prebuilds have drained before shutdown gets here.
+    for (unsigned i = 0; i < VARYING_BUCKETS; i++) {
+        for (VaryingPair *p = varying_pairs[i], *next; p; p = next) {
+            next = p->next;
+            free(p->v), free(p->f), free(p);
+        }
+        varying_pairs[i] = NULL;
+    }
+}
+
 static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Layout *l, uint32_t fs_off) {
     VkShaderModule vm = VK_NULL_HANDLE, fm = VK_NULL_HANDLE, gm = VK_NULL_HANDLE;
     uint64_t vw, fw;
     const uint32_t *vcode = gfx_shader_spirv(s->vs, &vw);
+    const uint32_t *fbase = s->fs ? gfx_shader_spirv(s->fs, &fw) : NULL;
     uint32_t *vpatched = NULL, *fpatched = NULL;
+    // k->varying excludes pipelines with a geometry stage: the repair pairs the vertex and fragment stages.
+    const VaryingPair *paired = k->varying ? varying_pair(s) : NULL;
+    int repaired = paired != NULL;
+    if (paired) vcode = paired->v, vw = paired->vn, fbase = paired->f, fw = paired->fn;
     if (s->gs) {
         gm = gs_module(s, &vcode, &vw, &vpatched);   // checked with the other modules below
-    } else if (l->set1) {   // independent layouts: outputs from the vertex shader's union, not from this fragment shader
+    } else if (l->set1 && !repaired) {   // independent layouts: outputs from the vertex shader's union, not from this fragment shader;
+                                         // repaired shaders are paired, and their spare output is not part of the union
         GfxShaderIo fin[32];
         uint32_t missing = vs_union_missing(s, fin);
         if (missing) {
@@ -1456,13 +1528,13 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
         GfxShaderIo fin[32], vout[32];
         uint32_t need = gfx_shader_inputs(s->fs, fin), have = gfx_shader_outputs(s->vs, vout);
         uint32_t missing = s->gs ? 0 : varyings_missing(need, fin, have, vout, "vertex", "fragment");   // gs_module did these
-        if (missing && !l->set1) {
+        if (missing && (!l->set1 || repaired)) {
             uint64_t n2 = 0;
             vpatched = spirv_add_outputs(vcode, vw, missing, fin, &n2);
             if (!vpatched) LOG_ONCE("vk_pipeline: cannot add missing vertex outputs (mask %#x)", missing);
             else vcode = vpatched, vw = n2;
         }
-        const uint32_t *fcode = gfx_shader_spirv(s->fs, &fw);
+        const uint32_t *fcode = fbase;
         if (k->dsb) {
             uint64_t n2 = 0;
             uint32_t *d = spirv_dual_source(fcode, fw, &n2);
@@ -1875,7 +1947,9 @@ static void lib_keys(const VkPipeState *s, const GKey *k, ViKey *v, PrKey *pk, F
 static VkPipeline gpl_link(const VkPipeState *s, const GKey *k, const Layout *lc, int build, int *final) {
     Layout *l = (Layout *)lc;
     *final = 1;
-    if (!l->set1 || k->fbl) return VK_NULL_HANDLE;
+    // These stages depend on each other. Build their few pipelines monolithically instead of reusing independent
+    // shader libraries whose keys intentionally contain only one stage.
+    if (!l->set1 || k->fbl || k->varying) return VK_NULL_HANDLE;
     uint64_t t0 = qpc();
     ViKey vk_;
     PrKey pk;
@@ -2467,7 +2541,7 @@ static VkPipeline graphics(const VkPipeState *s, const VkPipeInfo **info, int as
     double end = wait_ms ? now_ms() + wait_ms : 0;
     // A pipeline with a geometry stage has no libraries (lib_keys names vertex and fragment shaders only): it is built
     // whole, by its job.
-    if (p && p->building && P.gpl && !p->info.pipeline && !p->fast_tried && p->lay && !s->gs) {
+    if (p && p->building && P.gpl && !k.varying && !p->info.pipeline && !p->fast_tried && p->lay && !s->gs) {
         int final = 0, build = wait_ms != 0 && draw_build;
         uint64_t p0 = perf_begin(), t0 = qpc();
         if (build && U.on) {
@@ -3318,6 +3392,7 @@ void vk_pipeline_shutdown(void) {
         pipes[i] = NULL;
     }
     libs_destroy();
+    varying_pairs_destroy();
     for (int i = 0; i < LAYOUT_BUCKETS; i++) {
         for (Layout *l = layouts[i], *n; l; l = n) {
             n = l->next;
