@@ -824,6 +824,21 @@ def adopt_old_temp(layout, dest, temp):
 
 # ---- 2. extract
 
+def romfs_from_nup(romfs):
+    """True when romfs/index.json says the image was written from a .nup (tools/xc2_nup.py write_romfs)."""
+    try:
+        return json.loads((Path(romfs) / 'index.json').read_text()).get('source') == 'nup'
+    except (OSError, ValueError):
+        return False
+
+
+def merged_romfs_verified(romfs, expected):
+    """tools/extract.py romfs_verified for the NSP and XCI path. romfs_verified also accepts an image written from a
+    .nup by its files digest, but that image has another layout, size and SHA-256 than the merged one the expected
+    file records, so the NSP path merges again instead of keeping it."""
+    return not romfs_from_nup(romfs) and extract.romfs_verified(romfs, expected)
+
+
 class Extract(Step):
     id = 'extract'
 
@@ -848,7 +863,8 @@ class Extract(Step):
                 return False
         expected = expected_update(ctx)
         romfs = ctx.dest / 'romfs'
-        if extract.exefs_problems(ctx.dest / 'exefs', expected) or not extract.romfs_verified(romfs, expected):
+        verified = extract.romfs_verified if uses_nup(ctx) else merged_romfs_verified
+        if extract.exefs_problems(ctx.dest / 'exefs', expected) or not verified(romfs, expected):
             return False
         st = (romfs / 'romfs.bin').stat()
         return st.st_size == record.get('romfs_size') and st.st_mtime_ns == record.get('romfs_mtime_ns')
@@ -910,7 +926,9 @@ class Extract(Step):
         romfs = dest / 'romfs'
         if self.id in ctx.forced:
             remove(romfs)   # the full hash failed: index.json still claims the extraction's hash
-        if not extract.romfs_verified(romfs, expected):
+        if not merged_romfs_verified(romfs, expected):
+            if romfs_from_nup(romfs):
+                remove(romfs)   # written from a .nup in its own layout: these NSP files merge it again
             self.merge(ctx, base, update, keys, romfs, expected)
         report = json.loads((romfs / 'index.json').read_text())
         if report['romfs_size'] != expected['romfs']['size'] or report['romfs_sha256'] != expected['romfs']['sha256']:
