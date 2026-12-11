@@ -45,3 +45,8 @@ jobs:
           CC: clang
           XC2_TEST_REQUIRE_DEPS: "1"
         run: python tests/snapshot_cache_test.py
+      - name: Check speculative GPU allocations under physical memory pressure
+        env:
+          CC: clang
+          XC2_TEST_REQUIRE_DEPS: "1"
+        run: python tests/headroom_integration_test.py
