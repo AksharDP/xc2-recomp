@@ -346,8 +346,13 @@ static void make_dummy(int i, VkFormat fmt, VkImage *image, VmaAllocation *alloc
 // only shapes a shader actually needs: depth images cannot represent a 3D or multisample comparison sampler.
 static VkImageView shadow_dummy(int di) {
     if (Z.shadow[di].view) return Z.shadow[di].view;
-    if (di == DV_3D || dinfo[di].s != VK_SAMPLE_COUNT_1_BIT)
-        rt_fatal("vk: unsupported shadow stand-in shape %d", di);
+    static int fallback_logged[DV_COUNT];
+    if (fallback_logged[di]) return Z.img[di].view;
+    if (di == DV_3D || dinfo[di].s != VK_SAMPLE_COUNT_1_BIT) {
+        fallback_logged[di] = 1;
+        rt_log("vk: unsupported shadow stand-in shape %d, using the color stand-in", di);
+        return Z.img[di].view;
+    }
     VkCtx *c = vk_ctx();
     const VkFormat candidates[] = {VK_FORMAT_D32_SFLOAT, VK_FORMAT_D16_UNORM};
     for (int j = 0; j < 2; j++) {
@@ -361,8 +366,9 @@ static VkImageView shadow_dummy(int di) {
         make_dummy(di, candidates[j], &Z.shadow[di].image, &Z.shadow[di].alloc, &Z.shadow[di].view, &Z.shadow[di].sview);
         return Z.shadow[di].view;
     }
-    rt_fatal("vk: no depth-comparison stand-in format for shape %d", di);
-    return VK_NULL_HANDLE;
+    fallback_logged[di] = 1;
+    rt_log("vk: no depth-comparison stand-in format for shape %d, using the color stand-in", di);
+    return Z.img[di].view;
 }
 
 // Storage image stand-ins in the format a shader declares (GfxShaderRes.format: Ryujinx TextureFormat order); Vulkan wants
