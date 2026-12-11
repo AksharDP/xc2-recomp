@@ -4,8 +4,10 @@
 #include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <execinfo.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <link.h>
 #include <linux/fs.h>
 #include <linux/futex.h>
 #include <linux/userfaultfd.h>
@@ -494,15 +496,16 @@ int plat_no_power_throttling(void) { return 0; }   // Linux has no per-process p
 // yielding so the deadline is met closely, as on Windows.
 #define PLAT_SPIN_NS 100000u
 
-void plat_sleep_ns(uint64_t ns) {
-    uint64_t end = plat_now_ns() + ns;
-    if (ns > PLAT_SPIN_NS) {
-        uint64_t at = end - PLAT_SPIN_NS;
-        struct timespec ts = {(time_t)(at / 1000000000u), (long)(at % 1000000000u)};
+void plat_sleep_until(uint64_t at) {
+    if (at > PLAT_SPIN_NS) {
+        uint64_t t = at - PLAT_SPIN_NS;
+        struct timespec ts = {(time_t)(t / 1000000000u), (long)(t % 1000000000u)};
         while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR) {}
     }
-    while (plat_now_ns() < end) sched_yield();
+    while (plat_now_ns() < at) sched_yield();
 }
+
+void plat_sleep_ns(uint64_t ns) { plat_sleep_until(plat_now_ns() + ns); }
 
 void plat_wait_ns(uint64_t ns) {
     struct timespec ts = {(time_t)(ns / 1000000000u), (long)(ns % 1000000000u)};
@@ -914,9 +917,13 @@ int plat_mem_state(uint64_t addr, uint64_t limit, uint64_t *end) {
     return v == PS_FREE ? PLAT_MEM_FREE : v == PS_RESERVED ? PLAT_MEM_RESERVED : v - PS_NONE;
 }
 
-uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t max, int reset) {
+uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t max, int reset, int *complete) {
+    if (complete) *complete = 1;
     if (!max || !n) return 0;
-    if (ww_fd < 0) return UINT64_MAX;
+    if (ww_fd < 0) {
+        if (complete) *complete = 0;
+        return UINT64_MAX;
+    }
     struct page_region r[256];
     uint64_t got = 0;
     for (uint64_t at = addr, end = addr + n; at < end && got < max;) {
@@ -932,7 +939,10 @@ uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t m
                                   .category_anyof_mask = PAGE_IS_PRESENT | PAGE_IS_SWAPPED,
                                   .return_mask = PAGE_IS_WRITTEN};
         long k = ioctl(pm_fd, PAGEMAP_SCAN, &arg);
-        if (k < 0) return UINT64_MAX;
+        if (k < 0) {   // earlier chunks already reset their pages' bits: hand those pages back, do not lose them
+            if (complete) *complete = 0;
+            return got ? got : UINT64_MAX;
+        }
         for (long i = 0; i < k; i++)
             for (uint64_t p = r[i].start; p < r[i].end && got < max; p += PG) pages[got++] = p;
         if (arg.walk_end <= at) break;
@@ -942,26 +952,85 @@ uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t m
 }
 
 // One handler for the synchronous faults. A SIGSEGV whose page-fault error code has the write bit set goes to the
-// write-fault hook first (memory.c thaws a frozen region); a fault in this executable's code then goes to the crash
-// hook (main.c); anything else gets the default action. Runs on the thread's signal stack.
+// write-fault hook first (memory.c thaws a frozen region); any other fault, in this executable or a library, then goes
+// to the crash hook (crash.c), and the default action follows if the hook returns. Runs on the thread's signal stack.
 static int (*fault_hook)(uint64_t addr);
 static void (*crash_fn)(const PlatCrash *c);
+
+int plat_backtrace(uintptr_t *out, int max) {
+    void *bt[64];
+    int n = backtrace(bt, max + 1 < 64 ? max + 1 : 64);
+    int k = 0;
+    for (int i = 1; i < n; i++) out[k++] = (uintptr_t)bt[i];   // without plat_backtrace itself
+    return k;
+}
+
+int plat_module_at(uintptr_t addr, char *name, size_t cap, uintptr_t *base) {
+    Dl_info at;
+    if (!dladdr((void *)addr, &at) || !at.dli_fbase) return 0;
+    const char *f = at.dli_fname ? strrchr(at.dli_fname, '/') : NULL;
+    if (cap) snprintf(name, cap, "%s", f ? f + 1 : at.dli_fname ? at.dli_fname : "?");
+    if (base) *base = (uintptr_t)at.dli_fbase;
+    return 1;
+}
+
+void plat_thread_name(char *out, size_t cap) {
+    if (!cap) return;
+    out[0] = 0;
+    char b[16];
+    if (!pthread_getname_np(pthread_self(), b, sizeof b)) snprintf(out, cap, "%s", b);
+}
+
+int plat_crash_dump(const char *path, const PlatCrash *c, const uint64_t (*ranges)[2], int nranges) {
+    (void)path, (void)c, (void)ranges, (void)nranges;
+    return 0;   // a core dump (ulimit -c) is the Linux equivalent
+}
 
 static void fault_handler(int sig, siginfo_t *si, void *uc) {
     ucontext_t *u = uc;
     long err = u->uc_mcontext.gregs[REG_ERR];
     if (sig == SIGSEGV && fault_hook && (err & 2) && fault_hook((uint64_t)(uintptr_t)si->si_addr)) return;
     uintptr_t rip = (uintptr_t)u->uc_mcontext.gregs[REG_RIP];
-    Dl_info at, self;
-    if (crash_fn && dladdr((void *)rip, &at) && dladdr((void *)plat_crash_hook, &self) && at.dli_fbase == self.dli_fbase) {
+    if (crash_fn) {
+        static char mod[256];
+        uintptr_t base = 0, self = 0;
         PlatCrash c = {sig == SIGSEGV ? "access violation" : sig == SIGBUS ? "bus error"
                        : sig == SIGILL ? "illegal instruction" : "arithmetic exception",
-                       (uint32_t)sig, rip, rip - (uintptr_t)self.dli_fbase, -1, 0};
+                       (uint32_t)sig, rip, 0, -1, 0};
+        plat_module_at((uintptr_t)plat_crash_hook, NULL, 0, &self);
+        if (plat_module_at(rip, mod, sizeof mod, &base)) {
+            c.offset = rip - base;
+            if (base != self) c.module = mod;   // a driver or library: no handler of its own runs on Linux
+        } else {
+            c.module = "no module";
+        }
         if (sig == SIGSEGV || sig == SIGBUS)
             c.access = (err & 16) ? 8 : (err & 2) ? 1 : 0, c.addr = (uint64_t)(uintptr_t)si->si_addr;
+        const greg_t *g = u->uc_mcontext.gregs;
+        const greg_t r[17] = {g[REG_RAX], g[REG_RCX], g[REG_RDX], g[REG_RBX], g[REG_RSP], g[REG_RBP],
+                              g[REG_RSI], g[REG_RDI], g[REG_R8],  g[REG_R9],  g[REG_R10], g[REG_R11],
+                              g[REG_R12], g[REG_R13], g[REG_R14], g[REG_R15], g[REG_EFL]};
+        for (int i = 0; i < 17; i++) c.regs[i] = (uint64_t)r[i];
+        c.has_regs = 1;
+        // From the signal frame: backtrace walks through the kernel's trampoline into the interrupted frames.
+        c.frames[0] = rip;
+        c.nframes = 1;
+        uintptr_t bt[PLAT_CRASH_FRAMES];
+        int n = plat_backtrace(bt, PLAT_CRASH_FRAMES), from = n;
+        for (int i = 0; i < n; i++)
+            if (bt[i] == rip || bt[i] == rip + 1) { from = i + 1; break; }
+        for (int i = from; i < n && c.nframes < PLAT_CRASH_FRAMES; i++) c.frames[c.nframes++] = bt[i];
         crash_fn(&c);
     }
     signal(sig, SIG_DFL);   // returns into the faulting instruction, which faults again with the default action
+}
+
+static void abort_handler(int sig) {
+    (void)sig;
+    PlatCrash c = {"abort", 0, 0, 0, -1, 0};
+    c.nframes = plat_backtrace(c.frames, PLAT_CRASH_FRAMES);
+    if (crash_fn) crash_fn(&c);
+    signal(SIGABRT, SIG_DFL);
 }
 
 static void fault_install(void) {
@@ -985,6 +1054,7 @@ void plat_mem_fault_hook(int (*fn)(uint64_t addr)) {
 void plat_crash_hook(void (*fn)(const PlatCrash *c)) {
     crash_fn = fn;
     fault_install();
+    signal(SIGABRT, abort_handler);
 }
 
 void plat_reexec(void) {
@@ -1174,6 +1244,28 @@ int plat_temp_dir(char *out, size_t cap) {
 uintptr_t plat_exe_base(void) {
     Dl_info d;
     return dladdr((void *)plat_exe_base, &d) ? (uintptr_t)d.dli_fbase : 0;
+}
+
+// The executable is the object whose load address is plat_exe_base; its PT_GNU_EH_FRAME segment is .eh_frame_hdr.
+static int eh_hdr_of(struct dl_phdr_info *info, size_t size, void *data) {
+    (void)size;
+    const uint8_t **hdr = data;
+    uintptr_t base = plat_exe_base();
+    for (int i = 0; i < info->dlpi_phnum; i++)
+        if (info->dlpi_phdr[i].p_type == PT_LOAD && info->dlpi_phdr[i].p_offset == 0 &&
+            info->dlpi_addr + info->dlpi_phdr[i].p_vaddr == base) {
+            for (int k = 0; k < info->dlpi_phnum; k++)
+                if (info->dlpi_phdr[k].p_type == PT_GNU_EH_FRAME)
+                    *hdr = (const uint8_t *)(info->dlpi_addr + info->dlpi_phdr[k].p_vaddr);
+            return 1;
+        }
+    return 0;
+}
+
+size_t plat_exe_functions(void (*fn)(void *ctx, uint32_t lo, uint32_t hi), void *ctx) {
+    const uint8_t *hdr = NULL;
+    dl_iterate_phdr(eh_hdr_of, &hdr);
+    return hdr ? plat_eh_frame_functions(hdr, plat_exe_base(), fn, ctx) : 0;
 }
 
 int plat_module_of(uintptr_t addr, char *name, size_t cap, uintptr_t *base) {

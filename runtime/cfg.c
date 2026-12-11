@@ -33,25 +33,25 @@ static int save_ok = 1;                         // the last cfg_save_to wrote (o
 // Every name the runtime reads (and the patch sets in generated/), without the prefix. A file key outside this list is
 // logged as unknown. A new variable goes here too, or its ini key logs a harmless "unknown key" line.
 static const char *const known[] = {
-    "AB", "APP_POOL", "ASSUME_FOCUS", "ASTC", "ASTC_TIME", "ASYNC_PREEMPT", "AUDIO", "AUDIO_OFF", "AUDIO_PREFILL_MS",
+    "AA", "AB", "APP_POOL", "ASSUME_FOCUS", "ASTC", "ASTC_TIME", "ASYNC_PREEMPT", "AUDIO", "AUDIO_OFF", "AUDIO_PREFILL_MS",
     "BACKGROUND_WINDOW", "BIND_A", "BIND_B", "BIND_DOWN", "BIND_L", "BIND_LCLICK", "BIND_LEFT", "BIND_LSTICK_DOWN", "BIND_LSTICK_LEFT",
     "BIND_LSTICK_RIGHT", "BIND_LSTICK_UP", "BIND_MINUS",
     "BIND_PLUS", "BIND_R", "BIND_RCLICK", "BIND_RIGHT", "BIND_RSTICK_DOWN", "BIND_RSTICK_LEFT", "BIND_RSTICK_RIGHT", "BIND_RSTICK_UP",
     "BIND_SKIP", "BIND_STATS", "BIND_UP", "BIND_X", "BIND_Y",
-    "BIND_ZL", "BIND_ZR", "BLOCK_VIEWS_3D", "CALLCAP", "CALLCAP_FILES", "CALLCAP_MB", "CALLCAP_MS", "CAPTURE", "CLOTH_REALTIME", "CORE_DIAG", "CORE_FLOAT", "COPY_CACHE", "COPY_PAR", "COPY_PAR_MIN", "CRIT", "CRIT_OUT", "CUTSCENE_30", "DESC_TEMPLATE", "DEVICE_PROFILE", "DRAW_CALLERS", "DUMP", "DUMP_BUF", "DUMP_DIR", "DUMP_LOG", "DUMP_MESH", "DUMP_ONLY", "DUMP_PASS", "DUMP_PASS_ONLY", "DUMP_RAWF", "DUMP_SKIP_RUNS", "DUMP_TEX", "DUMP_UBO",
-    "EXEFS", "FEEDBACK", "FEEDBACK_SNAP", "FIX_C0", "FIX_ZERO", "FLIGHT", "FLIGHT_AT", "FLIGHT_CPU", "FLIGHT_DIR", "FLIGHT_EXIT", "FLIGHT_FRAMES",
-    "FLIGHT_SLOW_MS", "FNPROF", "FLIGHT_SPIKE_MS", "FLIGHT_THUMBS", "FPS60", "FPS_LIMIT", "FRAME_BOUND", "FRAME_GEN", "FRAME_GEN_TEST", "FRAME_GUARD","FREEZE_IDLE", "FREE_CORES", "FSR3", "FSR_BUILTIN", "FSR_JITTER", "FSR_MIP_BIAS", "FSR_VERSION", "GAME_TAA", "FULLSCREEN", "GAME_LANGS", "GATHER_BIAS", "GLOW_AUDIT", "GLOW_FULL", "GLOW_ORTHO", "GPL", "GPL_DRAW_BUILD", "GPU",
-    "GPU_INDEX", "GPU_NAME", "HIGHFPS_FIX", "HID_TRACE", "HUD_CENTER", "INPUT", "INPUT_RECORD", "INPUT_SCRIPT", "JOB_POLL", "LANG", "LIB_PREBUILD",
+    "BIND_ZL", "BIND_ZR", "BLOCK_VIEWS_3D", "CALLCAP", "CALLCAP_FILES", "CALLCAP_MB", "CALLCAP_MS", "CAPTURE", "CLOTH_REALTIME", "CORE_DIAG", "CORE_FLOAT", "COPY_CACHE", "COPY_PAR", "COPY_PAR_MIN", "CRASH_DUMP", "CRASH_TEST", "CRIT", "CRIT_OUT", "CUTSCENE_30", "DEBUG_CONSOLE", "DESC_TEMPLATE", "DEVICE_PROFILE", "DRAW_CALLERS", "DUMP", "DUMP_BUF", "DUMP_DIR", "DUMP_LOG", "DUMP_MESH", "DUMP_ONLY", "DUMP_PASS", "DUMP_PASS_ONLY", "DUMP_RAWF", "DUMP_SKIP_RUNS", "DUMP_TEX", "DUMP_UBO",
+    "EFFSPD_FIX", "EXEFS", "FEEDBACK", "FEEDBACK_SNAP", "FIX_C0", "FIX_ZERO", "FLIGHT", "FLIGHT_AT", "FLIGHT_CPU", "FLIGHT_DIR", "FLIGHT_EXIT", "FLIGHT_FRAMES",
+    "FLIGHT_SLOW_MS", "FNPROF", "FLIGHT_SPIKE_MS", "FLIGHT_THUMBS", "FPS60", "FPS_LIMIT", "FRAME_BOUND", "FRAME_GEN", "FRAME_GEN_TEST", "FRAME_GUARD","FREEZE_IDLE", "FREE_CORES", "FSR3", "FSR_BUILTIN", "FSR_DEBUG_VIEW", "FSR_JITTER", "FSR_MIP_BIAS", "FSR_REACTIVE", "FSR_SHARPNESS", "FSR_VERSION", "GAME_TAA", "FULLSCREEN", "GAME_LANGS", "GATHER_BIAS", "GLOW_AUDIT", "GLOW_FULL", "GLOW_ORTHO", "GPL", "GPL_DRAW_BUILD", "GPU",
+    "GPU_INDEX", "GPU_NAME", "HANG_DUMP", "HIGHFPS_FIX", "HID_TRACE", "HUD_CENTER", "INFLATE_CACHE", "INFLATE_STATS", "INPUT", "INPUT_RECORD", "INPUT_SCRIPT", "JIGGLE_GUARD", "JOB_POLL", "LANG", "LIB_PREBUILD",
     "LIB_PREBUILD_KEEP", "LIB_PREBUILD_THREADS", "LOCALE", "LOD_GUARD", "LSTICK_DEADZONE", "MEMORY", "MENU_LANG", "MENU_TEST",
-    "MENU_TEST_DIR", "MENU_TEST_SET", "MINIMAL_LAYOUT", "MIRROR_GAP", "MIRROR_LAZY", "MIRROR_STAGE", "MODS_BUILD", "MODS_DIR", "MODS_DISABLED", "MODS_ORDER", "MOTION", "MOUSE_SENS", "MOVIE_HOST", "MOVIE_PACE",
+    "MENU_TEST_DIR", "MENU_TEST_SET", "MINIMAL_LAYOUT", "MIRROR_GAP", "MIRROR_LAZY", "MIRROR_STAGE", "MIRROR_WB", "MODS_BUILD", "MODS_DIR", "MODS_DISABLED", "MODS_ORDER", "MOTION", "MOUSE_SENS", "MOVIE_HOST", "MOVIE_PACE",
     "ONE_PER_CORE", "ONLY_PROG", "OPERATION_MODE", "NO_GAME_SHARPEN", "OQ_GPU", "OQ_VISIBLE", "OUTPUT_RES", "PACE", "PAD_LAYOUT", "PATCH_OUTPUT", "PATCH_SCENE", "PERF_OVERLAY", "PERF_SLOW_MS", "PICTURE_FIT", "PIPELINE_CACHE", "PIPE_MEMO", "PIPE_PREBUILD", "PIPE_SKIP", "PIPE_SYNC", "PIPE_WAIT",
     "POWER_THROTTLING", "PREWARM_XLATE", "PROBE_MOVIE", "PROBE_MOVIE_SHOT", "PROFILE", "PROFILE_CHAINS", "PROFILE_DIR", "PROFILE_FRAMES",
-    "PROFILE_MAIN", "PROFILE_RENDER", "PROG_COPY", "PROMPTS", "PULSE_FIX", "PUSH_SKIP", "PUSH_STAGE", "QTE_FIX", "QTE_GRADE_BY_RING", "QUAD_SPLIT", "RDOC", "RDOC_DIR", "RDOC_DLL", "REALTIME", "REC_END", "REEXEC",
+    "PROFILE_MAIN", "PROFILE_RENDER", "PROG_COPY", "PROMPTS", "PULSE_FIX", "PUSH_SKIP", "PUSH_STAGE", "QTE_FIX", "QTE_GRADE_BY_RING", "RDOC", "RDOC_DIR", "RDOC_DLL", "REALTIME", "REC_END", "REEXEC",
     "RENDER_SCALE", "REPLAY_ASYNC", "RES_BUFFER",
     "REPLAY_CHECK", "RESOLVE_CHECK", "ROMFS", "ROMFS_INDEX", "ROMFS_MMAP", "ROMFS_MODS", "ROMFS_PATCHES",
-    "ROMFS_PROOF_DIR", "ROMFS_VERIFY", "RSTICK_DEADZONE", "RUMBLE", "RUMBLE_CURVE", "RUMBLE_STRENGTH", "RUMBLE_TRIGGERS", "SEA_TOP", "SHADER_CACHE",
+    "ROMFS_PROOF_DIR", "ROMFS_VERIFY", "RSTICK_DEADZONE", "RUMBLE", "RUMBLE_CURVE", "RUMBLE_STRENGTH", "RUMBLE_TRIGGERS", "SEA_TOP", "SHADER_CACHE", "SHADOW", "SHADOW_CAPTURE",
     "SHADER_MEMO", "SHARED_FONTS", "SHARPNESS", "SHOTS", "SHOTS_DIR", "SHOTS_FULL", "SNAP_SYNC", "SPEED_PROBE", "SPIN", "SPIN_HANDOFF_US", "SPLIT_DRAWS", "SUBMIT_WAIT", "SPLIT_US", "STG_LAZY", "STICK_DEADZONE", "STOP_FRAME", "SWKBD_ANSWER",
-    "SWKBD_TEST", "TEST_PAD", "TEST_PREPARE_SHADERS", "TEX_ALIAS", "TEX_ASYNC", "TEX_MEMO", "TIMER_1MS", "TRACE", "UBO_SNAPSHOT", "UPSCALER", "VK_DYN_A2C", "VK_DYN_VERTEX", "VK_NO_FLOAT64",
+    "SWKBD_TEST", "TEST_PAD", "TEST_PREPARE_SHADERS", "TEX_ALIAS", "TEX_ASYNC", "TEX_MEMO", "TIMER_1MS", "TRACE", "UBO_SNAPSHOT", "UPSCALER", "VARYING_REPAIR", "VK_DYN_A2C", "VK_DYN_VERTEX", "VK_NO_FLOAT64",
     "VK_HIDE_EXT", "VK_PRESENT", "VK_RECORDER", "VK_SSBO_ALIGN", "VK_SUBGROUP", "VK_SUBGROUP_PIN", "VK_VALIDATION", "VOLUME", "VRAM_HEADROOM", "VRAM_LIMIT", "VS_OUTS",
     "WAIT_SPIN_US", "WALK_KEY", "WALK_SCALE", "WINDOW_SIZE", "XLATE", "XLATE_ID", "XLATE_PROCS", "ZLIB_CHECK", "ZLIB_NATIVE", "ZSTD_CHECK", "ZSTD_NATIVE",
 };
@@ -59,11 +59,12 @@ static const char *const known[] = {
 // The xc2.ini section a key cfg_set may write goes to when the file lacks it (xc2.ini.example's sections).
 static const struct { const char *key, *section; } sections[] = {
     {"FPS_LIMIT", "frame rate"}, {"FPS60", "frame rate"}, {"CUTSCENE_30", "frame rate"},
-    {"REALTIME", "frame rate"}, {"CLOTH_REALTIME", "frame rate"}, {"HIGHFPS_FIX", "frame rate"},
+    {"REALTIME", "frame rate"}, {"CLOTH_REALTIME", "frame rate"}, {"HIGHFPS_FIX", "frame rate"}, {"JIGGLE_GUARD", "frame rate"},
     {"FULLSCREEN", "display"}, {"WINDOW_SIZE", "display"}, {"PERF_OVERLAY", "display"}, {"VK_PRESENT", "display"},
     {"GPU_INDEX", "display"}, {"OUTPUT_RES", "display"}, {"HUD_CENTER", "display"}, {"RENDER_SCALE", "display"}, {"UPSCALER", "display"},
-    {"GAME_TAA", "display"}, {"NO_GAME_SHARPEN", "display"}, {"SHARPNESS", "display"}, {"PICTURE_FIT", "display"},
-    {"FSR3", "display"}, {"FSR_VERSION", "display"},
+    {"GAME_TAA", "display"}, {"NO_GAME_SHARPEN", "display"}, {"AA", "display"}, {"SHARPNESS", "display"},
+    {"PICTURE_FIT", "display"},
+    {"FSR3", "display"}, {"FSR_VERSION", "display"}, {"FSR_SHARPNESS", "display"},
     {"FRAME_GEN", "display"},
     {"DEVICE_PROFILE", "display"},
     {"MODS_DIR", "mods"}, {"MODS_ORDER", "mods"}, {"MODS_DISABLED", "mods"}, {"MODS_BUILD", "mods"},
@@ -85,9 +86,10 @@ static const struct { const char *key, *section; } sections[] = {
     {"PREWARM_XLATE", "performance"}, {"GPL", "performance"}, {"ASTC", "performance"}, {"MEMORY", "performance"},
     {"TEX_ALIAS", "performance"}, {"LOD_GUARD", "performance"}, {"FEEDBACK_SNAP", "performance"}, {"FIX_C0", "performance"}, {"FIX_ZERO", "performance"},
     {"BIND_SKIP", "performance"}, {"SHADER_MEMO", "performance"}, {"PIPE_MEMO", "performance"}, {"TEX_MEMO", "performance"}, {"DESC_TEMPLATE", "performance"},
-    {"PUSH_SKIP", "performance"}, {"SPLIT_DRAWS", "performance"}, {"SPLIT_US", "performance"}, {"QUAD_SPLIT", "performance"}, {"VK_VALIDATION", "performance"},
+    {"PUSH_SKIP", "performance"}, {"SPLIT_DRAWS", "performance"}, {"SPLIT_US", "performance"}, {"VK_VALIDATION", "performance"},
     {"VK_DYN_VERTEX", "performance"}, {"VK_DYN_A2C", "performance"}, {"VK_SUBGROUP_PIN", "performance"},
-    {"TRACE", "diagnostics"}, {"FLIGHT", "diagnostics"}, {"FLIGHT_SPIKE_MS", "diagnostics"},
+    {"VARYING_REPAIR", "performance"},
+    {"TRACE", "diagnostics"}, {"FLIGHT", "diagnostics"}, {"FLIGHT_SPIKE_MS", "diagnostics"}, {"DEBUG_CONSOLE", "diagnostics"},
 };
 
 // The settings the menu shows: the value in effect when the key is unset, and what the key accepts. The only place a
@@ -102,16 +104,17 @@ static const CfgMeta metas[] = {
     {"PERF_OVERLAY", "off", "off|fps|full", LIVE},
     {"OUTPUT_RES", "1280x720", NULL, RESTART}, {"RENDER_SCALE", "game", "game|50|67|75|100", RESTART},
     {"HUD_CENTER", "1", "0|1", RESTART},
-    {"GAME_TAA", "1", "0|1", RESTART}, {"NO_GAME_SHARPEN", "0", "0|1", RESTART},
+    {"GAME_TAA", "1", "0|1", RESTART}, {"NO_GAME_SHARPEN", "0", "0|1", RESTART}, {"AA", "off", "off|fxaa|smaa", LIVE},
     {"UPSCALER", "fsr", "fsr|bilinear", LIVE}, {"SHARPNESS", "80", "0..100", LIVE},
     {"PICTURE_FIT", "keep", "keep|stretch", LIVE}, {"FSR3", "0", "0|1", LIVE},
-    {"FSR_VERSION", "auto", "auto|4|3", LIVE}, {"FRAME_GEN", "0", "0|1", LIVE},
+    {"FSR_VERSION", "auto", "auto|4|3", LIVE}, {"FSR_SHARPNESS", "0", "0..100", LIVE}, {"FRAME_GEN", "0", "0|1", LIVE},
     {"DEVICE_PROFILE", "auto", "auto|desktop|deck", RESTART},
     // Game
     {"FPS_LIMIT", "120", "30|40|45|60|90|120|144|display", LIVE}, {"FPS60", "1", "0|1", LIVE},
     {"CUTSCENE_30", "1", "1|mixed|0", RESTART},
     {"REALTIME", "1", "0|1", RESTART}, {"CLOTH_REALTIME", "1", "0|1", RESTART},
     {"HIGHFPS_FIX", "1", "0|1", RESTART},
+    {"JIGGLE_GUARD", "1", "0|1", RESTART},   // jiggle_guard.c: runaway hair and cloth back on their pose (issue 229)
     {"LANG", "", "ja|en-US|fr|de|it|es|zh-CN|ko|zh-TW|en-GB|fr-CA|es-419", RESTART},
     {"MENU_LANG", "", "zh-Hans|zh-Hant|en", LIVE},
     {"OPERATION_MODE", "docked", "docked|handheld", RESTART},
@@ -139,6 +142,7 @@ static const CfgMeta metas[] = {
     {"STG_LAZY", "1", "0|1", RESTART},
     {"TEX_ALIAS", "1", "0|1", RESTART}, {"ZSTD_NATIVE", "1", "0|1", RESTART}, {"ZSTD_CHECK", "0", "0|1", RESTART},
     {"ZLIB_NATIVE", "1", "0|1", RESTART}, {"ZLIB_CHECK", "0", "0|1", RESTART},
+    {"INFLATE_CACHE", "0", "0|1", RESTART}, {"INFLATE_STATS", "0", "0|1", RESTART},
     // render fixes. FEEDBACK_SNAP has no fixed default: unset it is 0 on NVIDIA GPUs and 1 elsewhere (vk_exec_draw.c
     // snap_setting), so its consumer reads cfg_get, not cfg_int.
     {"LOD_GUARD", "1", "0|1", RESTART}, {"FEEDBACK_SNAP", "", "0|1|2", RESTART}, {"SUBMIT_WAIT", "0", "0|1", RESTART}, {"FRAME_GUARD", "auto", "auto|0|1", RESTART}, {"FIX_C0", "1", "0|1", RESTART}, {"FIX_ZERO", "1", "0|1", RESTART},
@@ -149,18 +153,21 @@ static const CfgMeta metas[] = {
     {"FRAME_GEN_TEST", "0", "0|1", RESTART},         // test: the generated picture over half of the game's
     {"FSR_BUILTIN", "0", "0|1", RESTART},            // test: the built-in FSR although AMD's library is there (vk_fsr3.c)
     {"FSR_MIP_BIAS", "2", "0|1|2", LIVE},            // test: the sharper mip levels FSR gets (vk_fsr3.c mip_bias)
+    {"FSR_DEBUG_VIEW", "0", "0|1", RESTART},         // diagnostic: FSR's debug views in place of its output (vk_fsr3.c)
+    {"FSR_REACTIVE", "1", "0|1", LIVE},              // test: FSR gets the game's reactivity mask (vk_fsr3.c vk_fsr3_note)
     {"CAPTURE", "0", "0..1000000000", RESTART},      // diagnostic: measures the guest memory one frame reads (vk_capture.c)
     {"PUSH_SKIP", "1", "0|1", RESTART}, {"SPLIT_DRAWS", "64", "0..1000", RESTART},
     {"SPLIT_US", "1000", "0..20000", RESTART},
-    {"QUAD_SPLIT", "0", "0..64", RESTART},
     // Vulkan
     {"VK_VALIDATION", "0", "0|1", RESTART}, {"VK_DYN_VERTEX", "", "0|1", RESTART},
     {"VK_DYN_A2C", "", "0|1", RESTART},
     {"VK_SUBGROUP_PIN", "1", "0|1", RESTART},
+    {"VARYING_REPAIR", "1", "0|1", RESTART},   // cloud-sea interpolation repair (vk_varying.c), where the GPU can
     // diagnostics
     {"TRACE", "", NULL, RESTART}, {"FLIGHT", "0", "0|1", RESTART}, {"FLIGHT_SPIKE_MS", "100", "0..60000", RESTART},
     {"HID_TRACE", "0", "0|1", RESTART},
     {"INPUT_RECORD", "", NULL, RESTART},
+    {"DEBUG_CONSOLE", "", NULL, RESTART},   // dbgcon.c: the folder of its cmd.txt and out.txt
 };
 
 static int is_known(const char *key) {

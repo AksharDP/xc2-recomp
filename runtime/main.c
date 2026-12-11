@@ -9,14 +9,14 @@
 //     --probe-astc      the compute ASTC decoder against astc_decode_ldr; needs no game files
 //     --probe-movie     host VP9 movie::Decoder on one RomFS movie; skips without game data
 //     --boot            run the game to the first NVN call
-//     --seconds S       run the game (implies --boot's start-up) until the world clock (game time since the loaded
-//                       save's first frame) passed S seconds, then exit 0 at that present
+//     --seconds S       run the game (implies --boot's start-up) until the world clock (game time since the first
+//                       present, including title and loading) passed S seconds, then exit 0 at that present
 //     --shot PNG        with --seconds: save that frame; env XC2_GPU=null|vulkan selects the back end
 //     (no mode)         run the game
 //
 // Also here: the runtime services the generated code calls besides rt_dispatch and rt_svc (rt_brk, rt_udf,
-// rt_ticks, the function profiler hook), logging, SHA-256, and the crash reporter (a vectored exception handler that
-// names the lifted function, the guest registers and the guest frame-pointer chain).
+// rt_ticks, the function profiler hook), logging, SHA-256, and the Windows diagnostics around the crash reporter
+// (crash.c): the XC2_WATCH write watchpoint and the log line for a fault in another module.
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -45,25 +45,35 @@ unsigned rt_trace;
 // Log file. A game run whose stderr is not a file already (started from Explorer, a shortcut or a console) also
 // writes its log to logs\xc2.log next to xc2.exe, so a player has one to attach to a report; run_game.py and
 // `2> file` keep their own file. Each start moves the earlier logs to xc2.1.log .. xc2.4.log. A file stops at 64 MiB
-// (XC2_TRACE can write that much). Lines from before log_open wait in a static buffer: mem_init runs first so that
-// nothing else lands in the guest address space, and an earlier open would put the CRT's heap there.
+// (XC2_TRACE can write that much). Lines from before log_open wait in the head copy below: mem_init runs first so
+// that nothing else lands in the guest address space, and an earlier open would put the CRT's heap there.
+// Whatever the file gets, the first LOG_HEAD and the last LOG_TAIL bytes of the run stay in memory too, for the crash
+// report (crash.c), which writes them into its own file: a crash past the cap, or in a run logging to stderr only,
+// still has the start-up lines (settings, GPU, mods) and what led up to it.
 #define LOG_KEEP 5
 #define LOG_CAP (64ull << 20)
+#define LOG_HEAD (64u << 10)
+#define LOG_TAIL (256u << 10)
 enum { LOG_EARLY, LOG_FILE, LOG_OFF };
 static int g_log_state;
 static PlatAppend *g_log_file;
 static char g_log_path[PLAT_PATH_MAX * 3];
-static char g_log_early[32768];
-static size_t g_log_early_n;
+static char g_log_head[LOG_HEAD], g_log_tail[LOG_TAIL];
+static uint64_t g_log_total;   // bytes logged by the run, file or not
 static uint64_t g_log_bytes;
 
 void rt_log_raw(const char *p, size_t n) {
     fwrite(p, 1, n, stderr);
+    uint64_t at = __atomic_fetch_add(&g_log_total, n, __ATOMIC_RELAXED);
+    if (at < LOG_HEAD) memcpy(g_log_head + at, p, n < LOG_HEAD - at ? n : LOG_HEAD - at);
+    size_t skip = n > LOG_TAIL ? n - LOG_TAIL : 0;   // a write longer than the ring keeps its end
+    for (size_t i = skip; i < n;) {
+        size_t pos = (size_t)((at + i) % LOG_TAIL), k = n - i < LOG_TAIL - pos ? n - i : LOG_TAIL - pos;
+        memcpy(g_log_tail + pos, p + i, k);
+        i += k;
+    }
     int state = __atomic_load_n(&g_log_state, __ATOMIC_ACQUIRE);
-    if (state == LOG_EARLY) {
-        size_t at = __atomic_fetch_add(&g_log_early_n, n, __ATOMIC_RELAXED);
-        if (at + n <= sizeof g_log_early) memcpy(g_log_early + at, p, n);
-    } else if (state == LOG_FILE) {
+    if (state == LOG_FILE) {
         uint64_t at = __atomic_fetch_add(&g_log_bytes, n, __ATOMIC_RELAXED);
         if (at + n <= LOG_CAP) {
             plat_append_write(g_log_file, p, n);
@@ -103,6 +113,21 @@ const char *rt_log_path(void) {
     return __atomic_load_n(&g_log_state, __ATOMIC_ACQUIRE) == LOG_FILE ? g_log_path : NULL;
 }
 
+// Writers keep going meanwhile, so the tail's oldest bytes may already be the next lap's: the report says the copy is
+// taken live.
+uint64_t rt_log_copy(char *head, size_t head_cap, size_t *head_n, char *tail, size_t tail_cap, size_t *tail_n) {
+    uint64_t total = __atomic_load_n(&g_log_total, __ATOMIC_ACQUIRE);
+    size_t h = total < LOG_HEAD ? (size_t)total : LOG_HEAD;
+    if (h > head_cap) h = head_cap;
+    memcpy(head, g_log_head, h);
+    *head_n = h;
+    size_t t = total < LOG_TAIL ? (size_t)total : LOG_TAIL;
+    if (t > tail_cap) t = tail_cap;
+    for (size_t i = 0; i < t; i++) tail[i] = g_log_tail[(size_t)((total - t + i) % LOG_TAIL)];
+    *tail_n = t;
+    return total;
+}
+
 // Opens the log file for a game run (game = 1) and writes the buffered lines to it; anything else drops them. Runs on
 // the main thread before the boot starts other threads.
 static void log_open(int game) {
@@ -129,9 +154,9 @@ static void log_open(int game) {
         __atomic_store_n(&g_log_state, LOG_OFF, __ATOMIC_RELEASE);
         return;
     }
-    size_t n = __atomic_load_n(&g_log_early_n, __ATOMIC_RELAXED);
-    if (n > sizeof g_log_early) n = sizeof g_log_early;
-    plat_append_write(g_log_file, g_log_early, n);
+    uint64_t total = __atomic_load_n(&g_log_total, __ATOMIC_RELAXED);
+    size_t n = total < LOG_HEAD ? (size_t)total : LOG_HEAD;
+    plat_append_write(g_log_file, g_log_head, n);
     g_log_bytes = n;
     __atomic_store_n(&g_log_state, LOG_FILE, __ATOMIC_RELEASE);
     rt_log("log: %s", g_log_path);
@@ -163,13 +188,31 @@ const RtConfig *rt_config(void) { return &cfg; }
 // ---- runtime services the generated code calls (cpu.h)
 // g_fnprof and fnprof_hit: fnprof.c (XC2_FNPROF)
 
+// The guest's frame-pointer chain from x29: the return address of each frame, up to max of them. The lifted code keeps
+// x29 in a local and writes it back to c->x[29] before each call, so after a call the chain starts at the current
+// function's frame; otherwise c->x[29] may still be the caller's and the first frame is missed.
+static void log_guest_frames(const Cpu *c, int max) {
+    char d[160];
+    uint64_t fp = c->x[29];
+    for (int n = 0; n < max && fp && !(fp & 7) && plat_mem_readable(fp, 16); n++) {
+        uint64_t next = LD64(fp), lr = LD64(fp + 8);
+        rt_logf("  guest frame %2d: %s\n", n, ldr_describe(lr, d, sizeof d));
+        if (next <= fp || next - fp > (64u << 20)) break;
+        fp = next;
+    }
+}
+
+// brk and udf end the game's own assertion handlers (main+0x698428 prints "Failed assertion at" and stops on a udf).
+// Its lr is the handler's last print call, so only the frames name the code that failed the check.
 void rt_brk(Cpu *c, uint32_t imm, uint64_t pc) {
     char at[128], lr[128];
+    log_guest_frames(c, 32);
     rt_fatal("brk #%#x at %s (lr %s)", imm, ldr_describe(pc, at, sizeof at), ldr_describe(c->x[30], lr, sizeof lr));
 }
 
 void rt_udf(Cpu *c, uint64_t pc) {
     char at[128], lr[128];
+    log_guest_frames(c, 32);
     rt_fatal("undefined instruction at %s (lr %s)", ldr_describe(pc, at, sizeof at),
              ldr_describe(c->x[30], lr, sizeof lr));
 }
@@ -181,42 +224,10 @@ __attribute__((constructor)) static void tick_scale_init(void) { tick_scale = pl
 
 uint64_t rt_ticks(void) { return plat_scaled(tick_scale, plat_counter()); }
 
-// ---- crash reporter
-typedef struct { uintptr_t host; uint64_t guest; } FnRev;
-static FnRev *fn_rev;
-static uint64_t fn_rev_n;
-
-static int by_host(const void *a, const void *b) {
-    uintptr_t x = ((const FnRev *)a)->host, y = ((const FnRev *)b)->host;
-    return x < y ? -1 : x > y;
-}
-
-// The lifted function that contains a host code address, by the nearest function start below it.
-static uint64_t lifted_function(uintptr_t rip) {
-    if (!fn_rev) {
-        static RtModule mods[MAX_MODULES];
-        int n = rt_linked_modules(mods, MAX_MODULES);
-        uint64_t total = 0;
-        for (int i = 0; i < n; i++) total += mods[i].count;
-        fn_rev = malloc((total ? total : 1) * sizeof *fn_rev);
-        if (!fn_rev) return 0;
-        for (int i = 0; i < n; i++)
-            for (uint64_t k = 0; k < mods[i].count; k++)
-                fn_rev[fn_rev_n++] = (FnRev){(uintptr_t)mods[i].fns[k], mods[i].addrs[k]};
-        qsort(fn_rev, fn_rev_n, sizeof *fn_rev, by_host);
-    }
-    uint64_t lo = 0, hi = fn_rev_n;
-    while (lo < hi) {
-        uint64_t mid = (lo + hi) / 2;
-        if (fn_rev[mid].host <= rip) lo = mid + 1;
-        else hi = mid;
-    }
-    return lo ? fn_rev[lo - 1].guest : 0;
-}
-
-static int readable(uint64_t a, uint64_t n) { return plat_mem_readable(a, n); }
-
+// ---- Windows diagnostics (the crash reporter is crash.c)
 #ifdef _WIN32
+#define lifted_function crash_lifted_function
+
 // XC2_WATCH=<hex guest address>: a debugging write watchpoint. A thread makes the page read-only once it is committed;
 // the first writes to it are logged with the lifted function and guest call chain, the page is made writable for the
 // writer, and the thread arms it again 50 ms later (16 hits at most).
@@ -258,13 +269,7 @@ static int watch_hit(EXCEPTION_POINTERS *ep) {
     Cpu *c = kern_cpu();
     if (c) {
         rt_logf("  lr %s\n", ldr_describe(c->x[30], d, sizeof d));
-        uint64_t fp = c->x[29];
-        for (int n = 0; n < 12 && fp && !(fp & 7) && readable(fp, 16); n++) {
-            uint64_t next = LD64(fp), lr = LD64(fp + 8);
-            rt_logf("  guest frame %2d: %s\n", n, ldr_describe(lr, d, sizeof d));
-            if (next <= fp || next - fp > (64u << 20)) break;
-            fp = next;
-        }
+        log_guest_frames(c, 12);
     }
     fflush(stderr);
     InterlockedIncrement(&watch_hits);
@@ -337,39 +342,6 @@ static LONG CALLBACK diag_handler(EXCEPTION_POINTERS *ep) {
     return EXCEPTION_CONTINUE_SEARCH;
 }
 #endif
-
-static void crash_handler(const PlatCrash *x) {
-    static volatile int32_t busy;
-    if (plat_xchg32(&busy, 1)) plat_exit(71);
-    char d[160];
-    uintptr_t rip = x->rip;
-    rt_logf("FATAL: %s (%#x) at host %p (xc2+%#llx)", x->what, x->code, (void *)rip, (unsigned long long)x->offset);
-    if (x->access >= 0)
-        rt_logf(", %s address %#llx", x->access == 1 ? "writing" : x->access == 8 ? "executing" : "reading",
-                (unsigned long long)x->addr);
-    rt_log_raw("\n", 1);
-    uint64_t f = lifted_function(rip);
-    if (f) rt_logf("  in lifted function f_%llx = %s\n", (unsigned long long)f, ldr_describe(f, d, sizeof d));
-    Cpu *c = kern_cpu();
-    if (c) {
-        for (int i = 0; i < 31; i++)
-            rt_logf("  x%-2d %016llx%s", i, (unsigned long long)c->x[i], i % 4 == 3 ? "\n" : "");
-        const char *hf = hostfn_name(c->pc);   // a crash inside a host function: c->pc is its synthetic address
-        rt_logf("  sp  %016llx\n  pc  %016llx%s%s  lr %s\n", (unsigned long long)c->sp, (unsigned long long)c->pc,
-                hf ? " host function " : "", hf ? hf : "", ldr_describe(c->x[30], d, sizeof d));
-        uint64_t fp = c->x[29];
-        for (int n = 0; n < 32 && fp && !(fp & 7) && readable(fp, 16); n++) {
-            uint64_t next = LD64(fp), lr = LD64(fp + 8);
-            rt_logf("  guest frame %2d: %s\n", n, ldr_describe(lr, d, sizeof d));
-            if (next <= fp || next - fp > (64u << 20)) break;
-            fp = next;
-        }
-    } else {
-        rt_logf("  not on a guest thread\n");
-    }
-    fflush(stderr);
-    plat_exit(71);
-}
 
 // ---- self-test: layout, dispatch table, host-function registry, without game files
 static int failures;
@@ -505,6 +477,29 @@ static void check_memory(void) {
     printf("memory: heap, physical memory, stack move, QueryMemory, GetInfo: %s\n", failures > before ? "FAIL" : "ok");
 }
 
+// The executable's unwind table (plat_exe_functions, which kernel.c's preemption check reads): ascending, apart, and one
+// range holds this function.
+typedef struct { uint32_t at, last; uint64_t n, holding, bad; } FnScan;
+
+static void fn_scan(void *ctx, uint32_t lo, uint32_t hi) {
+    FnScan *s = ctx;
+    s->bad += hi <= lo || (s->n && lo < s->last);
+    s->holding += lo <= s->at && s->at < hi;
+    s->last = hi;
+    s->n++;
+}
+
+static int selftest(void);
+
+static void check_unwind_table(void) {
+    FnScan s = {.at = (uint32_t)((uintptr_t)selftest - plat_exe_base())};
+    size_t n = plat_exe_functions(fn_scan, &s);
+    CHECK(n > 1000 && n == s.n && !s.bad && s.holding == 1,
+          "unwind table: %zu functions, %llu out of order, %llu hold selftest", n, (unsigned long long)s.bad,
+          (unsigned long long)s.holding);
+    printf("unwind table: %zu functions\n", n);
+}
+
 static int selftest(void) {
     static RtModule mods[MAX_MODULES];
     int n = rt_linked_modules(mods, MAX_MODULES);
@@ -549,6 +544,7 @@ static int selftest(void) {
     mem_kernel_free(k1, 0x200);
     CHECK(mem_kernel_alloc(0x200, 16) == k1, "a freed kernel-region block is not reused");
     check_memory();
+    check_unwind_table();
 
     float used, total, proc;
     plat_mem_info(&used, &total, &proc);
@@ -561,7 +557,7 @@ static int usage(const char *argv0) {
     fprintf(stderr, "usage: %s [--exefs DIR] [--romfs DIR] [--profile DIR] [--selftest | --probe-loader | "
                     "--probe-cfg | --probe-kernel | --probe-ipc | --probe-services | --probe-fs | --probe-gfx-abi | "
                     "--probe-nvn | --probe-nvn-tex | --probe-window | --probe-shader | --probe-vkmem | "
-                    "--probe-vkexec | --probe-astc | --probe-fsr | --probe-movie | --probe-mods | --prepare-shaders | --warm-shaders | --boot |--seconds S [--shot PNG]]\n", argv0);
+                    "--probe-vkexec | --probe-draw-stats | --probe-astc | --probe-fsr | --probe-movie | --probe-mods | --prepare-shaders | --warm-shaders | --boot |--seconds S [--shot PNG]]\n", argv0);
     return 2;
 }
 
@@ -637,7 +633,7 @@ int main(int argc, char **argv) {
         CloseHandle(CreateThread(NULL, 0, watch_thread, NULL, 0, NULL));
     }
 #endif
-    plat_crash_hook(crash_handler);
+    crash_init();
 #ifdef _WIN32
     AddVectoredExceptionHandler(0, diag_handler);
 #endif
@@ -649,7 +645,11 @@ int main(int argc, char **argv) {
     // XC2_POWER_THROTTLING=1 leaves Windows free to put the game in EcoQoS while its window is behind another, as test
     // runs (XC2_BACKGROUND_WINDOW) and a game left running behind a browser are.
     if (!cfg_bool("XC2_POWER_THROTTLING") && !plat_no_power_throttling()) rt_log("cpu: power throttling opt-out refused");
-    cfg = (RtConfig){.exefs = rt_default_exefs, .romfs = rt_default_romfs, .profile = rt_default_profile,
+    // The level the game was built for (cpu_level.h): a frame-rate report from a v2 build is one without hardware
+    // FMA, whose fused multiply-adds run in software (runtime/fma.c).
+    rt_log("cpu: build x86-64-v%d, processor x86-64-v%d%s", XC2_CPU_LEVEL, cpu_level_host(),
+           XC2_CPU_LEVEL < 3 ? " (no FMA instructions: fused multiply-adds run in software)" : "");
+    cfg =(RtConfig){.exefs = rt_default_exefs, .romfs = rt_default_romfs, .profile = rt_default_profile,
                      .gpu = cfg_get("XC2_GPU")};
     portable_paths(&cfg);   // command-line paths below still win
     if (cfg.gpu && strcmp(cfg.gpu, "null") && strcmp(cfg.gpu, "vulkan")) {
@@ -705,6 +705,7 @@ int main(int argc, char **argv) {
     if (!strcmp(mode, "--probe-shader")) return probe_shader();
     if (!strcmp(mode, "--probe-vkmem")) return probe_vkmem();
     if (!strcmp(mode, "--probe-vkexec")) return probe_vkexec();
+    if (!strcmp(mode, "--probe-draw-stats")) return probe_draw_stats();
     if (!strcmp(mode, "--probe-astc")) return probe_astc();
     if (!strcmp(mode, "--probe-vkdevice")) return probe_vkdevice();
     if (!strcmp(mode, "--probe-fsr")) return probe_fsr();

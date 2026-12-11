@@ -425,6 +425,8 @@ int vk_ffx_up_dispatch(VkCommandBuffer cb, const VkFfxUpscale *f) {
     d.depth = res(f->depth, VK_FORMAT_R32_SFLOAT, f->w, f->h, FFX_RESOURCE_STATE_COMPUTE_READ, L"FSR3_Depth");
     d.motionVectors = res(f->motion, VK_FORMAT_R16G16B16A16_SFLOAT, f->w, f->h, FFX_RESOURCE_STATE_COMPUTE_READ, L"FSR3_Motion");
     d.output = res(f->out, VK_FORMAT_R16G16B16A16_SFLOAT, f->ow, f->oh, FFX_RESOURCE_STATE_UNORDERED_ACCESS, L"FSR3_Output");
+    if (f->reactive)
+        d.reactive = res(f->reactive, VK_FORMAT_R8_UNORM, f->w, f->h, FFX_RESOURCE_STATE_COMPUTE_READ, L"FSR3_InputReactiveMap");
     d.dilatedDepth = U.iface.fpGetResource(&U.iface, U.shared[0]);
     d.dilatedMotionVectors = U.iface.fpGetResource(&U.iface, U.shared[1]);
     d.reconstructedPrevNearestDepth = U.iface.fpGetResource(&U.iface, U.shared[2]);
@@ -439,6 +441,9 @@ int vk_ffx_up_dispatch(VkCommandBuffer cb, const VkFfxUpscale *f) {
     d.cameraFar = f->far_z;
     d.cameraFovAngleVertical = f->fov;
     d.viewSpaceToMetersFactor = 1.0f;
+    d.enableSharpening = f->sharpness > 0.0f;
+    d.sharpness = f->sharpness;
+    d.flags = f->debug_view ? FFX_FSR3UPSCALER_DISPATCH_DRAW_DEBUG_VIEW : 0;
     FfxErrorCode e = ffxFsr3UpscalerContextDispatch(&U.ctx, &d);
     if (e != FFX_OK) rt_log("vk: FSR: the built-in upscale failed (%#x)", (unsigned)e);
     return e == FFX_OK;
@@ -662,8 +667,9 @@ VkImage vk_ffx_fg_record(VkCommandBuffer cb, const VkFsrFrame *fr, VkImage win, 
     pd.cameraFar = fr->far_z;
     pd.viewSpaceToMetersFactor = 1.0f;
     pd.cameraFovAngleVertical = fr->fov;
-    pd.depth = res(fr->depth, VK_FORMAT_R32_SFLOAT, fr->rw, fr->rh, FFX_RESOURCE_STATE_COMPUTE_READ, L"FG_Depth");
-    pd.motionVectors = res(fr->motion, VK_FORMAT_R16G16B16A16_SFLOAT, fr->rw, fr->rh, FFX_RESOURCE_STATE_COMPUTE_READ, L"FG_Motion");
+    // the images as they are; the frame sits in their top left corner (renderSize)
+    pd.depth = res(fr->depth, VK_FORMAT_R32_SFLOAT, fr->w, fr->h, FFX_RESOURCE_STATE_COMPUTE_READ, L"FG_Depth");
+    pd.motionVectors = res(fr->motion, VK_FORMAT_R16G16B16A16_SFLOAT, fr->w, fr->h, FFX_RESOURCE_STATE_COMPUTE_READ, L"FG_Motion");
     pd.frameID = ++G.frame_id;
     pd.dilatedDepth = shared(R_DILATED_DEPTH + G.toggle);
     pd.dilatedMotionVectors = shared(R_DILATED_MV + G.toggle);

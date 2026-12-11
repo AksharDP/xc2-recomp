@@ -23,6 +23,20 @@ void rt_logf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void rt_vlogf(const char *fmt, va_list ap);
 void rt_log_raw(const char *p, size_t n);
 const char *rt_log_path(void);                  // the log file, NULL when this run writes none
+// Copies of what the log got, kept in memory for the crash report (crash.c) whatever the file's cap: the first
+// head_cap bytes of the run and the last tail_cap; returns the bytes the run logged in all.
+uint64_t rt_log_copy(char *head, size_t head_cap, size_t *head_n, char *tail, size_t tail_cap, size_t *tail_n);
+
+// ---- crash reports (crash.c)
+// A crash (crash_handler) or a fatal error (rt_fatal) writes a report to the log and to logs/crash-<time>.txt next to
+// xc2.exe: the fault, the host and guest registers and stacks, the memory around them, every guest thread, the GPU
+// and the machine, then the log's last and first lines; and logs/crash-<time>.dmp, a minidump (XC2_CRASH_DUMP=0: none).
+void crash_init(void);                          // main, first thing after mem_init: installs the crash hook
+void crash_fatal(const char *msg);              // rt_fatal: the report for a fatal error, then returns
+void crash_note_frame(uint64_t frame);          // every present: the report names the last frame and its age
+void crash_hang_report(int64_t seconds);        // boot.c: no frame presented for that long (XC2_HANG_DUMP)
+uint64_t crash_lifted_function(uintptr_t rip);  // the guest address of the lifted function holding host code rip; 0
+const char *crash_report_path(void);            // the crash file the report wrote, NULL before one
 enum { RT_TRACE_SVC = 1, RT_TRACE_HOSTCALL = 2, RT_TRACE_IPC = 4, RT_TRACE_FS = 8, RT_TRACE_GFX = 16, RT_TRACE_PERF = 32,
        RT_TRACE_SCHED = 64, RT_TRACE_AUDIO = 128, RT_TRACE_PRESENT = 256 };
 extern unsigned rt_trace;                       // from XC2_TRACE=svc,host,ipc,fs,gfx,perf,sched,audio,present (or all)
@@ -177,6 +191,9 @@ uint64_t mem_written_pages(uint64_t addr, uint64_t size, uint64_t *pages, uint64
                                                            // past max stays reported next time). The range must lie
                                                            // inside the stack/heap block or the alias region
                                                            // (write watch); otherwise returns UINT64_MAX
+uint64_t mem_written_pages_ex(uint64_t addr, uint64_t size, uint64_t *pages, uint64_t max, int *complete);
+                                                           // as mem_written_pages, with *complete 0 when the scan
+                                                           // stopped short (the pages returned are still valid)
 uint64_t mem_written_peek(uint64_t addr, uint64_t size, uint64_t *pages, uint64_t max);
                                                            // the same without the reset: the bits stay for the next
                                                            // mem_written_pages (verify checks only)
@@ -210,6 +227,7 @@ uint64_t ldr_plt_stub(const char *module, const char *name); // PLT stub whose G
 void fnprof_init(void);              // fnprof.c, XC2_FNPROF: guest call counts per argument, caller, thread
 void fnprof_frame(uint64_t frame);   // each present
 void fnprof_report(void);            // at exit: the counts to the log
+void jiggle_guard_init(void);        // jiggle_guard.c, XC2_JIGGLE_GUARD: runaway hair and cloth back on their pose
 const char *ldr_describe(uint64_t a, char *buf, int n);    // "main+0x1234 (symbol+0x10)", "host <name>", or the address
 uint8_t *ldr_read_verified(const char *dir, const char *file, size_t *len);   // whole file, SHA-256 checked against
                                                            // modules.c (fatal on mismatch); free() it
@@ -251,6 +269,11 @@ void kern_core_diag_frame(uint64_t frame, uint64_t interval_ns);   // perf_prese
                                                            // asynchronous preemption counters)
 void kern_sched_report(uint64_t frame);                    // XC2_TRACE=sched: per-thread time split, on present
 void kern_hang_dump(void);                                 // XC2_HANG_DUMP: every guest thread's wait and call chain
+// The same dump line by line into out (no prefix, no newline). crash: the caller may hold the kernel lock or have
+// stopped a thread that does, so the dump reads without it when it is not free within 200 ms; otherwise the dump gives
+// up when the lock is not free within 2 s (a hang may hold it).
+typedef void (*RtLineFn)(void *ctx, const char *line);
+void kern_threads_dump(RtLineFn out, void *ctx, int crash);
 uint32_t kern_handle_new(int kind, void *obj);             // kind: KERN_SESSION or KERN_TMEM (ipc.c)
 void *kern_handle_get(uint32_t h, int kind);
 void kern_handle_close(uint32_t h);                        // CloseHandle from the host side, any thread; fatal on a
@@ -308,6 +331,12 @@ void rt_patch_switch(int set, int on);                     // at run time (live 
                                                            // the next time it runs; a held set stays off
 void rt_patch_hold(int set);                               // off for good: a mod's ExeFS patch replaces it (mods.c)
 int rt_patch_held(int set);                                // rt_patch_hold was called for the set
+void rt_patch_rank(int set, int rank);                     // a mod's set: its Mods tab position (0 top) decides the
+                                                           // contested sites it patches with other mods' sets
+void rt_patch_picks(void);                                 // every contested site's pick from the sets on and their ranks
+int rt_patch_pick_count(void);                             // contested sites of the mods' library
+int rt_patch_pick_site(int i, const char **module, uint32_t *offset, const uint16_t **sets);   // its sets' count
+int rt_patch_pick_winner(int i);                           // place in its sets of the one that runs, -1 none
 void *rt_patch_page(void);                                // the page the patched code reads (NULL without the table)
 void frame_step_init(void);                                // after rt_patches_init: the real-time step's first value
 int frame_step_realtime(void);                             // the real-time step is on: presents ignore the interval
@@ -315,7 +344,7 @@ int frame_rate_paced(void);                                // XC2: the game runs
 int frame_menu_kind(void);                                 // XC2: -1 not XC2, 0 play, 1 title screen, 2 cutscene or movie (frame_rate.c)
 uint64_t frame_step_cap_ns(void);                          // with the real-time step: the shortest frame in ns
 double frame_step_limit_hz(void);                         // the frame rate the limit gives (overlay); 0 unknown
-int64_t frame_step_world_us(void);                         // game time since the loaded save's first frame, -1 before
+int64_t frame_step_world_us(void);                         // game time since the first present, -1 before
                                                            // (XC2_FPS_LIMIT, live)
 uint64_t frame_step_ticks(void);                           // game time since the first present in 60 Hz ticks (input scripts)
 // In-launch A/B measurement: XC2_AB=<seconds> splits the world clock (frame_step_world_us) into blocks of that much
@@ -343,6 +372,7 @@ void rt_boot(void);                                        // boot.c
 int probe_cfg(void);                                       // cfg_probe.c
 int probe_loader(void), probe_kernel(void), probe_ipc(void), probe_services(void), probe_fs(void);
 int probe_gfx_abi(void);                                   // gfx_abi_probe.c
+int probe_draw_stats(void);                                // vk_exec_probe.c: no GPU commands
 int probe_vkdevice(void);                                 // vk_device.c
 int probe_fsr(void);                                      // vk_fsr3.c: the upscaler without the game
 int probe_nvn(void), probe_nvn_tex(void);                  // nvn_probe.c, nvn_tex_probe.c

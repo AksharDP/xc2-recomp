@@ -12,6 +12,7 @@
 #define __USE_MINGW_SETJMP_NON_SEH   // setjmp(b) = _setjmp(b, NULL): longjmp restores registers, no SEH unwinding
 #endif
 #include <setjmp.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -113,7 +114,7 @@ struct RtThread {
     uint64_t dg_host_end;      // as an owner: the return from the host call or SVC it was in at the request
     uint64_t dg_pc, dg_lr;     // as an owner: guest pc and lr at the checkpoint that gave the core up
     int dg_host_kick;          // as an owner: in a host call or SVC at the request
-    uint32_t dg_svc;           // the thread's latest SVC (XC2_CORE_DIAG: what an owner in a host call is in)
+    uint32_t dg_svc;           // the thread's latest SVC (XC2_CORE_DIAG: what an owner in a host call is in; crash report)
     struct DgRel { uint64_t kick, host_end, pc, lr; int host, pre, prio; uint32_t h; } dg_rel;   // as a waiter: the
                                                                                                  // owner that released
 };
@@ -366,7 +367,7 @@ static int core_allowed(const RtThread *t, int c) { return (int)((t->mask >> c) 
 // stretch of game code with neither keeps it (XC2_CORE_DIAG: 0.5-1.1 ms of thread-time per frame, waits to 16 ms and
 // more). With it on, three parts, all of which MacNativeGames found necessary:
 // - The waiter interrupts the owner (plat_intr_stop) when it has waited AP_FIRST_NS, then every
-//   millisecond: if the owner's host rip is in the lifted modules' code (g_gen_lo..g_gen_hi) and its host depth is 0
+//   millisecond: if the owner's host rip is in the lifted modules' code (gen_code) and its host depth is 0
 //   (not in a host call or SVC, nor in game code a host call made), it holds no host lock, so its rip is moved to
 //   kern_ap_stub, which saves every volatile register, gives the core up like a checkpoint (kern_ap_yield) and jumps
 //   back. Otherwise it is only marked, as before.
@@ -389,11 +390,90 @@ static uintptr_t g_gen_lo, g_gen_hi;   // host code of the lifted modules: first
 static uint64_t g_ap_sent, g_ap_taken, g_ap_host, g_ap_pc, g_ap_deferred, g_ap_fail, g_ap_spin_ok;
 void kern_ap_stub(void);
 
+// Which host code is lifted game code. A ThinLTO build with a PGO profile lays the lifted functions out among the
+// runtime's (the profile orders hot and cold code), so the span from the first lifted function to the last holds host
+// code too, and that span alone switched the interruption off: a game thread in a loop without an SVC or indirect call
+// (the job workers' poll in main+0x6b5d94 at boot) then kept its core while the main thread waited for one, which hung
+// the start now and then. Each lifted function's [begin, end) comes from the executable's unwind table instead
+// (plat_exe_functions: .pdata on Windows, .eh_frame_hdr on Linux): a range is kept when its begin is a lifted function's
+// start, so the runtime between them never counts. The lookup reads only that copy, never a loader lock the stopped
+// owner might hold. A lifted function without an unwind entry (a leaf that needs no frame) is not interrupted; it
+// returns to one that is. Without a table the one span is used as before.
+static struct GenFn { uint32_t lo, hi; } *g_gen_fn;   // exe RVAs, ascending
+static size_t g_gen_nfn;
+static uintptr_t g_gen_exe;   // plat_exe_base, read once here: on Linux it calls dladdr, which takes the loader lock
+
+static int u32_cmp(const void *a, const void *b) {
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return x < y ? -1 : x > y;
+}
+
+typedef struct {
+    const uint32_t *starts;   // the lifted functions' RVAs, sorted
+    size_t nstarts, cap;
+} GenScan;
+
+static void gen_fn_add(void *ctx, uint32_t lo, uint32_t hi) {
+    GenScan *s = ctx;
+    if (g_gen_nfn == s->cap) {
+        size_t cap = s->cap ? s->cap * 2 : 65536;
+        struct GenFn *r = realloc(g_gen_fn, cap * sizeof *r);
+        if (!r) return;
+        g_gen_fn = r;
+        s->cap = cap;
+    }
+    if (bsearch(&lo, s->starts, s->nstarts, sizeof *s->starts, u32_cmp))
+        g_gen_fn[g_gen_nfn++] = (struct GenFn){lo, hi};
+}
+
+// Fills g_gen_fn from the modules' function tables; returns how many lifted functions have an unwind entry (0 when the
+// platform has no such table).
+static uint64_t gen_fn_init(const RtModule *m, int n, uint64_t total) {
+    uintptr_t exe = g_gen_exe = plat_exe_base();
+    uint32_t *s = malloc((total ? total : 1) * sizeof *s);
+    if (!s || !exe) {
+        free(s);
+        return 0;
+    }
+    size_t ns = 0;
+    for (int i = 0; i < n; i++)
+        for (uint64_t k = 0; k < m[i].count; k++) {
+            uintptr_t f = (uintptr_t)m[i].fns[k];
+            if (f > exe && f - exe < UINT32_MAX) s[ns++] = (uint32_t)(f - exe);
+        }
+    qsort(s, ns, sizeof *s, u32_cmp);
+    GenScan scan = {s, ns, 0};
+    plat_exe_functions(gen_fn_add, &scan);
+    free(s);
+    for (size_t i = 1; i < g_gen_nfn; i++)   // the lookup needs them ascending and apart
+        if (g_gen_fn[i].lo < g_gen_fn[i - 1].hi) {
+            g_gen_nfn = 0;
+            break;
+        }
+    return g_gen_nfn;
+}
+
+// Whether host rip is inside lifted game code (holding G, with the owner stopped: no allocation, no lock).
+static int gen_code(uintptr_t rip) {
+    if (!g_gen_nfn) return rip >= g_gen_lo && rip <= g_gen_hi;
+    uintptr_t exe = g_gen_exe;   // not plat_exe_base: the stopped owner may hold the loader lock
+    if (rip <= exe || rip - exe >= UINT32_MAX) return 0;
+    uint32_t r = (uint32_t)(rip - exe);
+    size_t lo = 0, hi = g_gen_nfn;   // the last range starting at or below r
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if (g_gen_fn[mid].lo <= r) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo && r < g_gen_fn[lo - 1].hi;
+}
+
 static void ap_init(void) {
     if (g_ap >= 0) return;
     const char *e = cfg_value("XC2_ASYNC_PREEMPT");
     g_ap = strcmp(e, "0") != 0;
     g_ap_int = g_ap && strcmp(e, "2") != 0;
+    uint64_t total = 0, framed = 0;
     if (g_ap) {
         RtModule m[16];
         int n = rt_linked_modules(m, 16);
@@ -404,24 +484,32 @@ static void ap_init(void) {
                 if (f < lo) lo = f;
                 if (f > hi) hi = f;
             }
+        for (int i = 0; i < n; i++) total += m[i].count;
+        g_gen_lo = lo;
+        g_gen_hi = hi;
+        framed = n ? gen_fn_init(m, n, total) : 0;
         const uintptr_t host[] = {(uintptr_t)kern_ap_stub, (uintptr_t)kern_checkpoint, (uintptr_t)rt_svc,
                                   (uintptr_t)rt_dispatch, (uintptr_t)rt_call};
         int bad = !n || lo >= hi;
-        for (unsigned i = 0; i < sizeof host / sizeof *host; i++) bad |= host[i] >= lo && host[i] <= hi;
+        for (unsigned i = 0; i < sizeof host / sizeof *host; i++) bad |= gen_code(host[i]);
         if (bad) {
-            rt_log("kernel: asynchronous preemption off: the lifted code range %#llx-%#llx holds host code",
-                   (unsigned long long)lo, (unsigned long long)hi);
-            g_ap = 0;
+            rt_log("kernel: asynchronous preemption off: the lifted code %s holds host code",
+                   framed ? "(unwind table)" : "range");
+            g_ap = g_ap_int = 0;
+            g_gen_lo = g_gen_hi = 0;
+            g_gen_nfn = 0;
         } else {
-            g_gen_lo = lo;
-            g_gen_hi = hi;
             kern_host_track = 1;
         }
     }
     rt_log("kernel: asynchronous preemption of virtual cores %s, priority inheritance and preemption disable %s; lifted "
-           "code exe+%#llx-exe+%#llx", g_ap_int ? "on" : "off", g_ap ? "on (XC2_ASYNC_PREEMPT=0 turns all off)" : "off",
+           "code exe+%#llx-exe+%#llx, %s", g_ap_int ? "on" : "off", g_ap ? "on (XC2_ASYNC_PREEMPT=0 turns all off)" : "off",
            (unsigned long long)(g_gen_lo ? g_gen_lo - plat_exe_base() : 0),
-           (unsigned long long)(g_gen_hi ? g_gen_hi - plat_exe_base() : 0));
+           (unsigned long long)(g_gen_hi ? g_gen_hi - plat_exe_base() : 0),
+           g_gen_nfn ? "by the unwind table" : "as one range");
+    if (g_gen_nfn)
+        rt_log("kernel: %llu of %llu lifted functions have an unwind entry (the rest are leaves, never interrupted)",
+               (unsigned long long)framed, (unsigned long long)total);
 }
 
 // Horizon's priority inheritance: o counts at the priority of the best thread blocked on a guest mutex it owns (the
@@ -659,7 +747,7 @@ static int ap_try(RtThread *w) {
     }
     int r = AP_RETRY;
     uint64_t to = 0;
-    if (rip < g_gen_lo || rip > g_gen_hi)
+    if (!gen_code(rip))
         g_ap_pc++;
     else if (__atomic_load_n(&o->host_depth, __ATOMIC_RELAXED) > 0)
         g_ap_host++;
@@ -1310,8 +1398,20 @@ static int dump_readable(uint64_t a) { return plat_mem_readable(a, 16); }
 
 // The host stack of thread tid: suspended for the read, unwound through the exe's unwind tables, as exe+offsets.
 // Windows only: elsewhere the dump gives the guest chain alone.
+typedef struct { RtLineFn out; void *ctx; } Sink;
+
+static void sinkf(const Sink *s, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void sinkf(const Sink *s, const char *fmt, ...) {
+    char line[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof line, fmt, ap);
+    va_end(ap);
+    s->out(s->ctx, line);
+}
+
 #ifdef _WIN32
-static void dump_host_stack(uint32_t tid) {
+static void dump_host_stack(const Sink *s, uint32_t tid) {
     if (tid == GetCurrentThreadId()) return;
     HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, tid);
     if (!h) return;
@@ -1325,13 +1425,13 @@ static void dump_host_stack(uint32_t tid) {
     if (!ok) return;
     uintptr_t exe = (uintptr_t)GetModuleHandleW(NULL);
     char line[512];
-    int n = snprintf(line, sizeof line, "hang:   host");
+    int n = snprintf(line, sizeof line, "  host");
     for (int i = 0; i < 12 && ctx.Rip; i++) {
         HMODULE m = NULL;
         GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                            (LPCWSTR)(uintptr_t)ctx.Rip, &m);
         if (n < (int)sizeof line - 40)
-            n += snprintf(line + n, sizeof line - (size_t)n, (uintptr_t)m == exe ? " exe+%#llx" : " %p",
+            n += snprintf(line + n, sizeof line - (size_t)n, (uintptr_t)m == exe ? " exe+%#llx" : " %#llx",
                           (uintptr_t)m == exe ? (unsigned long long)(ctx.Rip - exe) : (unsigned long long)ctx.Rip);
         DWORD64 base;
         PRUNTIME_FUNCTION f = RtlLookupFunctionEntry(ctx.Rip, &base, NULL);
@@ -1345,55 +1445,78 @@ static void dump_host_stack(uint32_t tid) {
         DWORD64 est;
         RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, ctx.Rip, f, &ctx, &hd, &est, NULL);
     }
-    rt_log("%s", line);
+    s->out(s->ctx, line);
 }
 #else
-static void dump_host_stack(uint32_t tid) { (void)tid; }
+static void dump_host_stack(const Sink *s, uint32_t tid) { (void)s, (void)tid; }
 #endif
 
-void kern_hang_dump(void) {
+void kern_threads_dump(RtLineFn out, void *ctx, int crash) {
     static const char *const wk[] = {"none", "lock", "condvar", "address", "sync"};
     static const char *const st[S_N] = {"off", "run", "core", "host", "sleep", "sync", "condvar", "lock", "address"};
+    const Sink s = {out, ctx};
     char d[128];
-    lock();
-    for (RtThread *t = g_all; t; t = t->all) {
+    // No dump waits forever on the kernel lock: the thread that holds it may be the one that crashed, or the one that
+    // hangs. A crash report reads without it after 200 ms (the process ends after it anyway); a hang dump, which the
+    // game goes on after, gives up after 2 s instead, as the threads may change under it.
+    int locked = 0;
+    uint64_t until = plat_now_ns() + (crash ? 200 : 2000) * 1000000ull;   // by time: a 1 ms sleep can take 15
+    while (!(locked = plat_mutex_trylock(&G)) && plat_now_ns() < until) plat_sleep_ms(1);
+    if (!locked && !crash) {
+        sinkf(&s, "the kernel lock was held for 2 s (a thread that holds it may be the one that hangs): no thread list");
+        return;
+    }
+    if (!locked) sinkf(&s, "the kernel lock is held (by this thread or a stopped one): read without it");
+    int n = 0;
+    for (RtThread *t = g_all; t && n < 256; t = t->all, n++) {
         if (t->exited) continue;
         const Cpu *c = t->cur ? t->cur : t->cpu;
-        rt_log("hang: thread %#x p%d core %d mask %llx%s%s%s, state %s, wait %s addr %#llx key %#llx obj %#llx, entry %s",
-               t->handle, t->prio, t->cur_core, (unsigned long long)t->mask, t->is_main ? " main" : "",
-               t == g_render ? " render" : "", ap_disabled(t) ? " pdis" : "", st[t->st],
-               (unsigned)t->wkind < 5 ? wk[t->wkind] : "?", (unsigned long long)t->waddr, (unsigned long long)t->wkey,
-               (unsigned long long)t->wobj, ldr_describe(t->entry, d, sizeof d));
-        dump_host_stack(t->tid);
+        // The state is kept only with XC2_TRACE=sched (acct); the wait kind always.
+        sinkf(&s, "thread %#x (host %u) p%d core %d mask %llx%s%s%s%s%s%s, wait %s addr %#llx key %#llx obj "
+                  "%#llx, last svc %#x, entry %s",
+              t->handle, t->tid, t->prio, t->cur_core, (unsigned long long)t->mask, t->is_main ? " main" : "",
+              t == g_render ? " render" : "", ap_disabled(t) ? " pdis" : "", t == tcur ? " CRASHED HERE" : "",
+              rt_trace & RT_TRACE_SCHED ? ", state " : "",
+              rt_trace & RT_TRACE_SCHED ? ((unsigned)t->st < S_N ? st[t->st] : "?") : "",
+              (unsigned)t->wkind < 5 ? wk[t->wkind] : "?",
+              (unsigned long long)t->waddr, (unsigned long long)t->wkey, (unsigned long long)t->wobj, t->dg_svc,
+              ldr_describe(t->entry, d, sizeof d));
+        dump_host_stack(&s, t->tid);
         if (t->wkind == W_CONDVAR && dump_readable(t->wkey - 0x28)) {   // the nn::os object around the condition variable
             const uint32_t *w = (const uint32_t *)(uintptr_t)(t->wkey - 0x28);
-            rt_log("hang:   words before key: %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x", w[0], w[1], w[2],
-                   w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10]);
+            sinkf(&s, "  words before key: %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x", w[0], w[1], w[2],
+                  w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10]);
         }
-        if (!c) continue;
-        rt_log("hang:   x19 %#llx x20 %#llx x21 %#llx x22 %#llx x23 %#llx x24 %#llx", (unsigned long long)c->x[19],
-               (unsigned long long)c->x[20], (unsigned long long)c->x[21], (unsigned long long)c->x[22],
-               (unsigned long long)c->x[23], (unsigned long long)c->x[24]);
-        rt_log("hang:   pc %s", ldr_describe(c->pc, d, sizeof d));
-        rt_log("hang:   lr %s", ldr_describe(c->x[30], d, sizeof d));
+        if (!c || t == tcur) continue;   // the crashed thread's registers are in the report above
+        sinkf(&s, "  x0 %#llx x1 %#llx x2 %#llx x19 %#llx x20 %#llx x21 %#llx x22 %#llx x23 %#llx x24 %#llx sp %#llx",
+              (unsigned long long)c->x[0], (unsigned long long)c->x[1], (unsigned long long)c->x[2],
+              (unsigned long long)c->x[19], (unsigned long long)c->x[20], (unsigned long long)c->x[21],
+              (unsigned long long)c->x[22], (unsigned long long)c->x[23], (unsigned long long)c->x[24],
+              (unsigned long long)c->sp);
+        sinkf(&s, "  pc %s", ldr_describe(c->pc, d, sizeof d));
+        sinkf(&s, "  lr %s", ldr_describe(c->x[30], d, sizeof d));
         uint64_t fp = c->x[29];
-        for (int n = 0; n < 16 && fp && !(fp & 7) && dump_readable(fp); n++) {
+        for (int k = 0; k < 16 && fp && !(fp & 7) && dump_readable(fp); k++) {
             uint64_t next = LD64(fp), lr = LD64(fp + 8);
-            rt_log("hang:   frame %2d %s", n, ldr_describe(lr, d, sizeof d));
+            sinkf(&s, "  frame %2d %s", k, ldr_describe(lr, d, sizeof d));
             if (next <= fp || next - fp > (64u << 20)) break;
             fp = next;
         }
     }
     {
         char line[128];   // which core each handle holds: a waiter whose mask includes a free core has a lost grant
-        int n = snprintf(line, sizeof line, "hang: cores");
-        for (int i = 0; i < NCORE && n < (int)sizeof line - 16; i++)
-            n += snprintf(line + n, sizeof line - (size_t)n, " %d:%#x", i,
+        int k = snprintf(line, sizeof line, "cores");
+        for (int i = 0; i < NCORE && k < (int)sizeof line - 16; i++)
+            k += snprintf(line + k, sizeof line - (size_t)k, " %d:%#x", i,
                           g_core_owner[i] ? g_core_owner[i]->handle : 0);
-        rt_log("%s", line);
+        s.out(s.ctx, line);
     }
-    unlock();
+    if (locked) unlock();
 }
+
+static void hang_line(void *ctx, const char *line) { (void)ctx; rt_log("hang: %s", line); }
+
+void kern_hang_dump(void) { kern_threads_dump(hang_line, NULL, 0); }
 
 // XC2_PC_SAMPLE=<ms>: every N ms, every guest thread's state, wait object and guest pc/lr. The hang dump says where a
 // thread waits; this samples over time what a thread that never waits is doing.
@@ -1876,7 +1999,7 @@ static void svc_caller_note(const Cpu *c, uint32_t imm) {
 
 int kern_svc(Cpu *c, uint32_t imm) {
     uint64_t *x = c->x;
-    if (g_diag > 0 && tcur) tcur->dg_svc = imm;
+    if (tcur) tcur->dg_svc = imm;   // XC2_CORE_DIAG and the crash report's thread list
     svc_caller_note(c, imm);
     switch (imm) {
     case 0x08: {   // CreateThread(-> w1 handle; x1 entry, x2 arg, x3 stack top, w4 priority, w5 core)

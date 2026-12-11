@@ -28,7 +28,8 @@ Report problems as issues, following [CONTRIBUTING.md](CONTRIBUTING.md).
 - The American and European release (one title, 0100E95004038000, so the same files) and the Japanese release
   (0100F3400332C000, update 3.0.0), which installs into its own folder
   ([docs/installer.md](docs/installer.md#releases))
-- Built from your own NSP files and `prod.keys` by the XC2-Setup installer
+- Built by the XC2-Setup installer from your own game: a `.nup` package (unencrypted, no keys needed; it can hold the
+  update and add-on content), or NSP or XCI files with `prod.keys`
 - In-game settings menu (F1) and performance overlay (F10)
 - Keyboard, mouse and gamepad
 - AMD FSR 1 scaling when the window is bigger than the game picture; bilinear is the other option
@@ -53,7 +54,7 @@ Report problems as issues, following [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Installing
 
-Requirements: Windows 10 or later, or Linux 6.7 or later with glibc 2.34, an x86-64 CPU with AVX2 (on Windows, a CPU without AVX2 but with SSE4.2 gets a build for it), a GPU with Vulkan 1.3, about 25 GiB free during setup (20 GiB after). The setup's PC check names anything missing; [docs/compatibility.md](docs/compatibility.md) lists what has been tested and what has not.
+Requirements: Windows 10 or later, or Linux 6.7 or later with glibc 2.34, an x86-64-v3 CPU, or an x86-64-v2 CPU when setup includes the v2 runtime (the full v2 level includes SSE4.2, POPCNT and CMPXCHG16B), a GPU with Vulkan 1.3, about 25 GiB free during setup (20 GiB after). The setup's PC check names anything missing; [docs/compatibility.md](docs/compatibility.md) lists what has been tested and what has not.
 
 1. Download `XC2-Setup-<version>-windows.zip` from [Releases](../../releases/latest) and unpack it.
 2. Start `XC2-Setup.exe`. If SmartScreen warns about an unsigned app, choose *More info*, then *Run anyway*.

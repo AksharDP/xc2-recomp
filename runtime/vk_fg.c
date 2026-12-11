@@ -515,7 +515,7 @@ int vk_fg_frame(VkCtx *c, VkCommandBuffer cb, const VkFsrFrame *fr, const int re
     if (!G.on || !G.fg) return 0;
     // A frame without its own depth and motion (a menu or a loading screen, FSR off) goes out as drawn: older ones would
     // interpolate this picture with the camera of another.
-    int have = fr && fr->valid && fr->fresh, reset = G.gap;
+    int have = fr && fr->valid && fr->fresh, reset = G.gap || (have && fr->reset);   // a cut: nothing between the two
     G.gap = !have;
     if (!G.logged) {
         G.logged = 1;
@@ -611,9 +611,10 @@ int vk_fg_frame(VkCtx *c, VkCommandBuffer cb, const VkFsrFrame *fr, const int re
     prep.motionVectorScale = (struct FfxApiFloatCoords2D){1.0f, 1.0f};   // the upscaler's prep shader already writes pixels
     prep.reset = reset != 0;
     {
-        prep.depth = resource(fr->depth, FFX_API_SURFACE_FORMAT_R32_FLOAT, fr->rw, fr->rh, FFX_API_RESOURCE_USAGE_READ_ONLY,
+        // the images as they are; the frame sits in their top left corner (renderSize)
+        prep.depth = resource(fr->depth, FFX_API_SURFACE_FORMAT_R32_FLOAT, fr->w, fr->h, FFX_API_RESOURCE_USAGE_READ_ONLY,
                               FFX_API_RESOURCE_STATE_COMPUTE_READ);
-        prep.motionVectors = resource(fr->motion, FFX_API_SURFACE_FORMAT_R16G16B16A16_FLOAT, fr->rw, fr->rh,
+        prep.motionVectors = resource(fr->motion, FFX_API_SURFACE_FORMAT_R16G16B16A16_FLOAT, fr->w, fr->h,
                                       FFX_API_RESOURCE_USAGE_READ_ONLY, FFX_API_RESOURCE_STATE_COMPUTE_READ);
         prep.jitterOffset = (struct FfxApiFloatCoords2D){fr->jitter[0], fr->jitter[1]};
         prep.cameraNear = fr->near_z;
@@ -715,7 +716,7 @@ VkImage vk_fg_generate(VkCtx *c, VkCommandBuffer cb, const VkFsrFrame *fr, VkIma
         if (!logged++) rt_log("vk: frame generation waits: the window texture is %dx%d (format %d), the scene %ux%u", w, h,
                               (int)fmt, fr->ow, fr->oh);
     }
-    int reset = O.gap;
+    int reset = O.gap || (have && fr->reset);   // a camera cut: no picture between the two shots
     O.gap = !have;
     if (!have || O.failed) return VK_NULL_HANDLE;
     if (!vk_ffx_fg_fits(fr->ow, fr->oh, fr->rw, fr->rh)) {

@@ -153,6 +153,91 @@ static int aoc_is(int index, const char *rel, const char *tail) {
     return *tail ? !dir && ends_with(out, tail) : dir == 1;
 }
 
+// The file mods_top_file gives for rel from every place ends in tail ("" for a folder, NULL for none).
+static int any_place(int index, void *ctx) {
+    (void)index;
+    (void)ctx;
+    return 1;
+}
+static int top_is(const char *rel, const char *tail) {
+    char out[2048];
+    int dir = -1;
+    int found = mods_top_file(rel, any_place, NULL, out, sizeof out, &dir);
+    if (!tail) return !found;
+    if (!found) return 0;
+    return *tail ? !dir && ends_with(out, tail) : dir == 1;
+}
+
+// The add-on content packs the scans of probe_title_folders take as installed, whatever the install has.
+static int probe_packs_12(int index) { return index == 1 || index == 2; }
+static int probe_packs_1(int index) { return index == 1; }
+static int probe_packs_all(int index) { return index > 0; }
+
+// A third scan: mod folders named after a title id, as players put an SD card mod's <title id> folder into mods/ alone
+// (issue 97). An add-on content title's romfs serves that pack; the base title's stays the base RomFS.
+static void probe_title_folders(const char *root) {
+    remove_tree(root);
+    plat_file_mkdir_p(root);
+    static const char *const files[] = {
+        "0100e95004039002/romfs/bdat/gb/bf01030100_ms.bdat", "0100e95004039002/romfs/menu/image/a.wilay",
+        "0100E95004038000/romfs/stream/bgm/x.nop", "0100E95004039009/notromfs/x.bin",
+        "0100E95004039006/Blade Pity/romfs/bdat/common.bdat", "0100E95004039006/Other Mod/romfs/bdat/o.bdat", "Yuzu/0100E95004039003/Blade Pity/romfs/bdat/x.bdat",
+        "Bare/romfs/bdat/gb/y_ms.bdat", "0100e95004039002/romfs/bdat/order.bdat",
+        "Low/atmosphere/contents/0100E95004039001/romfs/bdat/order.bdat", "Low/romfs/bdat/gb/y_ms.bdat",
+    };
+    for (size_t i = 0; i < sizeof files / sizeof *files; i++) put(root, files[i]);
+    cfg_set("XC2_MODS_DIR", root);
+    cfg_set("XC2_MODS_ORDER", "");
+    cfg_set("XC2_MODS_DISABLED", "");
+    mods_probe_packs(probe_packs_12);
+    mods_rescan();
+    mods_scan();
+    ModInfo *pack2 = by_name("0100e95004039002"), *base = by_name("0100E95004038000");
+    ModInfo *none = by_name("0100E95004039009"), *pack6 = by_name("0100E95004039006"), *yuzu = by_name("Yuzu");
+    ModInfo *bare = by_name("Bare"), *low = by_name("Low");
+    CHECK(mods_count() == 7 && pack2 && base && none && pack6 && yuzu && bare && low, "third scan: seven mod folders");
+    if (pack2 && base && none && pack6 && yuzu && bare && low) {
+        // by name: the title id folders (digits first), then Bare, Low, Yuzu. The pack 2 mod sits above Low's pack 1
+        // copy of bdat/order.bdat and wins it, though the game asks pack 1 first; Bare's base file wins over Low's.
+        CHECK(top_is("bdat/order.bdat", "0100e95004039002/romfs/bdat/order.bdat") &&
+                  top_is("bdat/gb/y_ms.bdat", "Bare/romfs/bdat/gb/y_ms.bdat") && top_is("bdat/gb", "") &&
+                  top_is("bdat/none.bdat", NULL),
+              "the Mods tab's order decides a file two mods give under different packs or the base RomFS");
+        // packs 1 and 2 installed (probe_packs_12); base vs base (y_ms.bdat) is romfs.c's to count
+        CHECK(low->overridden == 1 && EQ(low->overridden_by, "0100e95004039002"),
+              "the lower mod's file under another pack is counted as overridden, by the higher mod");
+        CHECK(pack6->kind == MOD_AOC && pack6->naoc == 1 && pack6->aoc[0].index == 6 &&
+                  ends_with(pack6->aoc[0].root, "0100E95004039006/Blade Pity/romfs") &&
+                  yuzu->kind == MOD_AOC && yuzu->naoc == 1 && yuzu->aoc[0].index == 3 &&
+                  ends_with(yuzu->aoc[0].root, "Yuzu/0100E95004039003/Blade Pity/romfs"),
+              "the emulators' <title id>/<mod name>/romfs, as the mod folder or inside it");
+        CHECK(aoc_is(6, "bdat/common.bdat", "0100E95004039006/Blade Pity/romfs/bdat/common.bdat") &&
+                  aoc_is(3, "bdat/x.bdat", "Yuzu/0100E95004039003/Blade Pity/romfs/bdat/x.bdat"),
+              "their files are their packs'");
+        CHECK(aoc_is(6, "bdat/o.bdat", NULL), "a second mod folder under one title folder is left out (logged)");
+        CHECK(aoc_is(MODS_BASE_ROMFS, "bdat/gb/y_ms.bdat", "Bare/romfs/bdat/gb/y_ms.bdat") &&
+                  aoc_is(MODS_BASE_ROMFS, "stream/bgm/x.nop", "0100E95004038000/romfs/stream/bgm/x.nop") &&
+                  aoc_is(1, "bdat/gb/y_ms.bdat", NULL) && !bare->aoc_added && !bare->aoc_replaced,
+              "base RomFS files are listed for fs_host.c's fallback only, not as a pack's");
+        CHECK(pack2->kind == MOD_AOC && pack2->problem == MOD_OK && !pack2->romfs[0] && pack2->naoc == 1 &&
+                  pack2->aoc[0].index == 2 && ends_with(pack2->aoc[0].root, "0100e95004039002/romfs"),
+              "a folder named after add-on content title ...9002 serves pack 2, not the base RomFS");
+        CHECK(aoc_is(2, "bdat/gb/bf01030100_ms.bdat", "0100e95004039002/romfs/bdat/gb/bf01030100_ms.bdat") &&
+                  aoc_is(2, "menu/image", "") && aoc_is(1, "bdat/gb/bf01030100_ms.bdat", NULL),
+              "its files are pack 2's only");
+        CHECK(base->kind == MOD_ROMFS && !base->naoc && ends_with(base->romfs, "0100E95004038000/romfs"),
+              "a folder named after the base title stays a base RomFS mod");
+        CHECK(none->problem == MOD_EMPTY && !none->naoc, "an add-on content title folder without romfs is empty");
+    }
+    mods_probe_packs(probe_packs_1);   // pack 2 not installed: its copy serves nothing, so Low loses no file to it
+    mods_rescan();
+    mods_scan();
+    low = by_name("Low");
+    CHECK(low && low->overridden == 0, "a file under a pack that is not installed overrides nothing");
+    mods_probe_packs(probe_packs_all);
+    remove_tree(root);
+}
+
 int probe_mods(void) {
     char root[1024];
     if (!plat_exe_path(root, sizeof root)) return 1;
@@ -182,6 +267,7 @@ int probe_mods(void) {
     cfg_set("XC2_MODS_DIR", root);
     cfg_set("XC2_MODS_ORDER", "B|A|Gone");
     cfg_set("XC2_MODS_DISABLED", "C");
+    mods_probe_packs(probe_packs_all);   // the fixtures' packs, whatever add-on content the install has
     mods_scan();
 
     static const char *const order[] = {"B", "A", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
@@ -252,6 +338,11 @@ int probe_mods(void) {
               "menu changes apply at the next start");
     }
     probe_data(root);
+    probe_title_folders(root);
+    CHECK(mods_pack_searched(1) && mods_pack_searched(MODS_BASE_ROMFS) && !mods_pack_searched(MODS_PACK_UNSEARCHED) &&
+              !mods_pack_searched(MODS_PACK_PORT) && !mods_pack_searched(MODS_PACK_MAX),
+          "packs the game never asks are not searched, installed or not");
+    mods_probe_packs(NULL);
     printf("mods: %s\n", fails ? "FAIL" : "ok");
     return fails ? 1 : 0;
 }

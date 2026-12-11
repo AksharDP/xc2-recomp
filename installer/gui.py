@@ -496,8 +496,10 @@ class App:
         self.fit()
 
     def pick_file(self, name, pick_id):
-        types = [(self.cat('ui.type_game'), '*.nsp *.xci'), (self.cat('ui.type_all'), '*.*')]
-        if name in ('update', 'dlc'):
+        types = [(self.cat('ui.type_game'), '*.nup *.nsp *.xci'), (self.cat('ui.type_all'), '*.*')]
+        if name == 'update':   # a second .nup holds the update of a .nup of the base game alone
+            types = [(self.cat('ui.type_update'), '*.nup *.nsp'), (self.cat('ui.type_all'), '*.*')]
+        if name == 'dlc':
             types = [(self.cat('ui.type_nsp'), '*.nsp'), (self.cat('ui.type_all'), '*.*')]
         if name == 'keys':
             types = [(self.cat('ui.type_keys'), '*.keys'), (self.cat('ui.type_all'), '*.*')]

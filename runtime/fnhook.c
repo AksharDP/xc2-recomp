@@ -1,6 +1,8 @@
 // Hooks at the start of lifted functions (cpu.h FN_ENTER): the sites of a hooked function become jumps to their cold
-// paths, which come here. Two users: the function-entry profiler (fnprof.c) counts a call and lets the function run, and
-// the code of the player's mods (modcode.c) runs another function in its place.
+// paths, which come here. Three users: the function-entry profiler (fnprof.c) counts a call and lets the function run,
+// the code of the player's mods (modcode.c) runs another function in its place, and an observer (fnhook_observe: the
+// jiggle-bone guard, jiggle_guard.c, and the debug console, dbgcon.c, which runs its queued guest calls there) runs at
+// a function's entry before the function runs as usual.
 //
 // Sites are written by fnhook_install at start, before any guest thread runs: a site is five bytes of code that another
 // thread may be executing.
@@ -27,7 +29,7 @@ extern const Key __start_fnkey[] __attribute__((weak)), __stop_fnkey[] __attribu
 #endif
 
 // The hooked functions: an open hash by guest address, written before the guest starts and only read after.
-typedef struct { uint64_t addr; GuestFn fn; int count; } Hook;
+typedef struct { uint64_t addr; GuestFn fn, obs; int count; } Hook;
 static Hook *hooks;
 static uint32_t cap, used;   // cap: a power of two
 
@@ -54,10 +56,12 @@ static Hook *hook_at(uint64_t addr) {
 
 void fnhook_count(uint64_t addr) { hook_at(addr)->count = 1; }
 void fnhook_replace(uint64_t addr, GuestFn fn) { hook_at(addr)->fn = fn; }
+void fnhook_observe(uint64_t addr, GuestFn fn) { hook_at(addr)->obs = fn; }
 
 int rt_fn_hook(Cpu *c, uint64_t addr) {
     const Hook *h = &hooks[slot_of(hooks, cap, addr)];
     if (h->count) fnprof_hit(addr, c->x[30], c->x[0]);
+    if (h->obs) h->obs(c);
     if (!h->fn) return 0;
     c->pc = addr;
     return 1;
