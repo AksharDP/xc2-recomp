@@ -398,6 +398,14 @@ uint64_t vk_sync_submit(const uint64_t *handles, int n) {
     return fence;
 }
 
+// A release can evict images and views referenced by recorded, unsubmitted draws.
+// Hold the submit lock until defer can see the timeline value of those draws.
+void vk_sync_texture_release(const tex_t *t) {
+    plat_mutex_lock(&sub_lock);
+    vk_texture_release(t);
+    plat_mutex_unlock(&sub_lock);
+}
+
 void vk_completion_add(uint64_t fence, void (*fn)(void *), void *arg) {
     plat_mutex_lock(&st_lock);
     if (qhead + qn == qcap) {

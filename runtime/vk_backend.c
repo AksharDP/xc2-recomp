@@ -531,7 +531,7 @@ static void vk_be_texture_release(const tex_t *t) {
     vk_sync_start();
     if (!gfx_replay_async()) {
         vk_present_drain();
-        vk_texture_release(t);
+        vk_sync_texture_release(t);
         return;
     }
     if (!t || !t->mem) return;
