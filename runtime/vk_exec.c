@@ -138,9 +138,7 @@ static int view_format(const tex_t *t, const view_t *v, int blocks, VkFormat *ou
         return 0;
     int bpb = nvn_fmt_bpb(t->d.format, &bw, &bh), vbpb = nvn_fmt_bpb(v->format, &vbw, &vbh);
     if (!bpb || bpb != vbpb || (!blocks && (bw != 1 || bh != 1)) || vbw != 1 || vbh != 1) return 0;
-    VkFormatProperties fp;
-    vkGetPhysicalDeviceFormatProperties(vk_ctx()->phys, b.vk, &fp);
-    if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) return 0;
+    if (!(vk_format_features(b.vk, 1) & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) return 0;
     *out = b.vk;
     return 1;
 }
@@ -967,28 +965,33 @@ static void walk(VkExec *ex, const op_hdr *h, int depth) {
         }
         case OP_DEPTH_RANGE: {
             const p_depth_range *r = a;
-            ex->depth_range[0] = r->n, ex->depth_range[1] = r->f;
-            ex->dirty |= VK_EXEC_DIRTY_VIEWPORT;
+            if (ex->depth_range[0] != r->n || ex->depth_range[1] != r->f) {
+                ex->depth_range[0] = r->n, ex->depth_range[1] = r->f;
+                ex->dirty |= VK_EXEC_DIRTY_VIEWPORT;
+            }
             break;
         }
         case OP_STENCIL: {
             const p_stencil *s = a;
             for (int f = 0; f < 2; f++) {
                 if (!(s->face & (1 << f))) continue;
-                if (s->which == 0) ex->st_vmask[f] = (uint32_t)s->value_mask;
-                else if (s->which == 1) ex->st_wmask[f] = (uint32_t)s->mask;
-                else ex->st_ref[f] = (uint32_t)s->ref;
+                uint32_t *dst = s->which == 0 ? &ex->st_vmask[f] : s->which == 1 ? &ex->st_wmask[f] : &ex->st_ref[f];
+                uint32_t v = (uint32_t)(s->which == 0 ? s->value_mask : s->which == 1 ? s->mask : s->ref);
+                if (*dst != v) *dst = v, ex->dirty |= VK_EXEC_DIRTY_STENCIL;
             }
-            ex->dirty |= VK_EXEC_DIRTY_STENCIL;
             break;
         }
         case OP_POLY_OFFSET:
-            ex->poly_offset = *(const p_poly_offset *)a;
-            ex->dirty |= VK_EXEC_DIRTY_DEPTH_BIAS;
+            if (memcmp(&ex->poly_offset, a, sizeof ex->poly_offset)) {
+                ex->poly_offset = *(const p_poly_offset *)a;
+                ex->dirty |= VK_EXEC_DIRTY_DEPTH_BIAS;
+            }
             break;
         case OP_BLEND_COLOR:
-            memcpy(ex->blend_color, ((const p_blend_color *)a)->rgba, sizeof ex->blend_color);
-            ex->dirty |= VK_EXEC_DIRTY_BLEND_CONST;
+            if (memcmp(ex->blend_color, ((const p_blend_color *)a)->rgba, sizeof ex->blend_color)) {
+                memcpy(ex->blend_color, ((const p_blend_color *)a)->rgba, sizeof ex->blend_color);
+                ex->dirty |= VK_EXEC_DIRTY_BLEND_CONST;
+            }
             break;
         case OP_ALPHA_REF: ex->alpha_ref = ((const p_alpha_ref *)a)->ref; break;
         case OP_DEPTH_CLAMP: ex->pipe.depth_clamp = ((const p_flag *)a)->value != 0; break;
@@ -1038,7 +1041,7 @@ int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t 
     int given = next_set;
     next_mem = next_ubo = NULL, next_set = 0;
     if (!n && given) vk_mem_capture_drop(mcap), vk_usnap_capture_drop(ucap);
-    if (n && !given) mcap = vk_mem_capture(), ucap = vk_usnap_capture(handles, n);   // the probes' own submissions
+    if (n && !given) mcap = vk_mem_capture(), ucap = vk_usnap_capture(mcap, handles, n);   // the probes' own submissions
     if (!x_ready) state_reset(ex), vk_dump_init(), x_ready = 1;
     ex->cb = cb;
     ex->fence = fence;

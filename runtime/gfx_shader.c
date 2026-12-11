@@ -82,7 +82,6 @@ struct GfxShader {
     GfxShaderRes *res[GFX_RES_KINDS];
     int nres[GFX_RES_KINDS];
     uint32_t in_mask, out_mask;                            // user Locations of Input / Output variables
-    uint8_t sys_in;                                        // 1 when an Input is a BuiltIn (VertexIndex and the like): no Location
     GfxShaderIo in[32], out[32];
     uint32_t local[3];
 };
@@ -635,8 +634,7 @@ static void reflect_spirv(GfxShader *s) {
     int32_t *loc = calloc(bound, sizeof *loc);
     uint8_t *packed = calloc(bound, 1), *ttype = calloc(bound, 1), *tcomps = calloc(bound, 1);
     uint32_t *pointee = calloc(bound, sizeof *pointee);
-    uint8_t *bltn = calloc(bound, 1);   // per id: a BuiltIn decoration
-    if (!loc || !packed || !ttype || !tcomps || !pointee || !bltn) goto out;
+    if (!loc || !packed || !ttype || !tcomps || !pointee) goto out;
     for (uint64_t i = 5; i < n;) {
         uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
         if (!len || i + len > n) break;
@@ -647,7 +645,6 @@ static void reflect_spirv(GfxShader *s) {
         } else if (op == OP_DECORATE && len >= 4 && id < bound) {
             if (a[1] == DEC_LOCATION) loc[id] = (int32_t)a[2] + 1;
             else if (a[1] == DEC_COMPONENT) packed[id] = 1;
-            else if (a[1] == DEC_BUILTIN) bltn[id] = 1;
         } else if (op == OP_TYPE_INT && len >= 4 && id < bound) {
             ttype[id] = a[2] ? GFX_TYPE_SINT : GFX_TYPE_UINT, tcomps[id] = 1;
         } else if (op == OP_TYPE_FLOAT && len >= 3 && id < bound) {
@@ -660,9 +657,6 @@ static void reflect_spirv(GfxShader *s) {
             pointee[id] = a[2];
         } else if (op == OP_VARIABLE && len >= 4) {
             uint32_t type = a[0], var = a[1], sc = a[2];
-            // A builtin has no Location, so the mask below does not show it: callers that must know every input's data
-            // (quad_split) ask gfx_shader_builtin_inputs.
-            if (sc == SC_INPUT && var < bound && bltn[var]) s->sys_in = 1;
             if ((sc == SC_INPUT || sc == SC_OUTPUT) && var < bound && type < bound && loc[var] > 0 && loc[var] <= 32) {
                 int l = loc[var] - 1;
                 uint32_t t = pointee[type] < bound ? pointee[type] : 0;
@@ -674,7 +668,7 @@ static void reflect_spirv(GfxShader *s) {
         i += len;
     }
 out:
-    free(loc), free(packed), free(ttype), free(tcomps), free(pointee), free(bltn);
+    free(loc), free(packed), free(ttype), free(tcomps), free(pointee);
 }
 
 static void reflect(GfxShader *s) {
@@ -1134,8 +1128,8 @@ typedef struct {
     int final;
 } Req;
 
-static int req_init(Req *r, int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size, const uint8_t *c1,
-                    const GfxShaderAnswers *a) {
+// Validation and code/c1 derivation shared by req_init and gfx_shader_code_hash (no hashing here).
+static int req_head(Req *r, int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size, const uint8_t *c1) {
     r->stage_name = stage == GFX_STAGE_VS ? "vs" : stage == GFX_STAGE_GS ? "gs" : stage == GFX_STAGE_FS ? "ps"
                   : stage == GFX_STAGE_CS ? "cs" : NULL;
     if (!r->stage_name) return fail("stage is not translated", NULL), 0;
@@ -1145,12 +1139,37 @@ static int req_init(Req *r, int stage, const uint8_t *control, const uint8_t *co
     if (!code || r->length > code_size || c1_off > r->length || skip >= r->length) return fail("bad control section", NULL), 0;
     r->c1_len = r->length - c1_off;
     r->c1 = c1 ? c1 : code + c1_off;
-    if (!build_code_hash(stage, control, code, r->length, r->c1, r->c1_len, r->code_hash))
+    return 1;
+}
+
+// known_hash (when set) is the caller's cached build_code_hash for this stage's code: req_init's hashing is
+// the per-retry cost while a shader is pending (every draw re-ran it), and a program serial identifies the
+// code exactly as stagem already trusts for stage lookup.
+static int req_init_h(Req *r, int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size, const uint8_t *c1,
+                      const GfxShaderAnswers *a, const uint8_t *known_hash) {
+    if (!req_head(r, stage, control, code, code_size, c1)) return 0;
+    if (known_hash) memcpy(r->code_hash, known_hash, 32);
+    else if (!build_code_hash(stage, control, code, r->length, r->c1, r->c1_len, r->code_hash))
         return fail("out of memory", NULL), 0;
     paths();
     UseMask m;
     r->final = use_find(r->code_hash, &m);
     build_key(r->code_hash, a, r->final ? &m : NULL, r->key, r->iid);
+    return 1;
+}
+
+static int req_init(Req *r, int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size, const uint8_t *c1,
+                    const GfxShaderAnswers *a) {
+    return req_init_h(r, stage, control, code, code_size, c1, a, NULL);
+}
+
+// The code hash req_init would compute, for a caller that caches it per program serial (vk_exec_draw.c).
+int gfx_shader_code_hash(int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size, const uint8_t *c1,
+                         uint8_t out[32]) {
+    Req r;
+    if (!req_head(&r, stage, control, code, code_size, c1)) return 0;
+    if (!build_code_hash(stage, control, code, r.length, r.c1, r.c1_len, r.code_hash)) return fail("out of memory", NULL), 0;
+    memcpy(out, r.code_hash, 32);
     return 1;
 }
 
@@ -1176,6 +1195,15 @@ const GfxShader *gfx_shader_get(int stage, const uint8_t *control, const uint8_t
                                 const uint8_t *c1, const GfxShaderAnswers *a) {
     Req r;
     if (!req_init(&r, stage, control, code, code_size, c1, a)) return NULL;
+    const GfxShader *s = get_one(&r, stage, control, code, a);
+    if (s) ans_note(&r, stage, control, code, a, s);
+    return s;
+}
+
+const GfxShader *gfx_shader_get_hashed(int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size,
+                                       const uint8_t *c1, const GfxShaderAnswers *a, const uint8_t *known_hash) {
+    Req r;
+    if (!req_init_h(&r, stage, control, code, code_size, c1, a, known_hash)) return NULL;
     const GfxShader *s = get_one(&r, stage, control, code, a);
     if (s) ans_note(&r, stage, control, code, a, s);
     return s;
@@ -1383,8 +1411,19 @@ const GfxShader *gfx_shader_get_async(int stage, const uint8_t *control, const u
     return s;
 }
 
+const GfxShader *gfx_shader_get_async_hashed(int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size,
+                                             const GfxShaderAnswers *a, int *pending, const uint8_t *known_hash) {
+    *pending = 0;
+    Req r;
+    if (!req_init_h(&r, stage, control, code, code_size, NULL, a, known_hash)) return NULL;
+    const GfxShader *s = get_async_one(r, stage, control, code, a, pending);
+    if (s) ans_note(&r, stage, control, code, a, s);
+    return s;
+}
+
 static const GfxShader *get_async_one(Req r, int stage, const uint8_t *control, const uint8_t *code,
                                       const GfxShaderAnswers *a, int *pending) {
+    *pending = 0;   // every return path below answers for it (a cached or synchronous result is not pending)
     GfxShader *s = mem_find(r.key);
     if (s) return plat_inc64(&n_hits), s;
     plat_mutex_lock_shared(&X.lock);
@@ -1430,12 +1469,14 @@ static const GfxShader *get_async_one(Req r, int stage, const uint8_t *control, 
     return translate(&r, stage, control, code, a);         // no worker or out of memory
 }
 
-const GfxShader *gfx_shader_await(int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size,
-                                  const GfxShaderAnswers *a) {
-    int pending;
-    const GfxShader *s = gfx_shader_get_async(stage, control, code, code_size, a, &pending);
+const GfxShader *gfx_shader_await_hashed(int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size,
+                                         const GfxShaderAnswers *a, const uint8_t *known_hash) {
     Req r;
-    if (!pending || !req_init(&r, stage, control, code, code_size, NULL, a)) return s;
+    if (!req_init_h(&r, stage, control, code, code_size, NULL, a, known_hash)) return NULL;
+    int pending;
+    const GfxShader *s = get_async_one(r, stage, control, code, a, &pending);
+    if (s) ans_note(&r, stage, control, code, a, s);
+    if (!pending) return s;
     uint64_t p0 = perf_begin();   // the wait counts as the render thread's translation time
     plat_mutex_lock(&X.lock);
     for (XJob *j = X.head, *prev = NULL; j; prev = j, j = j->next)
@@ -1452,8 +1493,14 @@ const GfxShader *gfx_shader_await(int stage, const uint8_t *control, const uint8
     plat_mutex_unlock(&X.lock);
     perf_end(PERF_XLATE, p0);
     if (w) return NULL;                                    // failed: logged by the worker
-    s = gfx_shader_get_async(stage, control, code, code_size, a, &pending);
+    s = get_async_one(r, stage, control, code, a, &pending);
+    if (s) ans_note(&r, stage, control, code, a, s);
     return pending ? NULL : s;
+}
+
+const GfxShader *gfx_shader_await(int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size,
+                                  const GfxShaderAnswers *a) {
+    return gfx_shader_await_hashed(stage, control, code, code_size, a, NULL);
 }
 
 uint64_t gfx_shader_async_done(void) { return (uint64_t)n_async; }
@@ -1625,8 +1672,6 @@ uint32_t gfx_shader_inputs(const GfxShader *s, GfxShaderIo io[32]) {
     if (io) memcpy(io, s->in, sizeof s->in);
     return s->in_mask;
 }
-
-int gfx_shader_builtin_inputs(const GfxShader *s) { return s->sys_in; }
 
 uint32_t gfx_shader_outputs(const GfxShader *s, GfxShaderIo io[32]) {
     if (io) memcpy(io, s->out, sizeof s->out);

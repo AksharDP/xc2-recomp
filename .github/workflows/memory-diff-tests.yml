@@ -1,0 +1,25 @@
+name: Memory write-back comparisons
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Install Clang
+        run: sudo apt-get update && sudo apt-get install -y clang
+      - name: Check changed bytes and protected-page boundaries
+        env:
+          CC: clang
+          XC2_TEST_REQUIRE_DEPS: "1"
+        run: python tests/memory_diff_test.py

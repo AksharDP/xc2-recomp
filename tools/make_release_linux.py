@@ -570,6 +570,7 @@ def main():
     if args.prove:
         prove(out)
         return
+    mr.check_nup_digests()   # as make_release.py: build_sources ships recomplauncher.json, which may offer a .nup
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)

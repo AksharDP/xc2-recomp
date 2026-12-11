@@ -147,6 +147,10 @@ def romfs_verified(romfs, expected):
     if not index.is_file() or not (romfs / 'romfs.bin').is_file():
         return False
     report = json.loads(index.read_text())
+    if report.get('source') == 'nup':
+        # written from a .nup (tools/xc2_nup.py write_romfs): its own layout, identified by the files it holds
+        digest = expected['romfs'].get('files_sha256')
+        return bool(digest) and report.get('files_sha256') == digest
     return report.get('romfs_sha256') == expected['romfs']['sha256'] and report.get('romfs_size') == expected['romfs']['size']
 
 

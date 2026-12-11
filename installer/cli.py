@@ -1,7 +1,8 @@
 """Command line: python -m installer --base FILE --update FILE --keys FILE [--dlc FILE ...] --lang CODE --dest DIR
                                      [--root DIR] [--temp DIR] [--verify] [--progress-lines]
 
-A first install needs every option but --lang, which defaults to en-US, or Japanese when the game files have no
+A first install needs every option but --lang (with a .nup as --base: no --keys, and --update only when the .nup
+has no update), which defaults to en-US, or Japanese when the game files have no
 English (the Japanese release). The language must be one the game files have text for: the Americas and Europe release
 has English, French, German, Italian, Spanish and Korean, the Japanese one Japanese and Chinese (python -m
 installer.probe lists them). On a folder with xc2-install.json (resume after a cancel or failure, or update with a
@@ -37,11 +38,13 @@ def cancel(signum, frame):
 
 def main(argv=None):
     ap = Parser(prog='python -m installer', description=__doc__.splitlines()[0])
-    ap.add_argument('--base', type=Path, help='base game, XCI or NSP')
-    ap.add_argument('--update', type=Path, help='3.0.1 update NSP')
+    ap.add_argument('--base', type=Path, help='base game: a .nup (no keys; it may hold the update and add-on '
+                                              'content), or an XCI or NSP')
+    ap.add_argument('--update', type=Path, help='3.0.1 update: an NSP, or a second .nup when the base game .nup '
+                                                'has none')
     # extend: RecompLauncher passes one --dlc=FILE per add-on it was given; the plain form takes them all in one option
     ap.add_argument('--dlc', type=Path, nargs='*', action='extend', help='add-on content NSPs (optional)')
-    ap.add_argument('--keys', type=Path, help='prod.keys')
+    ap.add_argument('--keys', type=Path, help='prod.keys (only for XCI and NSP files)')
     ap.add_argument('--lang', help='game language, a Switch language code (en-US, en-GB, ja, de, fr, ...)')
     ap.add_argument('--dest', type=Path, required=True, help='install folder')
     ap.add_argument('--root', type=Path, help='release folder or repository (default: the folder above installer/)')

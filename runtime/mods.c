@@ -39,6 +39,7 @@
 #include <strings.h>
 
 #include "cfg.h"
+#include "fs.h"
 #include "host.h"
 #include "modcode.h"
 #include "mods.h"
@@ -865,8 +866,7 @@ void mods_probe_packs(int (*installed)(int index)) { probe_installed = installed
 int mods_pack_installed(int index) {
     if (index == MODS_BASE_ROMFS) return 1;
     if (probe_installed) return probe_installed(index);
-    char p[2200];
-    return snprintf(p, sizeof p, "%s/../aoc/%d", rt_config()->romfs, index) < (int)sizeof p && plat_dir_exists(p);
+    return fs_aoc_installed(index);   // cached per index in fs_host.c (probed per row at startup)
 }
 
 // A pack index fs_host.c aoc_accept may take a mod's files from (installed or not).

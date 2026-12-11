@@ -66,6 +66,17 @@ const GfxShader *gfx_shader_get_async(int stage, const uint8_t *control, const u
 // NULL when the translation failed.
 const GfxShader *gfx_shader_await(int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size,
                                   const GfxShaderAnswers *a);
+// The code hash the *_get functions above compute per call (SHA-256 over control+code+c1): a caller that
+// identifies code by program serial (vk_exec_draw.c's stagem) can cache it there and pass it to the _hashed
+// variants instead of re-hashing per draw (per retry while a shader is pending).
+int gfx_shader_code_hash(int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size, const uint8_t *c1,
+                         uint8_t out[32]);
+const GfxShader *gfx_shader_get_hashed(int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size,
+                                       const uint8_t *c1, const GfxShaderAnswers *a, const uint8_t *known_hash);
+const GfxShader *gfx_shader_get_async_hashed(int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size,
+                                             const GfxShaderAnswers *a, int *pending, const uint8_t *known_hash);
+const GfxShader *gfx_shader_await_hashed(int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size,
+                                         const GfxShaderAnswers *a, const uint8_t *known_hash);
 uint64_t gfx_shader_async_done(void);                      // translations finished by the background worker
 // Transform feedback of a vertex shader: its record stride in bytes, 0 when it has none, and in words the output
 // attribute word stored at each 4 bytes of a record.
@@ -122,7 +133,6 @@ int gfx_shader_resources(const GfxShader *s, int kind, const GfxShaderRes **res)
 // Texture/image slots whose type its translation read; in *texs and *imgs, those whose GFX_TEX_SINT or _UINT it reads.
 uint32_t gfx_shader_slot_mask(const GfxShader *s, uint32_t *texs, uint32_t *imgs);
 uint32_t gfx_shader_inputs(const GfxShader *s, GfxShaderIo io[32]);    // Input Locations (VS attributes, FS varyings) as a mask
-int gfx_shader_builtin_inputs(const GfxShader *s);                    // 1 when an Input is a BuiltIn (VertexIndex...): not in the mask
 uint32_t gfx_shader_outputs(const GfxShader *s, GfxShaderIo io[32]);   // Output Locations (VS varyings, FS colour targets)
 void gfx_shader_local_size(const GfxShader *s, uint32_t local[3]);     // CS: the LocalSize execution mode; 1, 1, 1 otherwise
 

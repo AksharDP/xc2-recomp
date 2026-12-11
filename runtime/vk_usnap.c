@@ -44,7 +44,10 @@ typedef struct Arena {
 } Arena;
 
 typedef struct { uint64_t lo, hi; } Rng;
-typedef struct { uint64_t lo, hi, off; int dropped; } Reg;
+// buf/map set when the range's bytes are the mirror capture's staged copy (runtime/vk_memory.c
+// vk_mem_staged_find), not the usnap arena's: the copy into the arena is skipped and bindings read the
+// staging buffer at off.
+typedef struct { uint64_t lo, hi, off; int dropped; VkBuffer buf; const uint8_t *map; } Reg;
 typedef struct { uint64_t lo, hi, fence; } Wrote;
 
 // A capture: the merged ranges and the arena holding their bytes as of the submit call, and the programs the
@@ -69,6 +72,7 @@ static struct {
     int nwr, cwr;
     // since the last summary
     uint64_t subs, hits, drops, inflight;
+    uint64_t wr_seen, wr_max;   // GPU-write ranges at each prune (before merging), sum and max
 } U;
 
 // The capture's state (submitting thread, cap_lock).
@@ -76,10 +80,15 @@ static PlatMutex cap_lock = PLAT_MUTEX_INIT;
 static struct {
     Rng *col;                   // collected ranges
     int ncol, ccol;
-    const void **bp;            // programs bound (OP_BIND_PROGRAM), in walk order
+    const void **bp;            // distinct programs bound (OP_BIND_PROGRAM), in first-bind walk order
     int nbp, cbp, bp_over;      // bp_over: a call nested deeper than CALL_DEPTH was not walked
+    const void **seen;          // cap_lock: open-addressing set of bp's entries (NULL: empty slot); bp_seen_* counts the binds
+    int seen_cap, seen_n, bp_seen_all;
+    const void *last_bp;        // the last program bound in walk order: the next submission's carry
     // since the last summary
     uint64_t subs, regions, bytes, copy_ns, refused, off_subs;
+    uint64_t bp_total, bp_max, prog_sort_ns;
+    uint64_t staged_bytes, staged_ranges;   // ranges already in the mirror capture's staging arena (runtime/vk_memory.c vk_mem_staged_find)
 } C;
 // The program bound when the next submission starts: the replay's bound state carries over from one submission to the
 // next (vk_exec.c state_reset runs once). Unknown after a submission whose walk was cut or skipped.
@@ -152,6 +161,47 @@ static void arena_done(void *arg) {   // completion thread (or a dropped capture
     if (a) vmaDestroyBuffer(vk_ctx()->vma, a->buf, a->alloc), free(a);
 }
 
+// cap_lock held: 1 when p (not NULL) is already in C.bp (inserting it there if not). A submission binds programs
+// hundreds of times (795 binds per submission on the pan route, max 1633) and take_programs sorted every bind
+// (0.03 ms), repeats included; collect dedups here so it sorts only the distinct list. The last bind in walk
+// order is kept apart for the carry.
+static int bp_hash(const void *p, int mask) {
+    return (int)((((uintptr_t)p >> 4) * 0x9E3779B97F4A7C15ull) >> 32) & mask;
+}
+
+static int bp_seen(const void *p) {
+    if (!C.seen || (C.seen_n + 1) * 10 > C.seen_cap * 7) {
+        int ncap = C.seen_cap ? C.seen_cap * 2 : 1024;
+        const void **nt = calloc((size_t)ncap, sizeof *nt);
+        if (!nt) rt_fatal("vk_usnap: out of memory");
+        for (int i = 0; i < C.seen_cap; i++) {
+            const void *q = C.seen[i];
+            if (!q) continue;
+            int k = bp_hash(q, ncap - 1);
+            while (nt[k]) k = (k + 1) & (ncap - 1);
+            nt[k] = q;
+        }
+        free(C.seen);
+        C.seen = nt, C.seen_cap = ncap;
+    }
+    int mask = C.seen_cap - 1;
+    int k = bp_hash(p, mask);
+    while (C.seen[k] && C.seen[k] != p) k = (k + 1) & mask;
+    if (C.seen[k]) return 1;
+    C.seen[k] = p, C.seen_n++;
+    return 0;
+}
+
+// cap_lock held: one OP_BIND_PROGRAM in walk order, from collect's walk or a copy's program list (vk_usnap_capture):
+// counts the bind, keeps it as the carry candidate and adds it to C.bp once.
+static void bp_add(const void *prog) {
+    C.last_bp = prog, C.bp_seen_all++;
+    if (!prog || !bp_seen(prog)) {
+        if (C.nbp == C.cbp) C.bp = grow(C.bp, &C.cbp, sizeof *C.bp);
+        C.bp[C.nbp++] = prog;
+    }
+}
+
 static void collect(const op_hdr *h, int depth) {
     for (;;) {
         if (h->size < sizeof *h || (h->size & 7) || h->op >= OP_COUNT_)
@@ -166,10 +216,7 @@ static void collect(const op_hdr *h, int depth) {
             if (depth < CALL_DEPTH) collect(nvn_op_first(((const p_jump *)a)->target), depth + 1);
             else C.bp_over = 1;
         }
-        if (h->op == OP_BIND_PROGRAM) {
-            if (C.nbp == C.cbp) C.bp = grow(C.bp, &C.cbp, sizeof *C.bp);
-            C.bp[C.nbp++] = ((const p_bind_program *)a)->prog;
-        }
+        if (h->op == OP_BIND_PROGRAM) bp_add(((const p_bind_program *)a)->prog);
         if (h->op == OP_BIND_UBO) {
             const p_bind_buf *b = a;
             if (b->addr && b->size) {
@@ -235,6 +282,8 @@ static void wr_prune(uint64_t done) {
     int n = 0;
     for (int i = 0; i < U.nwr; i++)
         if (U.wr[i].fence > done) U.wr[n++] = U.wr[i];
+    U.wr_seen += (uint64_t)n;
+    if ((uint64_t)n > U.wr_max) U.wr_max = (uint64_t)n;
     qsort(U.wr, (size_t)n, sizeof *U.wr, wr_by_lo);
     int m = 0;
     for (int i = 0; i < n; i++) {
@@ -247,15 +296,7 @@ static void wr_prune(uint64_t done) {
     }
     U.nwr = m;
 }
-static int wr_hits(uint64_t lo, uint64_t hi) {   // wr_prune ran: disjoint, sorted
-    int a = 0, b = U.nwr;
-    while (a < b) {
-        int k = (a + b) / 2;
-        if (U.wr[k].hi <= lo) a = k + 1;
-        else b = k;
-    }
-    return a < U.nwr && U.wr[a].lo < hi;
-}
+// (wr_hits is gone: vk_usnap_begin sweeps both sorted lists once instead of binary-searching per region.)
 
 static void summary(void) {
     plat_mutex_lock(&cap_lock);
@@ -266,12 +307,18 @@ static void summary(void) {
     double s = C.subs ? (double)C.subs : 1.0, r = U.subs ? (double)U.subs : 1.0;
     rt_log("vk_usnap: %llu submissions with a snapshot, %llu without; per submission %.0f ranges, %.1f KiB copied in "
            "%.3f ms, %.0f uniform bindings from the copy, %.1f dropped by GPU writes, %.1f left out (GPU writes in "
-           "flight), %.1f refused (not an imported pool)",
+           "flight), %.1f refused (not an imported pool), %.1f KiB bound from staging in %.0f ranges, "
+           "%.0f GPU-write ranges at prune (max %llu), %.0f programs bound (max %llu, %.3f ms sorting them)",
            (unsigned long long)C.subs, (unsigned long long)C.off_subs, C.regions / s, C.bytes / s / 1024.0,
-           C.copy_ns / s / 1e6, U.hits / r, U.drops / r, U.inflight / r, C.refused / s);
+           C.copy_ns / s / 1e6, U.hits / r, U.drops / r, U.inflight / r, C.refused / s,
+           C.staged_bytes / s / 1024.0, C.staged_ranges / s, U.wr_seen / r, (unsigned long long)U.wr_max,
+           C.bp_total / s, (unsigned long long)C.bp_max, C.prog_sort_ns / s / 1e6);
     C.subs = C.off_subs = C.regions = C.bytes = C.copy_ns = C.refused = 0;
+    C.staged_bytes = C.staged_ranges = 0;
+    C.bp_total = C.bp_max = C.prog_sort_ns = 0;
     plat_mutex_unlock(&cap_lock);
     U.subs = U.hits = U.drops = U.inflight = 0;
+    U.wr_seen = U.wr_max = 0;
 }
 
 // The submit call: the uniform ranges the submission binds, merged, those that lie wholly in one imported pool copied.
@@ -285,6 +332,10 @@ static int by_ptr(const void *a, const void *b) {
 // distinct; unknown when the carried one is or the walk was cut. Leaves the one bound at its end as the next carry.
 static void take_programs(UCap *cap) {
     cap->progs_known = carry_known && !C.bp_over;
+    // The bind counters describe the binds collect walked, known carry or not (a cut walk counts its prefix);
+    // only the sort is skipped when the carried set is unknown, so only its time stays inside the known branch.
+    C.bp_total += (uint64_t)C.bp_seen_all;
+    if ((uint64_t)C.bp_seen_all > C.bp_max) C.bp_max = (uint64_t)C.bp_seen_all;
     if (cap->progs_known) {
         int n = C.nbp + 1;
         if (!(cap->progs = malloc(sizeof *cap->progs * (size_t)n))) rt_fatal("vk_usnap: out of memory");
@@ -292,14 +343,16 @@ static void take_programs(UCap *cap) {
         if (carry) cap->progs[k++] = carry;
         memcpy(cap->progs + k, C.bp, sizeof *C.bp * (size_t)C.nbp);
         k += C.nbp;
+        uint64_t sort0 = kern_now_ns();
         qsort(cap->progs, (size_t)k, sizeof *cap->progs, by_ptr);
+        C.prog_sort_ns += kern_now_ns() - sort0;
         int m = 0;
         for (int i = 0; i < k; i++)
             if (!m || cap->progs[m - 1] != cap->progs[i]) cap->progs[m++] = cap->progs[i];
         cap->nprogs = m;
     }
     if (C.bp_over) carry_known = 0;
-    else if (C.nbp) carry = C.bp[C.nbp - 1], carry_known = 1;
+    else if (C.bp_seen_all) carry = C.last_bp, carry_known = 1;
 }
 
 int vk_usnap_programs(const void *p, const void *const **out) {
@@ -309,7 +362,7 @@ int vk_usnap_programs(const void *p, const void *const **out) {
     return cap->nprogs;
 }
 
-void *vk_usnap_capture(const uint64_t *handles, int n) {
+void *vk_usnap_capture(void *mcap, const uint64_t *handles, int n) {
     if (!RT_KNOB_ON(mode())) {
         plat_mutex_lock(&cap_lock);
         C.off_subs++;
@@ -321,9 +374,26 @@ void *vk_usnap_capture(const uint64_t *handles, int n) {
     if (!cap) rt_fatal("vk_usnap: out of memory");
     uint64_t t0 = kern_now_ns();
     plat_mutex_lock(&cap_lock);
-    C.ncol = 0, C.nbp = 0, C.bp_over = 0;
-    for (int i = 0; i < n; i++)
-        if (handles[i]) collect(nvn_op_first(handles[i]), 0);
+    C.ncol = 0, C.nbp = 0, C.bp_over = 0, C.bp_seen_all = 0, C.last_bp = NULL;
+    if (C.seen) memset(C.seen, 0, (size_t)C.seen_cap * sizeof *C.seen);
+    C.seen_n = 0;
+    for (int i = 0; i < n; i++) {
+        if (!handles[i]) continue;
+        const void **progs;
+        const uint64_t *ubo;
+        int nprogs, nubo;
+        if (nvn_copy_lists(handles[i], &progs, &nprogs, &ubo, &nubo)) {
+            // The recording's own lists (EndRecording): the binds collect() would see, in the same order, without the walk.
+            for (int k = 0; k < nprogs; k++) bp_add(progs[k]);
+            for (int k = 0; k < nubo; k++) {
+                uint64_t addr = ubo[2 * k], size = ubo[2 * k + 1];
+                if (!addr || !size) continue;
+                if (C.ncol == C.ccol) C.col = grow(C.col, &C.ccol, sizeof *C.col);
+                uint64_t m = size < MAX_RANGE ? size : MAX_RANGE;
+                C.col[C.ncol++] = (Rng){addr & ~(uint64_t)(ALIGN - 1), addr + m};
+            }
+        } else collect(nvn_op_first(handles[i]), 0);
+    }
     take_programs(cap);
     sort_col();
     int creg = 0;
@@ -339,15 +409,32 @@ void *vk_usnap_capture(const uint64_t *handles, int n) {
             continue;
         }
         if (cap->nreg == creg) cap->reg = grow(cap->reg, &creg, sizeof *cap->reg);
-        cap->reg[cap->nreg++] = (Reg){lo, hi, total, 0};
+        {
+            // Already copied by the mirror capture of this submit (runtime/vk_memory.c vk_mem_capture ran
+            // first): bind from its staging arena instead of copying again. 256-aligned offsets only (the
+            // largest uniform alignment).
+            VkBuffer sbuf;
+            VkDeviceSize soff;
+            const uint8_t *smap;
+            if (vk_mem_staged_find(mcap, lo, hi - lo, &sbuf, &soff, &smap) && !(soff % 256)) {
+                cap->reg[cap->nreg++] = (Reg){lo, hi, soff, 0, sbuf, smap};
+                C.staged_bytes += hi - lo, C.staged_ranges++;
+                continue;
+            }
+        }
+        cap->reg[cap->nreg++] = (Reg){lo, hi, total, 0, VK_NULL_HANDLE, NULL};
         total += (hi - lo + ALIGN - 1) & ~(uint64_t)(ALIGN - 1);
     }
     cap->done = vk_sync_fence_done();   // before the copy: a write-back done later is not in its bytes
-    if (cap->nreg && (cap->arena = arena_get(total))) {
-        for (int i = 0; i < cap->nreg; i++)
+    // total == 0: every range is staged by the mirror capture, so no arena is needed (or asked for: a NULL
+    // arena must not disable a snapshot that only binds staged ranges, vk_usnap_begin).
+    if (cap->nreg && (!total || (cap->arena = arena_get(total)) != NULL)) {
+        for (int i = 0; i < cap->nreg; i++) {
+            if (cap->reg[i].buf) continue;   // staged by the mirror capture: no second copy (all of them when arena is NULL)
             memcpy(cap->arena->map + cap->reg[i].off, (const void *)(uintptr_t)cap->reg[i].lo,
                    cap->reg[i].hi - cap->reg[i].lo);
-        vmaFlushAllocation(vk_ctx()->vma, cap->arena->alloc, 0, total);   // a no-op on coherent memory
+        }
+        if (cap->arena) vmaFlushAllocation(vk_ctx()->vma, cap->arena->alloc, 0, total);   // a no-op on coherent memory
         C.subs++, C.regions += (uint64_t)cap->nreg, C.bytes += total, C.copy_ns += kern_now_ns() - t0;
     }
     plat_mutex_unlock(&cap_lock);
@@ -376,9 +463,16 @@ void vk_usnap_begin(void *p, uint64_t fence) {
     U.reg = cap->reg, U.nreg = cap->nreg, U.arena = cap->arena;
     free(cap->progs);   // the queue item owns its copy (vk_backend.c vk_be_submit)
     free(cap);
-    if (!U.arena) return;
-    for (int i = 0; i < U.nreg; i++)
-        if (wr_hits(U.reg[i].lo, U.reg[i].hi)) U.reg[i].dropped = 1, U.inflight++;
+    if (!U.arena) {   // an arena-less snapshot stands only when every range binds from mirror staging
+        int needs_arena = 0;
+        for (int i = 0; i < U.nreg; i++) needs_arena |= !U.reg[i].buf;
+        if (needs_arena) return;
+    }
+    int wi = 0;   // both lists are sorted and disjoint: one sweep instead of a binary search per region
+    for (int i = 0; i < U.nreg; i++) {
+        while (wi < U.nwr && U.wr[wi].hi <= U.reg[i].lo) wi++;
+        if (wi < U.nwr && U.wr[wi].lo < U.reg[i].hi) U.reg[i].dropped = 1, U.inflight++;
+    }
     U.on = 1;
     U.subs++;
 }
@@ -406,7 +500,7 @@ int vk_usnap_find(uint64_t addr, uint64_t n, uint64_t align, VkDescriptorBufferI
     if (r->dropped || addr < r->lo || addr + n > r->hi) return 0;
     uint64_t off = r->off + (addr - r->lo);
     if (off % align) return 0;
-    *out = (VkDescriptorBufferInfo){U.arena->buf, off, n};
+    *out = (VkDescriptorBufferInfo){r->buf ? r->buf : U.arena->buf, off, n};
     if (vk_capture_on) vk_capture_note(addr, n);   // XC2_CAPTURE: a uniform block read from the submit snapshot
     U.hits++;
     return 1;
@@ -420,7 +514,7 @@ const void *vk_usnap_host(uint64_t addr, uint64_t n) {
     if (i >= U.nreg) return NULL;
     const Reg *r = &U.reg[i];
     if (r->dropped || addr < r->lo || addr + n > r->hi) return NULL;
-    return U.arena->map + r->off + (addr - r->lo);
+    return (r->map ? r->map : U.arena->map) + r->off + (addr - r->lo);
 }
 
 // The same bytes copied to dst; 0 when the snapshot lacks them.
@@ -434,8 +528,17 @@ int vk_usnap_read(uint64_t addr, uint64_t n, void *dst) {
 
 void vk_usnap_drop(uint64_t addr, uint64_t n) {
     if (!__atomic_load_n(&umode, __ATOMIC_RELAXED) || !n) return;
-    if (U.nwr == U.cwr) U.wr = grow(U.wr, &U.cwr, sizeof *U.wr);
-    U.wr[U.nwr++] = (Wrote){addr, addr + n, U.fence};
+    if (U.nwr && addr <= U.wr[U.nwr - 1].hi && U.wr[U.nwr - 1].lo <= addr + n) {
+        // The terrain rewrites one block before every draw: fold the rewrite into the newest entry (the
+        // same overlap/touch merge wr_prune would do after sorting, with the newest fence winning).
+        Wrote *e = &U.wr[U.nwr - 1];
+        if (addr < e->lo) e->lo = addr;
+        if (addr + n > e->hi) e->hi = addr + n;
+        if (U.fence > e->fence) e->fence = U.fence;
+    } else {
+        if (U.nwr == U.cwr) U.wr = grow(U.wr, &U.cwr, sizeof *U.wr);
+        U.wr[U.nwr++] = (Wrote){addr, addr + n, U.fence};
+    }
     if (!U.on) return;
     for (int i = first_above(addr); i < U.nreg && U.reg[i].lo < addr + n; i++)
         if (!U.reg[i].dropped) U.reg[i].dropped = 1, U.drops++, U.gen++;

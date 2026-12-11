@@ -13,7 +13,8 @@
   },
   "romfs": {
     "size": 14027333364,
-    "sha256": "d4a66c8301bce786e01cd4f33ff170bc43de141ba62554d01acb71e8f5cba08e"
+    "sha256": "d4a66c8301bce786e01cd4f33ff170bc43de141ba62554d01acb71e8f5cba08e",
+    "files_sha256": "f240b121f6982f2762e37df1e87c66818b2ee30acc321efc75682fb337a59829"
   },
   "title_version": 983040
 }

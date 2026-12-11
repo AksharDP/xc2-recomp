@@ -13,6 +13,8 @@ static VkCtx ctx;
 static VkBuffer in_flight;
 // The fake queue retains uses until QueueWaitIdle, even after host recording ends.
 static int waits, copies, destroys;
+static int thaws;
+static const uint8_t *thaw_guest;
 VkCtx *vk_ctx(void) { return &ctx; }
 _Noreturn void rt_fatal(const char *fmt, ...) {
     va_list a;
@@ -52,6 +54,13 @@ void vk_texture_range_gone(uint64_t a, uint64_t b, VmaAllocation c) {
 void mem_thaw(uint64_t a, uint64_t b) {
     (void)a;
     (void)b;
+    thaws++;
+    if (thaw_guest)
+        for (int i = 0; i < 129; i++)
+            if (thaw_guest[i] != 0xa5) {
+                fputs("write-back stored before thawing\n", stderr);
+                exit(45);
+            }
 }
 void vk_queue_lock(void) {}
 void vk_queue_unlock(void) {}
@@ -84,9 +93,49 @@ void vmaDestroyBuffer(VmaAllocator a, VkBuffer b, VmaAllocation c) {
         exit(42);
     }
 }
+VkResult vmaInvalidateAllocation(VmaAllocator a, VmaAllocation b, VkDeviceSize c, VkDeviceSize d) {
+    (void)a; (void)b; (void)c; (void)d;
+    return VK_SUCCESS;
+}
+static int mirror_writeback(int changed) {
+    _Alignas(4096) uint8_t guest[129], before[129] = {0}, after[129] = {0}, expected[129];
+    memset(guest, 0xa5, sizeof guest);
+    memcpy(expected, guest, sizeof guest);
+    // One fully changed vector, one partial vector and the tail byte.
+    int count = 0;
+    if (changed)
+        for (int i = 0; i < 129; i++)
+            if (i < 16 || i == 32 || i == 128) after[i] = expected[i] = 1, count++;
+    WbJob *j = calloc(1, sizeof *j);
+    if (!j) return 92;
+    j->bufs = calloc(2, sizeof *j->bufs);
+    j->before = calloc(2, sizeof *j->before);
+    j->after = calloc(1, sizeof *j->after);
+    if (!j->bufs || !j->before || !j->after) return 92;
+    uint64_t lo = (uintptr_t)guest;
+    j->nbufs = 2, j->nbefore = 2, j->nafter = 1, j->fence = 7;
+    j->bufs[0] = (WbBuf){.map = before, .buf = (VkBuffer)(uintptr_t)1};
+    j->bufs[1] = (WbBuf){.map = after, .buf = (VkBuffer)(uintptr_t)2};
+    // Out of order to exercise runtime/vk_memory.c wb_done's sorting and piece offsets too.
+    j->before[0] = (WbPiece){lo+64,lo+129,64,0};
+    j->before[1] = (WbPiece){lo,lo+64,0,0};
+    j->after[0] = (WbPiece){lo,lo+129,0,1};
+    thaw_guest = guest;
+    wb_done(j);
+    if (memcmp(guest,expected,sizeof guest) || thaws != changed || destroys != 2 ||
+        m_wb_changed != count || m_wb_kept != 129-count || m_wb_redo != 1 ||
+        nwredo != 1 || wredo[0].fence != 7) {
+        fputs("mirror write-back corrupted CPU bytes, thaw timing or accounting\n", stderr);
+        return 46;
+    }
+    free(wredo);
+    return 0;
+}
 int main(int argc, char **argv) {
     if (argc != 2)
         return 2;
+    if (!strcmp(argv[1], "mirror-changed")) return mirror_writeback(1);
+    if (!strcmp(argv[1], "mirror-unchanged")) return mirror_writeback(0);
     int staged = !strcmp(argv[1], "staged");
     int live = !strcmp(argv[1], "live");
     _Alignas(4096) uint8_t guest[4096] = {0}, shadow[4096] = {0};

@@ -229,6 +229,101 @@ static int copy_file(const char *src, const char *dst, int durable, uint64_t *by
     return ok ? 0 : -1;
 }
 
+// Save identity manifest: at work-create (and after each commit) every working file's identity
+// (PlatFileId of the work file and of the committed file it was copied from) is recorded, keyed by work
+// path. A commit then hard-links a file whose work and base identities both still match the manifest
+// without byte-comparing them (same_file below reads both fully: ~82 files per commit, mostly unchanged).
+// Any host mutation of a work file through this layer (open for write, delete, rename, recursive delete)
+// invalidates its entry, and a mismatch on either identity falls back to the byte compare, so a stale
+// entry can only cost the compare, never correctness. (An external writer preserving inode, size and both
+// timestamps while changing bytes would fool it; in-process writes cannot.)
+typedef struct { char *path; PlatFileId work, base; int valid; } ManifestEnt;
+static ManifestEnt *manifest;
+static int nmanifest, cmanifest;
+static PlatMutex manifest_lock = PLAT_MUTEX_INIT;
+
+static int file_id_of(const char *path, PlatFileId *out) {
+    PlatFile *f = plat_fs_open(path, 0, NULL);
+    int ok = f && plat_file_id(f, out);
+    if (f) plat_file_close(f);
+    return ok;
+}
+
+static int file_id_eq(const PlatFileId *a, const PlatFileId *b) {
+    return a->volume == b->volume && a->file_id == b->file_id && a->size == b->size &&
+           a->write_time == b->write_time && a->create_time == b->create_time;
+}
+
+static void manifest_clear(void) {
+    plat_mutex_lock(&manifest_lock);
+    for (int i = 0; i < nmanifest; i++) free(manifest[i].path);
+    nmanifest = 0;
+    plat_mutex_unlock(&manifest_lock);
+}
+
+// Records every file under work (and its counterpart under base when present). Failures just leave the
+// entry absent (the byte compare covers it).
+static void manifest_build_walk(const char *work, const char *base) {
+    Listing l;
+    if (list_dir(work, &l)) return;
+    for (int i = 0; i < l.n; i++) {
+        char *w = join(work, l.e[i].name);
+        char *b = base ? join(base, l.e[i].name) : NULL;
+        if (l.e[i].kind == PLAT_FS_DIR) manifest_build_walk(w, b);
+        else if (l.e[i].kind != PLAT_FS_LINK) {
+            ManifestEnt e = {0};
+            e.path = w;
+            if (file_id_of(w, &e.work) && (!b || file_id_of(b, &e.base))) {
+                e.valid = 1;
+                plat_mutex_lock(&manifest_lock);
+                if (nmanifest == cmanifest) {
+                    cmanifest = cmanifest ? cmanifest * 2 : 64;
+                    manifest = realloc(manifest, (size_t)cmanifest * sizeof *manifest);
+                    need(manifest != NULL, "save manifest");
+                }
+                manifest[nmanifest++] = e;
+                plat_mutex_unlock(&manifest_lock);
+                w = NULL;   // owned by the entry now
+            }
+        }
+        free(w);
+        free(b);
+    }
+    listing_free(l.e, l.n);
+}
+
+static void manifest_build(const char *work, const char *base) {
+    manifest_clear();
+    manifest_build_walk(work, base);
+}
+
+// Invalidates the entry for path (and, for a directory, everything under it).
+static void manifest_invalidate(const char *path) {
+    plat_mutex_lock(&manifest_lock);
+    size_t n = strlen(path);
+    for (int i = 0; i < nmanifest; i++) {
+        if (!manifest[i].valid) continue;
+        const char *p = manifest[i].path;
+        if (!strcmp(p, path) || (!strncmp(p, path, n) && p[n] == '/')) manifest[i].valid = 0;
+    }
+    plat_mutex_unlock(&manifest_lock);
+}
+
+// 1 when work and base still carry the identities manifest recorded for work's path (bytes unchanged
+// through this layer since). Opens both files for identity only; reads nothing.
+static int manifest_same(const char *work, const char *base) {
+    PlatFileId iw, ib;
+    int ok = 0;
+    plat_mutex_lock(&manifest_lock);
+    for (int i = 0; i < nmanifest && !ok; i++)
+        if (manifest[i].valid && !strcmp(manifest[i].path, work)) {
+            ok = file_id_of(work, &iw) && file_id_of(base, &ib) && file_id_eq(&iw, &manifest[i].work) &&
+                 file_id_eq(&ib, &manifest[i].base);
+        }
+    plat_mutex_unlock(&manifest_lock);
+    return ok;
+}
+
 // Whether files a and b hold the same bytes; 0 when either cannot be read.
 static int same_file(const char *a, const char *b) {
     PlatFile *h[2] = {plat_fs_open(a, 0, NULL), plat_fs_open(b, 0, NULL)};
@@ -266,7 +361,7 @@ static int copy_tree(const char *src, const char *dst, const char *base, int dur
         if (b && !exists(b)) free(b), b = NULL;
         if (l.e[i].kind == PLAT_FS_DIR) bad = copy_tree(s, d, b, durable, nfiles, nlinked, bytes);
         else {
-            if (b && same_file(s, b) && !plat_fs_link(b, d)) bad = 0, ++*nlinked;
+            if (b && (manifest_same(s, b) || same_file(s, b)) && !plat_fs_link(b, d)) bad = 0, ++*nlinked;
             else bad = copy_file(s, d, durable, bytes);
             *nfiles += !bad;
             if (!bad && durable && crashed()) bad = -1;
@@ -496,11 +591,13 @@ static void work_create(void) {
     uint64_t bytes = 0;
     if (remove_tree(work_root) || copy_tree(save_root, work_root, NULL, 0, &n, &linked, &bytes))
         rt_fatal("fs: cannot make the save working copy");
+    manifest_build(work_root, exists(save_root) ? save_root : NULL);
     rt_log("host save working copy: %d files, %.1f MiB", n, bytes / 1048576.0);
 }
 
 // The last save unmount: changes no Commit took are dropped.
 static void work_discard(void) {
+    manifest_clear();
     if (plat_xchg32(&save_dirty, 0)) rt_log("fs: save unmounted without Commit; changes discarded");
     if (remove_tree(work_root)) rt_log("fs: save working copy not fully deleted (a file still open?)");
 }
@@ -535,6 +632,7 @@ static uint32_t save_commit_locked(void) {
     if (crashed()) return FS_R_INVALID_ARGUMENT;
     rotate_backup();
     plat_xchg32(&save_dirty, 0);
+    manifest_build(work_root, save_root);   // the committed save is the new base for the next commit
     rt_log("fs commit save: %d files, %d changed (%.1f MiB written), %d unchanged linked, in %.0f ms", nfiles,
            nfiles - linked, bytes / 1048576.0, linked, (plat_now_ns() - t0) / 1e6);
     return 0;
@@ -798,11 +896,28 @@ static uint32_t mount_cache(const char *name, int index) {
 
 static void aoc_dir(int index, char *out, size_t cap) { snprintf(out, cap, "%s/../aoc/%d", rt_config()->romfs, index); }
 
-static int aoc_installed(int index) {
-    char p[PATH_CAP];
-    aoc_dir(index, p, sizeof p);
-    return plat_fs_kind(p) == PLAT_FS_DIR;
+// Pack installs do not change while running, and the game probes packs per file (fs_aoc_list alone stats
+// ~510 paths): cache the verdict per index, atomically (game threads look packs up at once, as aoc_accept
+// already did locally; two threads that both look write the same value).
+static int8_t aoc_installed_cache[AOC_MAX];   // 0 not looked, 1 no, 2 yes
+
+int fs_aoc_installed(int index) {
+    if (index <= 0 || index >= AOC_MAX) {
+        char p[PATH_CAP];
+        aoc_dir(index, p, sizeof p);
+        return plat_fs_kind(p) == PLAT_FS_DIR;
+    }
+    int8_t v = __atomic_load_n(&aoc_installed_cache[index], __ATOMIC_RELAXED);
+    if (!v) {
+        char p[PATH_CAP];
+        aoc_dir(index, p, sizeof p);
+        v = (int8_t)(plat_fs_kind(p) == PLAT_FS_DIR ? 2 : 1);
+        __atomic_store_n(&aoc_installed_cache[index], v, __ATOMIC_RELAXED);
+    }
+    return v == 2;
 }
+
+static int aoc_installed(int index) { return fs_aoc_installed(index); }
 
 int fs_aoc_port_pack(void) {
     for (int i = 1; i < AOC_MAX; i++)
@@ -848,38 +963,41 @@ static int aoc_relative(const char *colon, char *rel, size_t cap) {
 // the game searches; for a file the prompts serve, every searched pack.
 typedef struct { int prompts; } AocAccept;
 static int aoc_accept(int index, void *ctx) {
-    // 0 not looked, 1 no, 2 yes: the install does not change while running. Game threads look packs up at once, so the
-    // byte is read and written atomically; two threads that both look write the same value.
-    static int8_t installed[AOC_MAX];
     const AocAccept *a = ctx;
     if (index == MODS_BASE_ROMFS) return 1;
     if (index <= 0 || index >= AOC_MAX || index == AOC_UNSEARCHED || index == AOC_PORT_PACK) return 0;
     if (a->prompts) return 1;
-    int8_t v = __atomic_load_n(&installed[index], __ATOMIC_RELAXED);
-    if (!v) {
-        v = (int8_t)(aoc_installed(index) ? 2 : 1);
-        __atomic_store_n(&installed[index], v, __ATOMIC_RELAXED);
-    }
-    return v == 2;
+    return aoc_installed(index);   // cached in fs_aoc_installed
+}
+
+// Mount scan + relative path once: open_file/entry_type ask prompts then mods for the same path, which used
+// to rescan the mounts, renormalize and re-run prompts_file for each.
+static int aoc_lookup(const char *path, int *index, char *rel, size_t cap) {
+    const char *colon = path ? strchr(path, ':') : NULL;
+    if (!colon || colon[1] != '/') return 0;
+    size_t n = (size_t)(colon - path);
+    int idx = 0;
+    plat_mutex_lock_shared(&lock);
+    for (int i = 0; i < NMOUNTS; i++)
+        if (mounts[i].kind == M_AOC && strlen(mounts[i].name) == n && !strncmp(mounts[i].name, path, n))
+            idx = mounts[i].aoc;
+    plat_mutex_unlock_shared(&lock);
+    // The game's field BGM paths carry a doubled separator ("aoc1:/stream//bgm/m58.nop"); a mod lists the plain path,
+    // which aoc_relative produces.
+    if (!idx || !aoc_relative(colon, rel, cap)) return 0;
+    *index = idx;
+    return 1;
+}
+
+static int prompts_aoc_lookup(int index, const char *rel, char *out, size_t cap) {
+    return index && prompts_file(rel, out, cap);
 }
 
 // A player mod's file for an add-on content path (mods.c mods_top_file): the game looks a file up in each pack before
 // its base archive, so this is where XC2 mods replace archived files. Into out the host file; 0 when no mod has the
 // path (*is_dir: a folder some mod has files under).
-static int mod_aoc_path(const char *path, char *out, size_t cap, int *is_dir) {
-    const char *colon = path ? strchr(path, ':') : NULL;
-    if (!colon || colon[1] != '/') return 0;
-    size_t n = (size_t)(colon - path);
-    int index = 0;
-    plat_mutex_lock_shared(&lock);
-    for (int i = 0; i < NMOUNTS; i++)
-        if (mounts[i].kind == M_AOC && strlen(mounts[i].name) == n && !strncmp(mounts[i].name, path, n))
-            index = mounts[i].aoc;
-    plat_mutex_unlock_shared(&lock);
-    // The game's field BGM paths carry a doubled separator ("aoc1:/stream//bgm/m58.nop"); a mod lists the plain path,
-    // which aoc_relative produces.
-    char rel[PATH_CAP], own[PATH_CAP];
-    if (!index || !aoc_relative(colon, rel, sizeof rel)) return 0;
+static int mod_aoc_lookup(int index, const char *rel, char *out, size_t cap, int *is_dir) {
+    char own[PATH_CAP];
     // Whichever pack the game asks, the answer is the file of the highest mod in the Mods tab's order that has the
     // path, under any installed pack or in its base romfs folder (mods.c mods_top_file), so the order decides between
     // mods, as the menu says, and every mod's file goes before the game's own. The game asks the packs in turn and takes
@@ -897,20 +1015,19 @@ static int mod_aoc_path(const char *path, char *out, size_t cap, int *is_dir) {
     return mods_top_file(rel, aoc_accept, &a, out, cap, is_dir);
 }
 
+static int mod_aoc_path(const char *path, char *out, size_t cap, int *is_dir) {
+    int index;
+    char rel[PATH_CAP];
+    return aoc_lookup(path, &index, rel, sizeof rel) && mod_aoc_lookup(index, rel, out, cap, is_dir);
+}
+
 // The redrawn button prompt layout for an add-on content path (prompts.c prompts_file): the game asks every pack for
 // a menu file before its base archive. Into out the host file; 0 for another path or with the game's own prompts. A
 // mod's file for the same path under any searched pack wins (mod_aoc_path after it).
 static int prompts_aoc_path(const char *path, char *out, size_t cap) {
-    const char *colon = path ? strchr(path, ':') : NULL;
-    if (!colon || colon[1] != '/') return 0;
-    size_t n = (size_t)(colon - path);
-    int aoc = 0;
-    plat_mutex_lock_shared(&lock);
-    for (int i = 0; i < NMOUNTS; i++)
-        if (mounts[i].kind == M_AOC && strlen(mounts[i].name) == n && !strncmp(mounts[i].name, path, n)) aoc = 1;
-    plat_mutex_unlock_shared(&lock);
+    int index;
     char rel[PATH_CAP];
-    return aoc && aoc_relative(colon, rel, sizeof rel) && prompts_file(rel, out, cap);
+    return aoc_lookup(path, &index, rel, sizeof rel) && prompts_aoc_lookup(index, rel, out, cap);
 }
 
 typedef struct { int32_t index; uint8_t reserved[0x1c]; } CacheStorageInfo;
@@ -1018,13 +1135,19 @@ static uint32_t open_file(uint64_t *out, const char *path, int mode) {
     uint32_t r = host_path_kind(path, p, sizeof p, &kind);
     if (r) return r;
     char m[PATH_CAP];
-    if (kind == M_AOC && prompts_aoc_path(path, m, sizeof m)) {
-        memcpy(p, m, sizeof p);
-        fs_trace("read from the prompts", m);
-    }
-    if (kind == M_AOC && mod_aoc_path(path, m, sizeof m, &is_dir) && !is_dir) {
-        memcpy(p, m, sizeof p);
-        fs_trace("read from a mod", m);
+    if (kind == M_AOC) {
+        char rel[PATH_CAP];
+        int aoc_idx = 0;
+        if (aoc_lookup(path, &aoc_idx, rel, sizeof rel)) {
+            if (prompts_aoc_lookup(aoc_idx, rel, m, sizeof m)) {
+                memcpy(p, m, sizeof p);
+                fs_trace("read from the prompts", m);
+            }
+            if (mod_aoc_lookup(aoc_idx, rel, m, sizeof m, &is_dir) && !is_dir) {
+                memcpy(p, m, sizeof p);
+                fs_trace("read from a mod", m);
+            }
+        }
     }
     if (plat_fs_kind(p) != PLAT_FS_FILE) return FS_R_PATH_NOT_FOUND;
     if ((kind == M_SAVE_RO || kind == M_AOC) && (mode & FS_OPEN_WRITE)) return FS_R_UNSUPPORTED_OPEN;
@@ -1039,6 +1162,7 @@ static uint32_t open_file(uint64_t *out, const char *path, int mode) {
             *out = FILE_BASE + (uint64_t)i;
             plat_mutex_unlock(&lock);
             if (save_writer) {
+                manifest_invalidate(p);   // written through this handle from here on: no longer manifest-clean
                 plat_inc32(&save_writers);
                 save_touched();
             }
@@ -1156,7 +1280,9 @@ static uint32_t delete_file(const char *path) {
     uint32_t r = save_change_path(path, p, sizeof p);
     if (r) return r;
     if (plat_fs_kind(p) == PLAT_FS_DIR) return FS_R_INVALID_ARGUMENT;   // DeleteFile on a directory
-    return fs_result(plat_fs_unlink(p));
+    int r0 = plat_fs_unlink(p);
+    if (!r0) manifest_invalidate(p);
+    return fs_result(r0);
 }
 
 static uint32_t rename_file(const char *from, const char *to) {
@@ -1167,7 +1293,9 @@ static uint32_t rename_file(const char *from, const char *to) {
     size_t n = strcspn(from, ":");
     if (strcspn(to, ":") != n || strncmp(from, to, n)) return FS_R_INVALID_PATH;   // across mounts
     if (exists(b)) return FS_R_ALREADY_EXISTS;
-    return fs_result(plat_fs_rename(a, b, 0));
+    int r0 = plat_fs_rename(a, b, 0);
+    if (!r0) manifest_invalidate(a), manifest_invalidate(b);   // both paths' identities move
+    return fs_result(r0);
 }
 
 static uint32_t entry_type(int *out, const char *path) {
@@ -1177,9 +1305,12 @@ static uint32_t entry_type(int *out, const char *path) {
     if (r) return r;
     if (!out) return FS_R_INVALID_ARGUMENT;
     int kind = plat_fs_kind(p), is_dir = 0;
-    char m[PATH_CAP];
-    if (prompts_aoc_path(path, m, sizeof m)) kind = PLAT_FS_FILE;
-    if (mod_aoc_path(path, m, sizeof m, &is_dir)) kind = is_dir ? PLAT_FS_DIR : PLAT_FS_FILE;   // a mod's file wins
+    char m[PATH_CAP], rel[PATH_CAP];
+    int aoc_idx = 0;
+    if (aoc_lookup(path, &aoc_idx, rel, sizeof rel)) {
+        if (prompts_aoc_lookup(aoc_idx, rel, m, sizeof m)) kind = PLAT_FS_FILE;
+        if (mod_aoc_lookup(aoc_idx, rel, m, sizeof m, &is_dir)) kind = is_dir ? PLAT_FS_DIR : PLAT_FS_FILE;   // a mod's file wins
+    }
     if (kind == PLAT_FS_MISSING) return FS_R_PATH_NOT_FOUND;
     *out = kind == PLAT_FS_DIR ? FS_ENTRY_DIRECTORY : FS_ENTRY_FILE;
     return 0;
@@ -1201,7 +1332,9 @@ static uint32_t delete_recursive(const char *path) {
     uint32_t r = save_change_path(path, p, sizeof p);
     if (r) return r;
     if (plat_fs_kind(p) != PLAT_FS_DIR) return FS_R_PATH_NOT_FOUND;
-    return remove_tree(p) ? FS_R_INVALID_ARGUMENT : 0;
+    int bad = remove_tree(p);
+    if (!bad) manifest_invalidate(p);   // prefix: every entry under p
+    return bad ? FS_R_INVALID_ARGUMENT : 0;
 }
 
 static uint32_t open_directory(uint64_t *out, const char *path, int mode) {

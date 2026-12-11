@@ -40,6 +40,15 @@ def load_texts(lang):
     return json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
 
 
+def is_nup(path):
+    """True for a .nup package (tools/xc2_nup.py MAGIC): it needs no keys and may hold the update."""
+    try:
+        with open(path, 'rb') as f:
+            return f.read(4) == b'NUP\x01'
+    except OSError:
+        return False
+
+
 class Catalog:
     """Window text: ids from text/<lang>.json, then text/en.json, then the id itself."""
 
@@ -165,8 +174,10 @@ class Form:
         update = self.update_mode()
         if not self.dest.strip():
             found.append('ui.need_dest')
+        nup = is_nup(self.base.strip()) if self.base.strip() else False
         if not update:
-            for name in ('base', 'update', 'keys'):
+            # a .nup needs no keys, and its update may be inside it (the CLI says so when it is not)
+            for name in ('base',) if nup else ('base', 'update', 'keys'):
                 value = getattr(self, name).strip()
                 if not value:
                     found.append(f'ui.need_{name}')
@@ -182,6 +193,13 @@ class Form:
                 if value and not Path(value).is_file():
                     found.append(f'ui.missing_{name}')
             if self.dlc_paths() and not self.keys.strip():   # add-ons are encrypted: adding them needs the keys
+                found.append('ui.need_keys')
+        if not update and nup:   # a chosen update or keys file must still exist; add-on NSPs need the keys
+            for name in ('update', 'keys'):
+                value = getattr(self, name).strip()
+                if value and not Path(value).is_file():
+                    found.append(f'ui.missing_{name}')
+            if self.dlc_paths() and not self.keys.strip():
                 found.append('ui.need_keys')
         if any(not Path(p).is_file() for p in self.dlc_paths()):
             found.append('ui.missing_dlc')
@@ -211,8 +229,10 @@ class Form:
 
 def probe_inputs(base, update, keys):
     """(base, update or None, keys) the probe reads, or None while the base game or the keys are not chosen files. An
-    update that is not a file yet is left out: the base's languages show until it is."""
+    update that is not a file yet is left out: the base's languages show until it is. A .nup needs no keys (None)."""
     base, update, keys = base.strip(), update.strip(), keys.strip()
+    if base and Path(base).is_file() and is_nup(base):
+        return base, (update if update and Path(update).is_file() else None), None
     if not base or not keys or not Path(base).is_file() or not Path(keys).is_file():
         return None
     return base, (update if update and Path(update).is_file() else None), keys
@@ -220,7 +240,7 @@ def probe_inputs(base, update, keys):
 
 def probe_command(python, inputs):
     base, update, keys = inputs
-    cmd = [str(python), '-m', 'installer.probe', '--base', base, '--keys', keys]
+    cmd = [str(python), '-m', 'installer.probe', '--base', base] + (['--keys', keys] if keys else [])
     return cmd + ['--update', update] if update else cmd
 
 

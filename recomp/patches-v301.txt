@@ -71,7 +71,9 @@ site xc2fps main 88d7a4 sha:0e0f3924fef8c1b5 @page:x10 1e19e0cb 1200216b 9110014
 # sea, which paints everything past the near plane in the sea's flat colour up to about 22 degrees above the horizon.
 # main+0x710250 loads the top (+0x194 of the camera block) and the camera's height (+0x154); keep the top at the camera
 # or below, as in the frame before it dipped. s0 is the camera height, s10 the top, here.
-set xc2sea XC2_SEA_TOP 1
+# Translator patch 0011 (issue #74) keeps the conditional that takes this path, so it now renders as it does on
+# console; the set therefore defaults off and stays only as an opt-in escape hatch (XC2_SEA_TOP=1) for a release cycle.
+set xc2sea XC2_SEA_TOP 0
 site xc2sea main 710260 sha:1e74171f216634b1 1e20594a 1e203950
 
 # The job wait (main+0x6df19c), which the frame limiter (main+0x6aafd8, through main+0x6e0598) enters every frame, polls
@@ -574,10 +576,28 @@ site xc2one main 62668 b900027b 913bfa9e b94003de 530f3fde 1adb0f69 0a0903de 131
 # in [x19,#0x494] and rounded in 1/30 s. The call clobbers x8 and x9 only, which are dead there.
 # At an exact 1/30 s step both are the original arithmetic. No replacement writes a flag; the fcvtas rounds half away
 # from 0, as the game's own conversion does.
+#
+# main+0x53428, a wait in the other driver sequence interpreter (main+0x52ce0, state 0x11; the count in
+# [x19,#0xff0] comes from main+0xa6c2c's byte of the battle manager, set when state 0x10 runs at
+# main+0x53598, and the elapsed float is [x19,#0xff4]): each call adds the two motion speeds [x19,#0xce0] and
+# [x19,#0xec8] (1.0 each in a normal special) to the elapsed, and while the elapsed reaches the step the
+# interpreter's own getter returns (main+0xa6c44: the manager's step times 1/30, the measured frame time) the
+# count drops by one and the step is subtracted. The speeds product is 1 per frame at any rate, far above the
+# step, so the count drops once per call whatever the frame time: the wait lasts count frames, at 60 fps half
+# its console seconds. It is the frame-counted part of a special's own sequence that the challenge clock
+# measurements leave over (issue 48: press to the challenge ran about 1.0 s of timed waits plus about 8 such
+# frames; the challenge itself already runs on real time, above). The replacement adds the measured step
+# itself (already in s8 from main+0xa6c44) instead of the speeds, and compares against the console's 1/30 s
+# (the float at main+0x9b5148) instead of the measured step, so the count drops once per 1/30 s of game time.
+# At an exact 1/30 s step the step is 1/30 s and the count drops every call, as it did: the same waits.
+# x9 is dead at the site (the wait case writes it before any read, at main+0x538fc) and s8 is rewritten by the
+# load before the compare at main+0x5377c and the subtract at main+0x537c0 read it. The paused path
+# (main+0x53770, increment 0) does not pass the site and keeps the measured step, as before.
 set xc2qte XC2_QTE_FIX 1
 site xc2qte main 1d0c4 sha:2be412566151306f 1e2e1008
 site xc2qte main 3bb670 sha:bca0d338fa39aedd 97fe7908
 site xc2qte main 3bb674 sha:2ddbafe335badaf3 bd409e61 1e210800 bd449661 1e202820 bd049660 1e27d001 1e210800 1e240008
+site xc2qte main 53428 sha:cbe8572fe5bb24b1 1e204100 d0004b09 bd414928
 
 # xc2qtering (XC2_QTE_GRADE_BY_RING, off): grade a Blade Special press by the ring as drawn instead of by the
 # challenge's clock. It is not a frame-rate fix: the offset described below is the same at 30 fps, so the console
@@ -616,6 +636,25 @@ site xc2pulse main 66c7f8 sha:7585b34bfba9b2bc b9000bea b9402269 b9000fe9
 site xc2pulse main 670af4 sha:ae69cd9a830cd5c0 a9402849 a9002be9 910003f5
 site xc2pulse main 670b00 sha:c9b9248b955ac55d b9002bff b9400ea9 b940168a b9001689 4a0a012b 4b0b03ec 2a0c016b 531f7d6b
 site xc2pulse main 670b04 sha:7c6b8017f90c7b39 a901ffff 2d4006a0 1e212802 4b0b03eb 4e040d70 2eb01c41 0e701c00 2d0006a0
+# xc2effspd (XC2_EFFSPD_FIX, on): pace the battle UI effect layer by the frame time (issue 48: the flashing
+# "Just Range" element symbol over the arts cross). The per-frame battle UI effect update (main+0x1778ac,
+# gated by the byte at scene+0x2fd6) copies the message word at [x20,#8] into the scene's +0x358
+# (main+0x17794c), reads it back and hands it to main+0x842cf0, which stores it into one of the effect
+# object's two speed words (+0x7240/+0x7244, selected by the byte at +0x8724c). That word travels with the
+# effect system's own pacing, so storing the console's 1.0 at 60 fps runs the symbol's tracks twice as
+# fast as on the console, and the symbol grows until it covers the screen. Measured with a diagnostic
+# observer on this build: the message word at +8 is the constant 1.0 at 30 and 60 fps alike, and the word
+# at +4 is the measured frame step (0.0333 s at 30 fps, 0.0167 s at 60). The replacement stores the step
+# times 30 instead of that constant, the console's value at every rate: 1.0 at an exact 1/30 s step, as
+# the original word is there. This is masagrator's FPSLocker 3.0.1 effectSpeed site (BID
+# 4F5C96E2D97F45AC), which stores [x20,#4] times 30 to the same word. An earlier attempt at this site
+# (issue 48, since removed) scaled the constant word itself and was read as leaving the symbol large; it
+# also recorded that main+0x842cf0 ignores its float argument, which the code does not: it stores it.
+# s0 and s9 are dead at the site (the accessor main+0x83df04 the call after it makes takes no float
+# argument, and s0 is written again at main+0x177964 before it is read for that call), and w8 is the very
+# register the following store (main+0x177950) takes, so the float moves into it last.
+set xc2effspd XC2_EFFSPD_FIX 1
+site xc2effspd main 17794c sha:ad620a8e151ef3d2 bd400680 1e27d009 1e290800 1e260008
 # xc2jit (XC2_FSR_JITTER, on): the camera jitter FSR needs. The renderer (main+0x7e3808) moves the projection by one
 # entry of a Halton(2,3) table in its object each frame (+0x9c0, 16 entries of 16 bytes; the next entry's index at
 # +0x9b4), modulo the count in its settings (+0x14c of the pass settings, 8). Those 8 positions are made for the game's
