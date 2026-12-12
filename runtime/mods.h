@@ -94,7 +94,24 @@ int mods_exefs_pending(void);   // those of them that are not built
 const char *mods_main_build_id(void);
 // The host file that add-on content pack index serves at its RomFS path rel (no leading '/'), from the highest enabled
 // mod that has one, into out; 0 when no mod has it. dir: rel names a folder some mod has files under (*is_dir = 1).
+// Index MODS_BASE_ROMFS looks in the enabled mods' base RomFS folders instead (fs_host.c mod_aoc_path).
+enum { MODS_BASE_ROMFS = 0 };   // no pack has index 0 (aoc_index)
 int mods_aoc_file(int index, const char *rel, char *out, size_t cap, int *is_dir);
+
+// The file of the highest enabled mod that has rel in any place ok accepts (a pack index, or MODS_BASE_ROMFS), into
+// out, so that the Mods tab's order decides between mods that put one file under different packs; else *is_dir = 1
+// when rel is a folder of an accepted place; 0 when neither.
+int mods_top_file(const char *rel, int (*ok)(int index, void *ctx), void *ctx, char *out, size_t cap, int *is_dir);
+
+// 1 when add-on content pack index is installed (the base RomFS, MODS_BASE_ROMFS, always is).
+int mods_pack_installed(int index);
+// The packs the game never asks for a file, whatever is installed: MODS_PACK_UNSEARCHED it mounts but leaves out of
+// its list, MODS_PACK_PORT is the port's own (fs_host.c AOC_PORT_PACK); indices from MODS_PACK_MAX up are not looked at.
+enum { MODS_PACK_UNSEARCHED = 5, MODS_PACK_PORT = 98, MODS_PACK_MAX = 256 };
+// 1 when pack index (or MODS_BASE_ROMFS) is installed and one the game asks for files: where a mod's files are used.
+int mods_pack_searched(int index);
+// --probe-mods: which packs count as installed (NULL: the install's aoc folders), for the next scan.
+void mods_probe_packs(int (*installed)(int index));
 
 #ifdef __cplusplus
 }

@@ -263,7 +263,7 @@ void perf_summary_flush(void) {   // at exit (prof_write)
 // Returns the replay time since the previous present.
 static uint64_t ft_frame(uint64_t frame, uint64_t now, uint64_t d) {
     int64_t rep = plat_xchg64(&frame_replay_ns, 0);
-    // Not play: the title screen, a movie or a cutscene (30 fps by design), and the boot before the title has first been
+    // Not play: the title screen (a menu), a movie or a cutscene (30 fps by design), and the boot before the title has first been
     // seen (its start-up stalls are seconds long, and the game shows no title until it is over). Without the XC2 build
     // (kind -1) nothing is left out. The first present counts as a sighting too.
     static int title_seen;

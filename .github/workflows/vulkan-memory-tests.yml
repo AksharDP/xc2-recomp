@@ -2,6 +2,7 @@ name: Vulkan image memory requirements tests
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:

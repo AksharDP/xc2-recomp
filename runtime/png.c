@@ -466,6 +466,32 @@ out:
     return ret;
 }
 
+uint8_t *zlib_compress(const uint8_t *src, size_t n, size_t *size) {
+    if (n > 0x7fffffffu) return NULL;
+    size_t cap = n + n / 1024 + 64;   // as png_encode: no block is larger than its bytes stored
+    uint8_t *out = malloc(cap);
+    Z z = {.src = src, .n = n};
+    z.head = calloc((size_t)1 << HBITS, sizeof *z.head);
+    z.prev = malloc(WSIZE * sizeof *z.prev);
+    z.sym_len = malloc(BLOCK_SYMS * sizeof *z.sym_len);
+    z.sym_dist = malloc(BLOCK_SYMS * sizeof *z.sym_dist);
+    uint8_t *ret = NULL;
+    if (out && z.head && z.prev && z.sym_len && z.sym_dist) {
+        z.out = (Bits){out, 0, 0, 0};
+        z.out.p[z.out.n++] = 0x78;   // deflate, 32 KiB window
+        z.out.p[z.out.n++] = 0x5e;
+        if (n) lz77(&z);
+        flush_block(&z, 1);
+        align(&z.out);
+        be32(z.out.p + z.out.n, adler32(src, n));
+        *size = z.out.n + 4;
+        ret = out;
+        out = NULL;
+    }
+    free(out), free(z.head), free(z.prev), free(z.sym_len), free(z.sym_dist);
+    return ret;
+}
+
 int png_save(const char *path, const uint8_t *px, uint32_t w, uint32_t h, int channels, int compress) {
     size_t n = 0;
     uint8_t *f = png_encode(px, w, h, channels, compress, &n);

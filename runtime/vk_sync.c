@@ -215,11 +215,11 @@ static void completion_main(void *arg) {
             plat_mutex_lock(&st_lock);
         }
         if (reached > done) {
+            __atomic_store_n(&done, reached, __ATOMIC_RELEASE);   // publish first: vk_mem_collect reads vk_sync_fence_done, so collecting before this left the newest batch for a later pass
+            plat_cond_broadcast(&cv_done);
             plat_mutex_unlock(&st_lock);
             vk_mem_collect();
             plat_mutex_lock(&st_lock);
-            __atomic_store_n(&done, reached, __ATOMIC_RELEASE);
-            plat_cond_broadcast(&cv_done);
         }
     }
     plat_mutex_unlock(&st_lock);
@@ -263,8 +263,8 @@ void vk_sync_start(void) {
 // The index of a command buffer the GPU no longer uses, claimed for value `fence`. Called with sub_lock held; may move
 // slots[].
 static int claim_slot(VkCtx *c, uint64_t fence) {
-    uint64_t gpu = 0;
-    vkGetSemaphoreCounterValue(c->device, c->timeline, &gpu);
+    (void)c;
+    uint64_t gpu = __atomic_load_n(&done, __ATOMIC_ACQUIRE);   // completion-processed: never ahead of the GPU counter, so a slot at or below it is certainly free
     for (int i = 0; i < nslots; i++)
         if (slots[i].fence <= gpu) {
             slots[i].fence = fence;
@@ -396,6 +396,14 @@ uint64_t vk_sync_submit(const uint64_t *handles, int n) {
     if (++subs % 4096 == 0) rec_stats_log();
     plat_mutex_unlock(&sub_lock);
     return fence;
+}
+
+// A release can evict images and views referenced by recorded, unsubmitted draws.
+// Hold the submit lock until defer can see the timeline value of those draws.
+void vk_sync_texture_release(const tex_t *t) {
+    plat_mutex_lock(&sub_lock);
+    vk_texture_release(t);
+    plat_mutex_unlock(&sub_lock);
 }
 
 void vk_completion_add(uint64_t fence, void (*fn)(void *), void *arg) {

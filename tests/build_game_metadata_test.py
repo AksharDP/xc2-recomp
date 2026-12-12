@@ -1,9 +1,11 @@
 """Check the game identity emitted by the native build without game inputs."""
 from pathlib import Path
+import re
 import sys
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tools'))
 import build_game
 
 
@@ -21,6 +23,15 @@ class GameNameTest(unittest.TestCase):
                 self.assertIn(f'const char rt_game_name[] = "{expected}";', glue)
                 for key, path in paths.items():
                     self.assertIn(f'const char rt_default_{key}[] = "{path.as_posix()}";', glue)
+
+    def test_menu_header_buffer_fits_game_names(self):
+        menu = (ROOT / 'runtime' / 'ui' / 'menu.cpp').read_text(encoding='utf-8')
+        m = re.search(r'\bchar\s+game\[(\d+)\]', menu)
+        self.assertIsNotNone(m)
+        cap = int(m.group(1))
+        for key, name in build_game.GAME_NAMES.items():
+            with self.subTest(version=key, name=name):
+                self.assertLess(len(name.encode('utf-8')), cap)
 
 
 if __name__ == '__main__':

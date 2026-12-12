@@ -2,6 +2,7 @@
 // SRW locks and condition variables.
 #include <intrin.h>
 #include <io.h>
+#include <signal.h>
 #include <stdio.h>
 #include <windows.h>
 #include <bcrypt.h>
@@ -30,6 +31,8 @@ struct PlatThread {
 
 static DWORD WINAPI thread_main(LPVOID p) {
     PlatThread *t = p;
+    ULONG keep = 64 << 10;   // stack left to the crash report after an overflow
+    SetThreadStackGuarantee(&keep);
     t->fn(t->arg);
     return 0;
 }
@@ -338,23 +341,35 @@ uint64_t plat_now_ns(void) {
 static __thread HANDLE sleep_timer;
 static __thread int sleep_timer_tried;
 
-void plat_wait_ns(uint64_t ns) {
+static HANDLE sleep_timer_try(void) {
     if (!sleep_timer_tried) {
         sleep_timer_tried = 1;
         sleep_timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     }
+    return sleep_timer;
+}
+
+void plat_wait_ns(uint64_t ns) {
+    HANDLE t = sleep_timer_try();
     LARGE_INTEGER due = {.QuadPart = -(LONGLONG)(ns / 100)};   // relative, 100 ns units
     if (!due.QuadPart) due.QuadPart = -1;
-    if (sleep_timer && SetWaitableTimerEx(sleep_timer, &due, 0, NULL, NULL, NULL, 0))
-        WaitForSingleObject(sleep_timer, INFINITE);
+    if (t && SetWaitableTimerEx(t, &due, 0, NULL, NULL, NULL, 0))
+        WaitForSingleObject(t, INFINITE);
     else Sleep((DWORD)((ns + 999999) / 1000000));
 }
 
-void plat_sleep_ns(uint64_t ns) {
-    uint64_t end = plat_now_ns() + ns;
-    if (ns > PLAT_SPIN_NS) plat_wait_ns(ns - PLAT_SPIN_NS);
-    while (plat_now_ns() < end) SwitchToThread();
+void plat_sleep_until(uint64_t at) {
+    int precise = sleep_timer_try() != NULL;   // with the high-resolution timer the wait below lands PLAT_SPIN_NS early and the tail spins; without it Sleep rounds up to whole ms, so only bulk-wait past 2 ms
+    for (;;) {
+        uint64_t now = plat_now_ns();
+        if (now >= at) return;
+        uint64_t rem = at - now;
+        if (rem > PLAT_SPIN_NS && (precise || rem > 2000000)) plat_wait_ns(rem - PLAT_SPIN_NS);
+        else SwitchToThread();
+    }
 }
+
+void plat_sleep_ns(uint64_t ns) { plat_sleep_until(plat_now_ns() + ns); }
 
 void plat_sleep_ms(uint32_t ms) { Sleep(ms); }
 
@@ -607,14 +622,17 @@ int plat_mem_state(uint64_t addr, uint64_t limit, uint64_t *end) {
 
 // Adapted from LAS Recomp runtime/platform/windows.c:40-63 @ da35b83 (MIT, Copyright (c) 2026 Peiikai): GetWriteWatch
 // with the reset flag.
-uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t max, int reset) {
+uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t max, int reset, int *complete) {
+    if (complete) *complete = 1;
     if (!max || !n) return 0;
     ULONG_PTR got = (ULONG_PTR)max;
     DWORD gran;
     _Static_assert(sizeof(PVOID) == sizeof(uint64_t), "page addresses are written straight into a uint64_t array");
     if (GetWriteWatch(reset ? WRITE_WATCH_FLAG_RESET : 0, (void *)(uintptr_t)addr, (SIZE_T)n, (PVOID *)pages, &got,
-                      &gran))
+                      &gran)) {
+        if (complete) *complete = 0;
         return UINT64_MAX;
+    }
     return got;
 }
 
@@ -635,30 +653,223 @@ void plat_mem_fault_hook(int (*fn)(uint64_t addr)) {
 
 static void (*crash_fn)(const PlatCrash *c);
 
+int plat_module_at(uintptr_t addr, char *name, size_t cap, uintptr_t *base) {
+    HMODULE m = NULL;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            (LPCWSTR)addr, &m) || !m)
+        return 0;
+    wchar_t w[MAX_PATH] = L"?";
+    GetModuleFileNameW(m, w, MAX_PATH);
+    const wchar_t *f = wcsrchr(w, L'\\');
+    if (cap && !WideCharToMultiByte(CP_UTF8, 0, f ? f + 1 : w, -1, name, (int)cap, NULL, NULL)) name[0] = 0;
+    if (base) *base = (uintptr_t)m;
+    return 1;
+}
+
+void plat_thread_name(char *out, size_t cap) {
+    if (!cap) return;
+    out[0] = 0;
+    wchar_t *w = NULL;
+    if (SUCCEEDED(GetThreadDescription(GetCurrentThread(), &w)) && w) {
+        if (!WideCharToMultiByte(CP_UTF8, 0, w, -1, out, (int)cap, NULL, NULL)) out[0] = 0;
+        LocalFree(w);
+    }
+}
+
+// The crash whose stack crash_fill is walking on this thread. RtlVirtualUnwind reads the stack with no fault guard (this
+// clang has no __try): a fault inside the walk reports that crash with the frames found so far (crash_veh, crash_top),
+// not the fault in ntdll, and does not walk again.
+static _Thread_local PlatCrash *t_unwinding;
+
+// Walks the calling thread's stack from cx through the modules' unwind tables (a function without one is a leaf: its
+// return address is on top of the stack) into out, *n frames so far. Stops at a stack pointer, or a frame register
+// that a function's unwind data reads the frame through, outside the thread's stack, which a corrupt stack gives.
+static void unwind_from(CONTEXT cx, uintptr_t *out, int max, int *n) {
+    ULONG_PTR lo = 0, hi = 0;
+    GetCurrentThreadStackLimits(&lo, &hi);
+    *n = 0;
+    while (*n < max && cx.Rip) {
+        if (cx.Rsp < lo || cx.Rsp + 8 > hi || (cx.Rsp & 7)) break;
+        out[(*n)++] = (uintptr_t)cx.Rip;
+        DWORD64 img = 0;
+        PRUNTIME_FUNCTION f = RtlLookupFunctionEntry(cx.Rip, &img, NULL);
+        if (!f) {
+            DWORD64 ret;
+            if (!plat_mem_read(cx.Rsp, &ret, sizeof ret)) break;
+            cx.Rip = ret;
+            cx.Rsp += 8;
+            continue;
+        }
+        // UNWIND_INFO: byte 1 is the prologue's size, byte 3 holds the frame register (low 4 bits, 0 none), numbered as
+        // CONTEXT's Rax..R15, which the unwind reads the frame through once the prologue has set it.
+        const uint8_t *ui = (const uint8_t *)(uintptr_t)(img + f->UnwindData);
+        uint8_t freg = ui[3] & 15;
+        if (freg && cx.Rip - img - f->BeginAddress >= ui[1]) {
+            DWORD64 v = (&cx.Rax)[freg];
+            if (v < lo || v >= hi) break;
+        }
+        void *hd;
+        DWORD64 frame, sp = cx.Rsp;
+        RtlVirtualUnwind(UNW_FLAG_NHANDLER, img, cx.Rip, f, &cx, &hd, &frame, NULL);
+        if (cx.Rsp <= sp) break;   // no progress: a corrupt stack
+    }
+}
+
+int plat_backtrace(uintptr_t *out, int max) {
+    void *bt[64];
+    USHORT n = RtlCaptureStackBackTrace(1, max < 64 ? (DWORD)max : 64, bt, NULL);
+    for (USHORT i = 0; i < n; i++) out[i] = (uintptr_t)bt[i];
+    return n;
+}
+
+static void crash_fill(PlatCrash *c, EXCEPTION_POINTERS *ep) {
+    const CONTEXT *x = ep->ContextRecord;
+    const DWORD64 r[17] = {x->Rax, x->Rcx, x->Rdx, x->Rbx, x->Rsp, x->Rbp, x->Rsi, x->Rdi, x->R8,  x->R9,
+                           x->R10, x->R11, x->R12, x->R13, x->R14, x->R15, x->EFlags};
+    for (int i = 0; i < 17; i++) c->regs[i] = r[i];
+    c->has_regs = 1;
+    c->os = ep;
+    if (c->code == EXCEPTION_ACCESS_VIOLATION && ep->ExceptionRecord->NumberParameters >= 2)
+        c->access = (int)ep->ExceptionRecord->ExceptionInformation[0], c->addr = ep->ExceptionRecord->ExceptionInformation[1];
+    t_unwinding = c;
+    unwind_from(*x, c->frames, PLAT_CRASH_FRAMES, &c->nframes);
+    t_unwinding = NULL;
+}
+
+// A fault inside crash_fill's walk: the crash it was filling in, ready but for the frames not found; NULL otherwise.
+static PlatCrash *crash_in_walk(void) {
+    PlatCrash *c = t_unwinding;
+    t_unwinding = NULL;
+    return c;
+}
+
+static const char *crash_what(DWORD code) {
+    return code == EXCEPTION_ACCESS_VIOLATION ? "access violation"
+         : code == EXCEPTION_ILLEGAL_INSTRUCTION ? "illegal instruction"
+         : code == EXCEPTION_INT_DIVIDE_BY_ZERO ? "integer division by zero"
+         : code == EXCEPTION_PRIV_INSTRUCTION ? "privileged instruction"
+         : code == EXCEPTION_STACK_OVERFLOW ? "stack overflow"
+         : code == EXCEPTION_IN_PAGE_ERROR ? "in-page error" : NULL;
+}
+
 static LONG CALLBACK crash_veh(EXCEPTION_POINTERS *ep) {
     DWORD code = ep->ExceptionRecord->ExceptionCode;
-    const char *what = code == EXCEPTION_ACCESS_VIOLATION ? "access violation"
-                     : code == EXCEPTION_ILLEGAL_INSTRUCTION ? "illegal instruction"
-                     : code == EXCEPTION_INT_DIVIDE_BY_ZERO ? "integer division by zero"
-                     : code == EXCEPTION_PRIV_INSTRUCTION ? "privileged instruction"
-                     : code == EXCEPTION_STACK_OVERFLOW ? "stack overflow"
-                     : code == EXCEPTION_IN_PAGE_ERROR ? "in-page error" : NULL;
+    const char *what = crash_what(code);
     if (!what) return EXCEPTION_CONTINUE_SEARCH;
+    PlatCrash *first = crash_in_walk();
+    if (first) {
+        crash_fn(first);
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
     uintptr_t rip = (uintptr_t)ep->ContextRecord->Rip;
     MODULEINFO mi;
     if (!GetModuleInformation(GetCurrentProcess(), GetModuleHandleW(NULL), &mi, sizeof mi) ||
         rip - (uintptr_t)mi.lpBaseOfDll >= mi.SizeOfImage)
-        return EXCEPTION_CONTINUE_SEARCH;   // not our code: leave it to the handler that expects it
+        return EXCEPTION_CONTINUE_SEARCH;   // not our code: its module may handle it; else crash_top sees it
     PlatCrash c = {what, (uint32_t)code, rip, rip - (uintptr_t)mi.lpBaseOfDll, -1, 0};
-    if (code == EXCEPTION_ACCESS_VIOLATION && ep->ExceptionRecord->NumberParameters >= 2)
-        c.access = (int)ep->ExceptionRecord->ExceptionInformation[0], c.addr = ep->ExceptionRecord->ExceptionInformation[1];
+    crash_fill(&c, ep);
     crash_fn(&c);
     return EXCEPTION_CONTINUE_SEARCH;
+}
+
+// The last chance: an exception nothing handled, in any module (a driver, the C++ runtime, a system DLL).
+static LONG WINAPI crash_top(EXCEPTION_POINTERS *ep) {
+    PlatCrash *first = crash_in_walk();
+    if (first) {
+        crash_fn(first);
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    DWORD code = ep->ExceptionRecord->ExceptionCode;
+    const char *what = crash_what(code);
+    static char other[48];
+    if (!what) snprintf(other, sizeof other, "unhandled exception %#lx", code), what = other;
+    uintptr_t rip = (uintptr_t)ep->ContextRecord->Rip, base = 0;
+    static char mod[MAX_PATH];
+    PlatCrash c = {what, (uint32_t)code, rip, 0, -1, 0};
+    if (plat_module_at(rip, mod, sizeof mod, &base)) {
+        c.offset = rip - base;
+        if (base != (uintptr_t)GetModuleHandleW(NULL)) c.module = mod;
+    } else {
+        c.module = "no module";
+    }
+    crash_fill(&c, ep);
+    crash_fn(&c);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static void crash_abort(int sig) {
+    (void)sig;
+    PlatCrash c = {"abort", 0, 0, 0, -1, 0};
+    c.nframes = plat_backtrace(c.frames, PLAT_CRASH_FRAMES);
+    crash_fn(&c);
 }
 
 void plat_crash_hook(void (*fn)(const PlatCrash *c)) {
     crash_fn = fn;
     AddVectoredExceptionHandler(0, crash_veh);
+    SetUnhandledExceptionFilter(crash_top);
+    signal(SIGABRT, crash_abort);
+    ULONG keep = 64 << 10;   // stack left to the handler after an overflow (guest threads: thread_main does the same)
+    SetThreadStackGuarantee(&keep);
+}
+
+// ---- minidump (dbghelp.dll, loaded when a crash needs it)
+#include <dbghelp.h>
+
+typedef BOOL(WINAPI *MiniDumpFn)(HANDLE, DWORD, HANDLE, MINIDUMP_TYPE, PMINIDUMP_EXCEPTION_INFORMATION,
+                                  PMINIDUMP_USER_STREAM_INFORMATION, PMINIDUMP_CALLBACK_INFORMATION);
+typedef struct {
+    const wchar_t *path;
+    const PlatCrash *c;
+    DWORD tid;
+    const uint64_t (*ranges)[2];
+    int n, next;
+    BOOL ok;
+} DumpJob;
+
+// The extra memory ranges, one per MemoryCallback.
+static BOOL CALLBACK dump_cb(PVOID p, const PMINIDUMP_CALLBACK_INPUT in, PMINIDUMP_CALLBACK_OUTPUT out) {
+    DumpJob *j = p;
+    if (in->CallbackType != MemoryCallback) return TRUE;
+    while (j->next < j->n) {
+        const uint64_t *r = j->ranges[j->next++];
+        if (r[1] <= r[0] || !plat_mem_readable(r[0], r[1] - r[0])) continue;
+        out->MemoryBase = r[0];
+        out->MemorySize = (ULONG)(r[1] - r[0]);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static DWORD WINAPI dump_main(void *p) {
+    DumpJob *j = p;
+    HMODULE dh = LoadLibraryW(L"dbghelp.dll");
+    MiniDumpFn fn = dh ? (MiniDumpFn)(void *)GetProcAddress(dh, "MiniDumpWriteDump") : NULL;
+    if (!fn) return 0;
+    HANDLE f = CreateFileW(j->path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) return 0;
+    MINIDUMP_EXCEPTION_INFORMATION ei = {j->tid, j->c ? j->c->os : NULL, FALSE};
+    MINIDUMP_CALLBACK_INFORMATION cb = {dump_cb, j};
+    // The thread stacks and the memory their words point at (guest objects included), thread and module lists; not
+    // the whole guest address space, which is gigabytes.
+    MINIDUMP_TYPE t = (MINIDUMP_TYPE)(MiniDumpWithIndirectlyReferencedMemory | MiniDumpWithThreadInfo |
+                                      MiniDumpWithUnloadedModules | MiniDumpWithProcessThreadData |
+                                      MiniDumpScanMemory);
+    j->ok = fn(GetCurrentProcess(), GetCurrentProcessId(), f, t, ei.ExceptionPointers ? &ei : NULL, NULL, &cb);
+    CloseHandle(f);
+    if (!j->ok) DeleteFileW(j->path);
+    return 0;
+}
+
+int plat_crash_dump(const char *path, const PlatCrash *c, const uint64_t (*ranges)[2], int nranges) {
+    wchar_t w[WPATH];
+    if (!widen(path, w, WPATH)) return 0;
+    DumpJob j = {w, c, GetCurrentThreadId(), ranges, nranges, 0, FALSE};
+    HANDLE h = CreateThread(NULL, 1 << 20, dump_main, &j, 0, NULL);
+    if (!h) return 0;
+    WaitForSingleObject(h, 120000);
+    CloseHandle(h);
+    return j.ok;
 }
 
 // A fresh process gets a fresh layout: Windows places DLLs, heaps and thread stacks at random addresses. The parent
@@ -708,12 +919,18 @@ int __llvm_profile_write_file(void);
 
 void plat_exit(int code) {
 #ifdef XC2_PGO_GENERATE
-    // build_game.py --pgo-generate: ExitProcess skips the profile runtime's atexit hook, so the counters are written here
+    // build_game.py --pgo-generate: immediate termination skips the profile runtime's atexit hook, so write counters here
     __llvm_profile_write_file();
 #endif
     fflush(stdout);
     fflush(stderr);
-    ExitProcess((UINT)code);
+    // Guest threads can still hold DLL-internal locks. ExitProcess stops those
+    // threads before invoking DLL detach callbacks, which can deadlock on them
+    // (Microsoft, ExitProcess documentation). Immediate exit must skip detach.
+    TerminateProcess(GetCurrentProcess(), (UINT)code);
+    // Self-termination does not return on success. If it fails, bypass our crash
+    // handlers as well rather than returning from this _Noreturn function.
+    __fastfail(FAST_FAIL_FATAL_APP_EXIT);
 }
 
 // _putenv_s, not SetEnvironmentVariableA: getenv reads the C runtime's copy of the environment, which only the CRT's
@@ -1078,6 +1295,17 @@ int plat_temp_dir(char *out, size_t cap) {
 }
 
 uintptr_t plat_exe_base(void) { return (uintptr_t)GetModuleHandleW(NULL); }
+
+// The exception directory (.pdata) is sorted by BeginAddress, as the x64 unwinder requires.
+size_t plat_exe_functions(void (*fn)(void *ctx, uint32_t lo, uint32_t hi), void *ctx) {
+    uintptr_t exe = plat_exe_base();
+    const IMAGE_NT_HEADERS64 *nt = (const IMAGE_NT_HEADERS64 *)(exe + ((const IMAGE_DOS_HEADER *)exe)->e_lfanew);
+    IMAGE_DATA_DIRECTORY dd = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+    const RUNTIME_FUNCTION *rf = (const RUNTIME_FUNCTION *)(exe + dd.VirtualAddress);
+    size_t n = dd.VirtualAddress ? dd.Size / sizeof *rf : 0;
+    for (size_t i = 0; i < n; i++) fn(ctx, rf[i].BeginAddress, rf[i].EndAddress);
+    return n;
+}
 
 int plat_module_of(uintptr_t addr, char *name, size_t cap, uintptr_t *base) {
     HMODULE m = NULL;

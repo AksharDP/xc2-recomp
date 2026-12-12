@@ -37,6 +37,7 @@
 #include "callcap.h"
 #include "cfg.h"
 #include "host.h"
+#include "platform/platform.h"
 
 #if __has_include("patches.h")
 #include "patches.h"
@@ -288,14 +289,172 @@ static int check_mode(void) {
     return v;
 }
 
+// XC2_INFLATE_STATS=1: sampled-fingerprint repeat measurement for a possible decompression cache. The
+// fingerprint mixes the stream/state fields a real cache key must include (avail_in/out, hold/bits, window
+// size/have/next, table sizes, sane) with samples of the input, window, back-output and Huffman tables —
+// the same inputs CC_INFLATE records. Sampled, so it can collide or miss; it sizes the repeat rate, it is
+// not a cache key. Table: 2^20 open-addressing slots, linear probe, overwrite past 8 probes.
+#define INF_TAB (1u << 20)
+static uint64_t *inf_tab;
+static PlatMutex inf_lock = PLAT_MUTEX_INIT;
+static uint64_t inf_rep_calls, inf_rep_out;
+
+static int inf_stats_on(void) {
+    static int v = -1;
+    if (v < 0) v = cfg_bool("XC2_INFLATE_STATS");
+    return v;
+}
+
+static uint64_t inf_mix(uint64_t h, const void *p, size_t n) {
+    const uint8_t *b = p;
+    for (size_t i = 0; i < n; i++) h = (h ^ b[i]) * 1099511628211ull;
+    return h;
+}
+
+static uint64_t inf_mix_sample(uint64_t h, uint64_t addr, uint64_t n) {
+    if (!addr || !n) return h;
+    uint64_t head = n < 4096 ? n : 4096, tail = n > 8192 ? 4096 : 0;
+    h = inf_mix(h, (const void *)(uintptr_t)addr, (size_t)head);
+    if (tail) h = inf_mix(h, (const void *)(uintptr_t)(addr + n / 2 - 2048), 4096), h = inf_mix(h, (const void *)(uintptr_t)(addr + n - tail), (size_t)tail);
+    return h;
+}
+
+static uint64_t inf_fingerprint(uint64_t strm_a, unsigned start) {
+    GStream *s = (GStream *)(uintptr_t)strm_a;
+    uint64_t st = s->state;
+    uint64_t h = 1469598103934665603ull;
+    uint64_t fields[11] = {start, s->avail_in, s->avail_out, rd32(st + ST_BITS), rd64(st + ST_HOLD),
+                           rd32(st + ST_SANE), rd32(st + ST_LENBITS), rd32(st + ST_DISTBITS),
+                           rd32(st + ST_WSIZE), rd32(st + ST_WHAVE), rd32(st + ST_WNEXT)};
+    h = inf_mix(h, fields, sizeof fields);
+    h = inf_mix_sample(h, s->next_in, s->avail_in);
+    uint64_t win = rd64(st + ST_WINDOW);
+    if (win && rd32(st + ST_WSIZE)) h = inf_mix_sample(h, win, rd32(st + ST_WSIZE));
+    uint32_t made = start - s->avail_out;
+    if (made && s->next_out) h = inf_mix_sample(h, s->next_out - (made < 32768 ? made : 32768), made < 32768 ? made : 32768);
+    h = inf_mix_sample(h, rd64(st + ST_LENCODE), 256);
+    h = inf_mix_sample(h, rd64(st + ST_DISTCODE), 256);
+    return h ? h : 1;
+}
+
+// Decompression chunk cache (XC2_INFLATE_CACHE=1 turns it on; off by default): the loaders re-inflate from
+// scratch on every request, and 26% of produced bytes by sampled fingerprint were repeats on the pan route.
+// Measured with full verification, though, almost all of those "repeats" have different Huffman tables
+// (identical chunk bytes, different block history) and true verified hits were ~0.1% of bytes — so the
+// cache is opt-in only until a route with real repeats shows up. A hit is used only after verifying every
+// input the decode reads (avail_in bytes, window, back-output, both Huffman tables and the stream/state
+// fields) byte-for-byte against the stored copy, then replaying the stored output and exit fields —
+// inflate_fast is a deterministic function of those inputs. Entries are evicted oldest-first over a
+// 256 MiB budget; only clean exits (mode != BAD) of at least 8 KiB are stored.
+#define INF_CACHE_SLOTS 65536
+#define INF_CACHE_BUDGET (256ull << 20)
+#define INF_CACHE_MAXENT (1ull << 20)
+typedef struct {
+    uint64_t hash;
+    uint32_t avail_in, avail_out0, bits0, sane, lenbits, distbits, wsize, whave0, wnext0, made;
+    uint64_t hold0;
+    uint8_t *in, *win, *back, *lc, *dc, *out;
+    uint32_t consumed, produced, avail_in1, avail_out1, bits1, mode1, wnext1, whave1;
+    uint64_t hold1;
+    size_t bytes;
+    int slot;   // the inf_slots index holding this entry (-1 once evicted)
+} InfEnt;
+static InfEnt **inf_slots;        // INF_CACHE_SLOTS pointers, allocated on first use
+static uint64_t inf_cache_bytes;
+static int inf_ring;              // budget eviction walks the slots in ring order
+static uint64_t inf_chit_calls, inf_chit_out;
+static uint64_t inf_fail[5], inf_cand;   // verify failures by stage (fields, in, window, back, tables); hash candidates found
+
+static int inf_cache_on(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char *e = cfg_get("XC2_INFLATE_CACHE");
+        v = e && !strcmp(e, "1");
+    }
+    return v;
+}
+
+static void inf_ent_free(InfEnt *e) {
+    if (!e) return;   // does not touch inf_cache_bytes: callers account (insert adds, evict subtracts)
+    free(e->in), free(e->win), free(e->back), free(e->lc), free(e->dc), free(e->out), free(e);
+}
+
+// Verifies entry e against the current stream inputs and applies its output. inf_lock held.
+static int inf_apply(InfEnt *e, uint64_t strm_a, unsigned start) {
+    GStream *s = (GStream *)(uintptr_t)strm_a;
+    uint64_t st = s->state;
+    uint32_t made = start - s->avail_out;
+    if (made > 32768) made = 32768;
+    if (e->avail_in != s->avail_in || e->avail_out0 != s->avail_out || e->bits0 != rd32(st + ST_BITS) ||
+        e->hold0 != rd64(st + ST_HOLD) || e->sane != rd32(st + ST_SANE) || e->lenbits != rd32(st + ST_LENBITS) ||
+        e->distbits != rd32(st + ST_DISTBITS) || e->wsize != rd32(st + ST_WSIZE) || e->whave0 != rd32(st + ST_WHAVE) ||
+        e->wnext0 != rd32(st + ST_WNEXT) || e->made != made) {
+        __atomic_add_fetch(&inf_fail[0], 1, __ATOMIC_RELAXED);
+        return 0;
+    }
+    if (memcmp(e->in, (const void *)(uintptr_t)s->next_in, e->avail_in)) {
+        __atomic_add_fetch(&inf_fail[1], 1, __ATOMIC_RELAXED);
+        return 0;
+    }
+    if (e->wsize && e->whave0) {   // the valid history ends at wnext0 and may wrap: compare it in order
+        const uint8_t *win = (const void *)(uintptr_t)rd64(st + ST_WINDOW);
+        uint32_t at = (e->wnext0 + e->wsize - e->whave0) % e->wsize;
+        uint32_t first = e->wsize - at < e->whave0 ? e->wsize - at : e->whave0;
+        if (memcmp(e->win, win + at, first) ||
+            (first < e->whave0 && memcmp(e->win + first, win, e->whave0 - first))) {
+            __atomic_add_fetch(&inf_fail[2], 1, __ATOMIC_RELAXED);
+            return 0;
+        }
+    }
+    if (e->made && memcmp(e->back, (const void *)(uintptr_t)(s->next_out - e->made), e->made)) {
+        __atomic_add_fetch(&inf_fail[3], 1, __ATOMIC_RELAXED);
+        return 0;
+    }
+    if (memcmp(e->lc, (const void *)(uintptr_t)rd64(st + ST_LENCODE), 4 * 852) ||
+        memcmp(e->dc, (const void *)(uintptr_t)rd64(st + ST_DISTCODE), 4 * 592)) {
+        __atomic_add_fetch(&inf_fail[4], 1, __ATOMIC_RELAXED);
+        return 0;
+    }
+    memcpy((void *)(uintptr_t)s->next_out, e->out, e->produced);
+    if (e->wsize && e->produced) {   // replay the window writes the decode made
+        uint8_t *win = (uint8_t *)(uintptr_t)rd64(st + ST_WINDOW);
+        uint32_t at = e->wnext0;
+        for (uint32_t done = 0; done < e->produced;) {
+            uint32_t n = e->wsize - at < e->produced - done ? e->wsize - at : e->produced - done;
+            memcpy(win + at, e->out + done, n);
+            done += n, at = 0;
+        }
+    }
+    s->avail_in = e->avail_in1, s->avail_out = e->avail_out1;
+    s->next_in += e->consumed, s->next_out += e->produced;
+    s->total_in += e->consumed, s->total_out += e->produced;
+    wr32(st + ST_BITS, e->bits1), wr32(st + ST_MODE, e->mode1), wr64(st + ST_HOLD, e->hold1);
+    wr32(st + ST_WNEXT, e->wnext1), wr32(st + ST_WHAVE, e->whave1);
+    return 1;
+}
+
 static void count(uint64_t out, uint64_t ns) {
     uint64_t n = __atomic_add_fetch(&S.calls, 1, __ATOMIC_RELAXED);
     __atomic_add_fetch(&S.out, out, __ATOMIC_RELAXED);
     __atomic_add_fetch(&S.ns, ns, __ATOMIC_RELAXED);
-    if (!(n & (n - 1)) || !(n & 0x3fff))   // powers of two, then every 16384th call
+    if (!(n & (n - 1)) || !(n & 0x3fff)) {   // powers of two, then every 16384th call
         rt_log("zlib: %llu inflate_fast calls on the host, %.1f MiB out, %.0f ms (check mode: %llu compared, %llu differ, the guest function %.0f ms)",
                (unsigned long long)n, S.out / 1048576.0, S.ns / 1e6, (unsigned long long)S.checked,
                (unsigned long long)S.mismatches, S.guest_ns / 1e6);
+        if (inf_stats_on())
+            rt_log("zlib: repeat measurement: %llu repeat calls, %.1f MiB of %.1f MiB repeated (sampled fingerprints); "
+                   "decompression cache: %llu hits, %.1f MiB served (candidates %llu, fails field/in/win/back/tab %llu/%llu/%llu/%llu/%llu)",
+                   (unsigned long long)__atomic_load_n(&inf_rep_calls, __ATOMIC_RELAXED),
+                   __atomic_load_n(&inf_rep_out, __ATOMIC_RELAXED) / 1048576.0, S.out / 1048576.0,
+                   (unsigned long long)__atomic_load_n(&inf_chit_calls, __ATOMIC_RELAXED),
+                   __atomic_load_n(&inf_chit_out, __ATOMIC_RELAXED) / 1048576.0,
+                   (unsigned long long)__atomic_load_n(&inf_cand, __ATOMIC_RELAXED),
+                   (unsigned long long)__atomic_load_n(&inf_fail[0], __ATOMIC_RELAXED),
+                   (unsigned long long)__atomic_load_n(&inf_fail[1], __ATOMIC_RELAXED),
+                   (unsigned long long)__atomic_load_n(&inf_fail[2], __ATOMIC_RELAXED),
+                   (unsigned long long)__atomic_load_n(&inf_fail[3], __ATOMIC_RELAXED),
+                   (unsigned long long)__atomic_load_n(&inf_fail[4], __ATOMIC_RELAXED));
+    }
 }
 
 // Check mode: the host's run on the call's inputs, then the guest's on the same inputs, which it keeps. inflate_fast
@@ -387,6 +546,83 @@ static void capture_call(uint64_t strm_a, unsigned start) {
     count(in.avail_out - strm->avail_out, ns);
 }
 
+// Stores a just-decoded chunk. The scalar inputs were captured before the decode; the buffers are copied
+// after it (input and back-output bytes are untouched by the decode, tables are read-only during it, and
+// the window history arrives pre-decode in win_pre, in chronological order). inf_lock held by the caller
+// not required: allocation happens unlocked, only the slot/budget work is locked.
+static void inf_insert(InfEnt *e, uint64_t fp, uint64_t strm_a, unsigned start, uint64_t next_in0, uint64_t next_out0,
+                       uint32_t made0, const uint8_t *win_pre) {
+    GStream *s = (GStream *)(uintptr_t)strm_a;
+    uint64_t st = s->state;
+    e->hash = fp;
+    e->produced = (uint32_t)(e->avail_out0 - s->avail_out);
+    e->consumed = e->avail_in - s->avail_in;
+    e->avail_in1 = s->avail_in, e->avail_out1 = s->avail_out;
+    e->bits1 = rd32(st + ST_BITS), e->mode1 = rd32(st + ST_MODE), e->hold1 = rd64(st + ST_HOLD);
+    e->wnext1 = rd32(st + ST_WNEXT), e->whave1 = rd32(st + ST_WHAVE);
+    e->in = malloc(e->avail_in ? e->avail_in : 1);
+    e->win = malloc(e->whave0 ? e->whave0 : 1);
+    e->back = malloc(e->made ? e->made : 1);
+    e->lc = malloc(4 * 852);
+    e->dc = malloc(4 * 592);
+    e->out = malloc(e->produced ? e->produced : 1);
+    if (!e->in || !e->win || !e->back || !e->lc || !e->dc || !e->out || (e->whave0 && !win_pre)) {
+        free(e->in), free(e->win), free(e->back), free(e->lc), free(e->dc), free(e->out), free(e);
+        return;
+    }
+    memcpy(e->in, (const void *)(uintptr_t)next_in0, e->avail_in);
+    if (e->whave0) memcpy(e->win, win_pre, e->whave0);   // pre-decode window (the decode overwrites it)
+    if (e->made) memcpy(e->back, (const void *)(uintptr_t)(next_out0 - e->made), e->made);
+    memcpy(e->lc, (const void *)(uintptr_t)rd64(st + ST_LENCODE), 4 * 852);
+    memcpy(e->dc, (const void *)(uintptr_t)rd64(st + ST_DISTCODE), 4 * 592);
+    memcpy(e->out, (const void *)(uintptr_t)next_out0, e->produced);
+    e->bytes = e->avail_in + e->whave0 + e->made + 4 * 852 + 4 * 592 + e->produced + sizeof *e;
+    if (e->bytes > INF_CACHE_MAXENT) {
+        inf_ent_free(e);
+        return;
+    }
+    plat_mutex_lock(&inf_lock);
+    if (!inf_slots) inf_slots = calloc(INF_CACHE_SLOTS, sizeof *inf_slots);
+    if (!inf_slots) {
+        plat_mutex_unlock(&inf_lock);
+        inf_ent_free(e);
+        return;
+    }
+    for (int tries = 0; inf_cache_bytes + e->bytes > INF_CACHE_BUDGET && tries < 2 * INF_CACHE_SLOTS; tries++) {
+        int v = inf_ring++ & (INF_CACHE_SLOTS - 1);
+        if (inf_slots[v]) {
+            InfEnt *old = inf_slots[v];
+            inf_slots[v] = NULL;
+            inf_cache_bytes -= old->bytes;
+            inf_ent_free(old);
+        }
+    }
+    if (inf_cache_bytes + e->bytes > INF_CACHE_BUDGET) {
+        plat_mutex_unlock(&inf_lock);
+        inf_ent_free(e);
+        return;
+    }
+    int slot = (int)(fp & (INF_CACHE_SLOTS - 1));
+    for (int k = 0; k < 8; k++) {
+        int at = (slot + k) & (INF_CACHE_SLOTS - 1);
+        if (!inf_slots[at] || inf_slots[at]->hash == fp) {
+            slot = at;
+            break;
+        }
+        if (k == 7) slot = (int)(fp & (INF_CACHE_SLOTS - 1));   // probe exhausted: replace the home slot
+    }
+    if (inf_slots[slot]) {   // same-hash entry replaced, or probe-exhausted occupant: account and free it
+        InfEnt *old = inf_slots[slot];
+        old->slot = -1;
+        inf_cache_bytes -= old->bytes;
+        inf_ent_free(old);
+    }
+    e->slot = slot;
+    inf_slots[slot] = e;
+    inf_cache_bytes += e->bytes;
+    plat_mutex_unlock(&inf_lock);
+}
+
 // x0 strm, w1 start (inflate's avail_out on entry).
 static void inflate_fast_host(Cpu *c) {
     uint64_t strm_a = c->x[0];
@@ -398,10 +634,97 @@ static void inflate_fast_host(Cpu *c) {
     } else if (callcap_on()) {
         capture_call(strm_a, start);
     } else {
-        uint32_t avail = ((GStream *)(uintptr_t)strm_a)->avail_out;
+        GStream *gs = (GStream *)(uintptr_t)strm_a;
+        uint32_t avail = gs->avail_out;
+        int cache_on = inf_cache_on();
+        uint64_t fp = (inf_stats_on() || cache_on) && avail >= 8192 ? inf_fingerprint(strm_a, start) : 0;
         uint64_t t0 = kern_now_ns();
-        inflate_fast(strm_a, start);
-        count(avail - ((GStream *)(uintptr_t)strm_a)->avail_out, kern_now_ns() - t0);
+        uint64_t made = 0;
+        int served = 0;
+        if (fp && cache_on) {
+            plat_mutex_lock(&inf_lock);
+            InfEnt *e = NULL;
+            if (inf_slots)
+                for (int k = 0; k < 8; k++) {
+                    InfEnt *cand = inf_slots[(fp + k) & (INF_CACHE_SLOTS - 1)];
+                    if (!cand) break;
+                    if (cand->hash == fp) {
+                        e = cand;
+                        break;
+                    }
+                }
+            if (e) __atomic_add_fetch(&inf_cand, 1, __ATOMIC_RELAXED);
+            if (e && inf_apply(e, strm_a, start)) {
+                served = 1;
+                made = e->produced;
+            }
+            plat_mutex_unlock(&inf_lock);
+            if (served) {
+                __atomic_add_fetch(&inf_chit_calls, 1, __ATOMIC_RELAXED);
+                __atomic_add_fetch(&inf_chit_out, made, __ATOMIC_RELAXED);
+            }
+        }
+        if (!served) {
+            // Pre-decode scalars and window snapshot for a possible insert (see inf_insert).
+            uint64_t st = gs->state, next_in0 = gs->next_in, next_out0 = gs->next_out;
+            uint8_t *win_pre = NULL;
+            {
+                uint32_t wh = rd32(st + ST_WHAVE), ws = rd32(st + ST_WSIZE), wn = rd32(st + ST_WNEXT);
+                if (fp && cache_on && avail >= 8192 && wh && wh <= ws) {
+                    // The valid history in chronological order: wh bytes ending at wn, wrapping in the window.
+                    // (wh > ws cannot happen in zlib; the insert guard then simply never stores.)
+                    win_pre = malloc(wh);
+                    if (win_pre) {
+                        const uint8_t *win = (const void *)(uintptr_t)rd64(st + ST_WINDOW);
+                        uint32_t at = (wn + ws - wh) % ws;
+                        uint32_t first = ws - at < wh ? ws - at : wh;
+                        memcpy(win_pre, win + at, first);
+                        if (first < wh) memcpy(win_pre + first, win, wh - first);
+                    }
+                }
+            }
+            uint32_t bits0 = rd32(st + ST_BITS), sane0 = rd32(st + ST_SANE), lenb = rd32(st + ST_LENBITS),
+                     distb = rd32(st + ST_DISTBITS), wsize0 = rd32(st + ST_WSIZE), whave0 = rd32(st + ST_WHAVE),
+                     wnext0 = rd32(st + ST_WNEXT);
+            uint64_t hold0 = rd64(st + ST_HOLD);
+            uint32_t made0 = start - avail;
+            if (made0 > 32768) made0 = 32768;
+            uint32_t avail_in0 = gs->avail_in;
+            inflate_fast(strm_a, start);
+            made = avail - gs->avail_out;
+            if (fp && cache_on && made >= 8192 && rd32(st + ST_MODE) != MODE_BAD) {
+                InfEnt *e = calloc(1, sizeof *e);
+                if (e) {
+                    *e = (InfEnt){.avail_in = avail_in0, .avail_out0 = avail, .bits0 = bits0, .sane = sane0,
+                                  .lenbits = lenb, .distbits = distb, .wsize = wsize0, .whave0 = whave0,
+                                  .wnext0 = wnext0, .made = made0, .hold0 = hold0};
+                    inf_insert(e, fp, strm_a, start, next_in0, next_out0, made0, win_pre);
+                }
+            }
+            free(win_pre);
+            if (fp && inf_stats_on()) {   // repeat measurement by sampled fingerprint (independent of the cache)
+                plat_mutex_lock(&inf_lock);
+                if (!inf_tab) inf_tab = calloc(INF_TAB, sizeof *inf_tab);
+                if (inf_tab) {
+                    uint64_t slot = fp & (INF_TAB - 1);
+                    for (int k = 0; k < 8; k++) {
+                        uint64_t cur = inf_tab[(slot + k) & (INF_TAB - 1)];
+                        if (!cur) {
+                            inf_tab[(slot + k) & (INF_TAB - 1)] = fp;
+                            break;
+                        }
+                        if (cur == fp) {
+                            __atomic_add_fetch(&inf_rep_calls, 1, __ATOMIC_RELAXED);
+                            __atomic_add_fetch(&inf_rep_out, made, __ATOMIC_RELAXED);
+                            break;
+                        }
+                        if (k == 7) inf_tab[slot] = fp;
+                    }
+                }
+                plat_mutex_unlock(&inf_lock);
+            }
+        }
+        count(made, kern_now_ns() - t0);
     }
     if (d) {
         int n = *d - 1;

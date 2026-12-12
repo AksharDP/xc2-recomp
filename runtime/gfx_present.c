@@ -90,8 +90,11 @@ static volatile int32_t g_rate_mhz;   // millihertz, 0 unknown
 
 void gfx_window_set_refresh(double hz) {
     int32_t mhz = (int32_t)(hz * 1000 + 0.5);
+    if (mhz <= 0) return;   // unknown: keep the last measured rate (a monitor change clears it first, gfx_window_refresh_clear)
     if (plat_xchg32(&g_rate_mhz, mhz) != mhz) rt_log("gfx: monitor refresh rate %.3f Hz", hz);
 }
+
+void gfx_window_refresh_clear(void) { plat_xchg32(&g_rate_mhz, 0); }   // the display changed: the stored rate is another monitor's (or mode's) until re-measured
 
 double gfx_window_refresh_hz(void) { return plat_cas32(&g_rate_mhz, 0, 0) / 1000.0; }
 
@@ -275,13 +278,27 @@ static VkPresentModeKHR pick_present_mode(VkPhysicalDevice pd) {
     const char *e = cfg_value("XC2_VK_PRESENT");
     VkPresentModeKHR want = !strcmp(e, "mailbox") ? VK_PRESENT_MODE_MAILBOX_KHR
                           : !strcmp(e, "immediate") ? VK_PRESENT_MODE_IMMEDIATE_KHR : VK_PRESENT_MODE_FIFO_KHR;
-    uint32_t n = 0;
-    vkGetPhysicalDeviceSurfacePresentModesKHR(pd, g_surface, &n, NULL);
-    VkPresentModeKHR m[16];
-    if (n > 16) n = 16;
-    vkGetPhysicalDeviceSurfacePresentModesKHR(pd, g_surface, &n, m);
     VkPresentModeKHR got = VK_PRESENT_MODE_FIFO_KHR;
-    for (uint32_t i = 0; i < n; i++) if (m[i] == want) got = want;
+    int complete = 0;
+    VkResult query = VK_SUCCESS;
+    // A mode list can grow between the count and fill calls. Read only complete successful results, retrying a
+    // changing list a bounded number of times; errors must not make uninitialized or partial storage a capability.
+    for (int attempt = 0; attempt < 3; attempt++) {
+        uint32_t n = 0;
+        query = vkGetPhysicalDeviceSurfacePresentModesKHR(pd, g_surface, &n, NULL);
+        if (query != VK_SUCCESS || !n || n > 1024) break;
+        uint32_t capacity = n;
+        VkPresentModeKHR local[16], *m = n <= 16 ? local : malloc((size_t)n * sizeof *m);
+        if (!m) { query = VK_ERROR_OUT_OF_HOST_MEMORY; break; }
+        query = vkGetPhysicalDeviceSurfacePresentModesKHR(pd, g_surface, &n, m);
+        if (query == VK_SUCCESS && n <= capacity) {
+            for (uint32_t i = 0; i < n; i++) if (m[i] == want) got = want;
+            complete = 1;
+        }
+        if (m != local) free(m);
+        if (complete || query != VK_INCOMPLETE) break;
+    }
+    if (!complete) rt_log("gfx: no complete present mode list (%d); using FIFO", (int)query);
     const char *name = got == VK_PRESENT_MODE_MAILBOX_KHR ? "mailbox" : got == VK_PRESENT_MODE_IMMEDIATE_KHR ? "immediate" : "fifo";
     __atomic_store_n(&g_present_got, name, __ATOMIC_RELEASE);
     static int logged = -1;   // the mode last logged: a change from the menu shows in the log
@@ -1116,6 +1133,7 @@ void gfx_window_release_vk(void) {
         menu_vk_release();
         vk_fsr_release();
         vk_fsr3_release();
+        vk_aa_release();
         free_capture();
         free_shot();
         free_thumbs();

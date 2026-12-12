@@ -82,7 +82,6 @@ struct GfxShader {
     GfxShaderRes *res[GFX_RES_KINDS];
     int nres[GFX_RES_KINDS];
     uint32_t in_mask, out_mask;                            // user Locations of Input / Output variables
-    uint8_t sys_in;                                        // 1 when an Input is a BuiltIn (VertexIndex and the like): no Location
     GfxShaderIo in[32], out[32];
     uint32_t local[3];
 };
@@ -118,7 +117,7 @@ static char cache_dir[PATH_CAP];
 static char xlate_exe[PATH_CAP];
 static uint8_t xlate_id[32];                               // translator identity (see the keys at the top)
 static int host_f64 = 1, host_set;                         // gfx_shader_set_host
-static uint32_t host_sbuf, host_sg[3] = {32, 32, 32}, host_gather;
+static uint32_t host_sbuf, host_sg[4] = {32, 32, 32, 32}, host_gather;   // host_sg: vertex, fragment, compute, geometry
 static PlatOnce paths_once = PLAT_ONCE_INIT;
 
 // ---- small helpers
@@ -229,16 +228,20 @@ static void paths(void) { plat_once(&paths_once, init_paths, NULL); }
 
 // Host answers (vk_caps.c, at device creation, before any translation). Answers other than the defaults (Float64,
 // exact storage offsets, 32 lanes, no gather bias) are mixed into the translator identity, so they get their own cache
-// keys.
-void gfx_shader_set_host(int float64, uint32_t sbuf_align, const uint32_t subgroup[3], uint32_t gather_bits) {
+// keys. The geometry stage's lane count is named only when it differs from the vertex stage's, so hosts where they agree
+// keep their earlier keys.
+void gfx_shader_set_host(int float64, uint32_t sbuf_align, const uint32_t subgroup[4], uint32_t gather_bits) {
     paths();
     if (host_set++) return;
     host_f64 = float64, host_sbuf = sbuf_align, host_gather = gather_bits;
     memcpy(host_sg, subgroup, sizeof host_sg);
-    if (float64 && !sbuf_align && subgroup[0] == 32 && subgroup[1] == 32 && subgroup[2] == 32 && !gather_bits) return;
+    if (float64 && !sbuf_align && subgroup[0] == 32 && subgroup[1] == 32 && subgroup[2] == 32 && subgroup[3] == 32 &&
+        !gather_bits)
+        return;
     uint8_t buf[32 + 96];
     int n = snprintf((char *)buf + 32, 96, "TKHO f64=%d sbuf=%u sg=%u,%u,%u", float64, sbuf_align, subgroup[0], subgroup[1],
                      subgroup[2]);
+    if (subgroup[3] != subgroup[0]) n += snprintf((char *)buf + 32 + n, (size_t)(96 - n), " gs=%u", subgroup[3]);
     if (gather_bits) n += snprintf((char *)buf + 32 + n, (size_t)(96 - n), " gather=%u", gather_bits);
     memcpy(buf, xlate_id, 32);
     rt_sha256(buf, 32 + (size_t)n, xlate_id);
@@ -458,7 +461,8 @@ static int reflection_valid(const char *res, uint64_t size) {
     const char *st = strstr(b, "\"stage\"");
     if (!st) return 0;
     st = strchr(st + 7, '"');
-    return st && (!strncmp(st, "\"vs\"", 4) || !strncmp(st, "\"ps\"", 4) || !strncmp(st, "\"cs\"", 4));
+    return st && (!strncmp(st, "\"vs\"", 4) || !strncmp(st, "\"gs\"", 4) || !strncmp(st, "\"ps\"", 4) ||
+                  !strncmp(st, "\"cs\"", 4));
 }
 
 // Every instruction after the header has a word count and the last one ends at the module's end: a module with
@@ -630,8 +634,7 @@ static void reflect_spirv(GfxShader *s) {
     int32_t *loc = calloc(bound, sizeof *loc);
     uint8_t *packed = calloc(bound, 1), *ttype = calloc(bound, 1), *tcomps = calloc(bound, 1);
     uint32_t *pointee = calloc(bound, sizeof *pointee);
-    uint8_t *bltn = calloc(bound, 1);   // per id: a BuiltIn decoration
-    if (!loc || !packed || !ttype || !tcomps || !pointee || !bltn) goto out;
+    if (!loc || !packed || !ttype || !tcomps || !pointee) goto out;
     for (uint64_t i = 5; i < n;) {
         uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
         if (!len || i + len > n) break;
@@ -642,7 +645,6 @@ static void reflect_spirv(GfxShader *s) {
         } else if (op == OP_DECORATE && len >= 4 && id < bound) {
             if (a[1] == DEC_LOCATION) loc[id] = (int32_t)a[2] + 1;
             else if (a[1] == DEC_COMPONENT) packed[id] = 1;
-            else if (a[1] == DEC_BUILTIN) bltn[id] = 1;
         } else if (op == OP_TYPE_INT && len >= 4 && id < bound) {
             ttype[id] = a[2] ? GFX_TYPE_SINT : GFX_TYPE_UINT, tcomps[id] = 1;
         } else if (op == OP_TYPE_FLOAT && len >= 3 && id < bound) {
@@ -655,9 +657,6 @@ static void reflect_spirv(GfxShader *s) {
             pointee[id] = a[2];
         } else if (op == OP_VARIABLE && len >= 4) {
             uint32_t type = a[0], var = a[1], sc = a[2];
-            // A builtin has no Location, so the mask below does not show it: callers that must know every input's data
-            // (quad_split) ask gfx_shader_builtin_inputs.
-            if (sc == SC_INPUT && var < bound && bltn[var]) s->sys_in = 1;
             if ((sc == SC_INPUT || sc == SC_OUTPUT) && var < bound && type < bound && loc[var] > 0 && loc[var] <= 32) {
                 int l = loc[var] - 1;
                 uint32_t t = pointee[type] < bound ? pointee[type] : 0;
@@ -669,7 +668,7 @@ static void reflect_spirv(GfxShader *s) {
         i += len;
     }
 out:
-    free(loc), free(packed), free(ttype), free(tcomps), free(pointee), free(bltn);
+    free(loc), free(packed), free(ttype), free(tcomps), free(pointee);
 }
 
 static void reflect(GfxShader *s) {
@@ -677,7 +676,8 @@ static void reflect(GfxShader *s) {
     const char *js = s->reflection;
     char stage[8];
     json_str(js, js + strlen(js), "stage", stage, sizeof stage);
-    s->stage = !strcmp(stage, "cs") ? GFX_STAGE_CS : !strcmp(stage, "ps") ? GFX_STAGE_FS : GFX_STAGE_VS;
+    s->stage = !strcmp(stage, "cs") ? GFX_STAGE_CS : !strcmp(stage, "ps") ? GFX_STAGE_FS
+             : !strcmp(stage, "gs") ? GFX_STAGE_GS : GFX_STAGE_VS;
     for (int k = 0; k < GFX_RES_KINDS; k++) {
         int count = json_objects(js, kinds[k], NULL, s, k);
         s->res[k] = calloc(count ? count : 1, sizeof *s->res[k]);
@@ -885,7 +885,8 @@ static size_t pack_answers(uint8_t *o, const GfxShaderAnswers *a) {
     for (int i = 0; i < 3; i++) *p++ = (uint8_t)a->local[i], *p++ = (uint8_t)(a->local[i] >> 8);
     put_u32(&p, a->shared_bytes);
     *p++ = (uint8_t)(a->depth_minus_w | a->a2c_dither << 1);   // bit 1 only when set: older keys stay the same
-    *p++ = (uint8_t)(a->alpha_func <= NVN_ALPHA_FUNC_GEQUAL ? a->alpha_func : 0), *p++ = 0;   // 0 = no alpha test
+    *p++ = (uint8_t)(a->alpha_func <= NVN_ALPHA_FUNC_GEQUAL ? a->alpha_func : 0);   // 0 = no alpha test
+    *p++ = a->in_topology;   // geometry stages only: 0 elsewhere, as the byte was before it held this
     memcpy(p, &a->alpha_ref, 4), p += 4;
     return (size_t)(p - o);
 }
@@ -925,6 +926,7 @@ static void mask_answers(const GfxShaderAnswers *a, const UseMask *m, GfxShaderA
     o->a2c_dither = a->a2c_dither;
     o->alpha_func = a->alpha_func <= NVN_ALPHA_FUNC_GEQUAL ? a->alpha_func : 0;
     o->alpha_ref = a->alpha_ref;
+    o->in_topology = a->in_topology;
 }
 
 // The cache key of an input id under the current translator.
@@ -1045,6 +1047,10 @@ static size_t build_request(char *o0, const char *hex, const char *stage, const 
     if (!strcmp(stage, "ps") && a && a->alpha_func && a->alpha_func != NVN_ALPHA_FUNC_ALWAYS &&
         a->alpha_func <= NVN_ALPHA_FUNC_GEQUAL)
         o += sprintf(o, ",\"alpha_test\":{\"op\":%u,\"ref\":%.9g}", a->alpha_func, (double)a->alpha_ref);
+    // A geometry stage's input primitive, from the draw: the enum InputTopology of Ryujinx
+    // (src/Ryujinx.Graphics.Shader/InputTopology.cs), which is GFX_TOPO_* minus 1; tools/xlate/Program.cs
+    // QueryGraphicsState reads it.
+    if (!strcmp(stage, "gs") && a && a->in_topology) o += sprintf(o, ",\"topology\":%u", a->in_topology - 1u);
     // Transform feedback outputs. Already part of the code hash (the whole control section).
     uint8_t xfb[GFX_XFB_WORDS];
     uint32_t xfb_stride = !strcmp(stage, "vs") ? gfx_shader_xfb(control, xfb) : 0;
@@ -1053,7 +1059,9 @@ static size_t build_request(char *o0, const char *hex, const char *stage, const 
         for (uint32_t i = 0; i < xfb_stride / 4; i++) o += sprintf(o, "%s%u", i ? "," : "", xfb[i]);
         o += sprintf(o, "]}");
     }
-    int si =!strcmp(stage, "vs") ? 0 : !strcmp(stage, "cs") ? 2 : 1;   // gfx_shader_set_host answers
+    // gfx_shader_set_host answers. The geometry stage has its own lane count: the pipeline pins it by its own stage bit
+    // (vk_pipeline.c pin_subgroup32), which a driver may allow for the vertex stage and not for it.
+    int si = !strcmp(stage, "vs") ? 0 : !strcmp(stage, "gs") ? 3 : !strcmp(stage, "cs") ? 2 : 1;
     if (!host_f64) o += sprintf(o, ",\"softfloat64\":true");
     if (host_sbuf) o += sprintf(o, ",\"sbuf_align\":%u", host_sbuf);
     if (host_sg[si] != 32) o += sprintf(o, ",\"subgroup\":%u", host_sg[si]);
@@ -1077,7 +1085,7 @@ int gfx_shader_raw_request(const char *line, char *reply, size_t reply_size) {
     return ok;
 }
 
-uint64_t gfx_shader_failures(void) { return (uint64_t)n_failures; }
+uint64_t gfx_shader_failures(void) { return (uint64_t)__atomic_load_n(&n_failures, __ATOMIC_RELAXED); }
 uint64_t gfx_shader_requests(void) { return (uint64_t)n_requests; }   // lines sent to the service
 uint64_t gfx_shader_cache_hits(void) { return (uint64_t)n_hits; }     // gets answered from memory or disk
 
@@ -1120,9 +1128,10 @@ typedef struct {
     int final;
 } Req;
 
-static int req_init(Req *r, int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size, const uint8_t *c1,
-                    const GfxShaderAnswers *a) {
-    r->stage_name = stage == GFX_STAGE_VS ? "vs" : stage == GFX_STAGE_FS ? "ps" : stage == GFX_STAGE_CS ? "cs" : NULL;
+// Validation and code/c1 derivation shared by req_init and gfx_shader_code_hash (no hashing here).
+static int req_head(Req *r, int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size, const uint8_t *c1) {
+    r->stage_name = stage == GFX_STAGE_VS ? "vs" : stage == GFX_STAGE_GS ? "gs" : stage == GFX_STAGE_FS ? "ps"
+                  : stage == GFX_STAGE_CS ? "cs" : NULL;
     if (!r->stage_name) return fail("stage is not translated", NULL), 0;
     uint32_t c1_off;
     memcpy(&c1_off, control + 0x700, 4), memcpy(&r->length, control + 0x704, 4);
@@ -1130,12 +1139,37 @@ static int req_init(Req *r, int stage, const uint8_t *control, const uint8_t *co
     if (!code || r->length > code_size || c1_off > r->length || skip >= r->length) return fail("bad control section", NULL), 0;
     r->c1_len = r->length - c1_off;
     r->c1 = c1 ? c1 : code + c1_off;
-    if (!build_code_hash(stage, control, code, r->length, r->c1, r->c1_len, r->code_hash))
+    return 1;
+}
+
+// known_hash (when set) is the caller's cached build_code_hash for this stage's code: req_init's hashing is
+// the per-retry cost while a shader is pending (every draw re-ran it), and a program serial identifies the
+// code exactly as stagem already trusts for stage lookup.
+static int req_init_h(Req *r, int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size, const uint8_t *c1,
+                      const GfxShaderAnswers *a, const uint8_t *known_hash) {
+    if (!req_head(r, stage, control, code, code_size, c1)) return 0;
+    if (known_hash) memcpy(r->code_hash, known_hash, 32);
+    else if (!build_code_hash(stage, control, code, r->length, r->c1, r->c1_len, r->code_hash))
         return fail("out of memory", NULL), 0;
     paths();
     UseMask m;
     r->final = use_find(r->code_hash, &m);
     build_key(r->code_hash, a, r->final ? &m : NULL, r->key, r->iid);
+    return 1;
+}
+
+static int req_init(Req *r, int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size, const uint8_t *c1,
+                    const GfxShaderAnswers *a) {
+    return req_init_h(r, stage, control, code, code_size, c1, a, NULL);
+}
+
+// The code hash req_init would compute, for a caller that caches it per program serial (vk_exec_draw.c).
+int gfx_shader_code_hash(int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size, const uint8_t *c1,
+                         uint8_t out[32]) {
+    Req r;
+    if (!req_head(&r, stage, control, code, code_size, c1)) return 0;
+    if (!build_code_hash(stage, control, code, r.length, r.c1, r.c1_len, r.code_hash)) return fail("out of memory", NULL), 0;
+    memcpy(out, r.code_hash, 32);
     return 1;
 }
 
@@ -1161,6 +1195,15 @@ const GfxShader *gfx_shader_get(int stage, const uint8_t *control, const uint8_t
                                 const uint8_t *c1, const GfxShaderAnswers *a) {
     Req r;
     if (!req_init(&r, stage, control, code, code_size, c1, a)) return NULL;
+    const GfxShader *s = get_one(&r, stage, control, code, a);
+    if (s) ans_note(&r, stage, control, code, a, s);
+    return s;
+}
+
+const GfxShader *gfx_shader_get_hashed(int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size,
+                                       const uint8_t *c1, const GfxShaderAnswers *a, const uint8_t *known_hash) {
+    Req r;
+    if (!req_init_h(&r, stage, control, code, code_size, c1, a, known_hash)) return NULL;
     const GfxShader *s = get_one(&r, stage, control, code, a);
     if (s) ans_note(&r, stage, control, code, a, s);
     return s;
@@ -1368,8 +1411,19 @@ const GfxShader *gfx_shader_get_async(int stage, const uint8_t *control, const u
     return s;
 }
 
+const GfxShader *gfx_shader_get_async_hashed(int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size,
+                                             const GfxShaderAnswers *a, int *pending, const uint8_t *known_hash) {
+    *pending = 0;
+    Req r;
+    if (!req_init_h(&r, stage, control, code, code_size, NULL, a, known_hash)) return NULL;
+    const GfxShader *s = get_async_one(r, stage, control, code, a, pending);
+    if (s) ans_note(&r, stage, control, code, a, s);
+    return s;
+}
+
 static const GfxShader *get_async_one(Req r, int stage, const uint8_t *control, const uint8_t *code,
                                       const GfxShaderAnswers *a, int *pending) {
+    *pending = 0;   // every return path below answers for it (a cached or synchronous result is not pending)
     GfxShader *s = mem_find(r.key);
     if (s) return plat_inc64(&n_hits), s;
     plat_mutex_lock_shared(&X.lock);
@@ -1415,12 +1469,14 @@ static const GfxShader *get_async_one(Req r, int stage, const uint8_t *control, 
     return translate(&r, stage, control, code, a);         // no worker or out of memory
 }
 
-const GfxShader *gfx_shader_await(int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size,
-                                  const GfxShaderAnswers *a) {
-    int pending;
-    const GfxShader *s = gfx_shader_get_async(stage, control, code, code_size, a, &pending);
+const GfxShader *gfx_shader_await_hashed(int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size,
+                                         const GfxShaderAnswers *a, const uint8_t *known_hash) {
     Req r;
-    if (!pending || !req_init(&r, stage, control, code, code_size, NULL, a)) return s;
+    if (!req_init_h(&r, stage, control, code, code_size, NULL, a, known_hash)) return NULL;
+    int pending;
+    const GfxShader *s = get_async_one(r, stage, control, code, a, &pending);
+    if (s) ans_note(&r, stage, control, code, a, s);
+    if (!pending) return s;
     uint64_t p0 = perf_begin();   // the wait counts as the render thread's translation time
     plat_mutex_lock(&X.lock);
     for (XJob *j = X.head, *prev = NULL; j; prev = j, j = j->next)
@@ -1437,8 +1493,14 @@ const GfxShader *gfx_shader_await(int stage, const uint8_t *control, const uint8
     plat_mutex_unlock(&X.lock);
     perf_end(PERF_XLATE, p0);
     if (w) return NULL;                                    // failed: logged by the worker
-    s = gfx_shader_get_async(stage, control, code, code_size, a, &pending);
+    s = get_async_one(r, stage, control, code, a, &pending);
+    if (s) ans_note(&r, stage, control, code, a, s);
     return pending ? NULL : s;
+}
+
+const GfxShader *gfx_shader_await(int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size,
+                                  const GfxShaderAnswers *a) {
+    return gfx_shader_await_hashed(stage, control, code, code_size, a, NULL);
 }
 
 uint64_t gfx_shader_async_done(void) { return (uint64_t)n_async; }
@@ -1611,8 +1673,6 @@ uint32_t gfx_shader_inputs(const GfxShader *s, GfxShaderIo io[32]) {
     return s->in_mask;
 }
 
-int gfx_shader_builtin_inputs(const GfxShader *s) { return s->sys_in; }
-
 uint32_t gfx_shader_outputs(const GfxShader *s, GfxShaderIo io[32]) {
     if (io) memcpy(io, s->out, sizeof s->out);
     return s->out_mask;
@@ -1706,7 +1766,9 @@ static void unpack_answers(const uint8_t *p, GfxShaderAnswers *a) {
     a->a2c_dither = *p >> 1 & 1;
     p += 1;
     a->alpha_func = *p <= NVN_ALPHA_FUNC_GEQUAL ? *p : 0;
-    p += 2;
+    p += 1;
+    a->in_topology = *p <= GFX_TOPO_TRIANGLES_ADJ ? *p : 0;
+    p += 1;
     memcpy(&a->alpha_ref, p, 4);
 }
 

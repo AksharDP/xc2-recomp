@@ -199,12 +199,19 @@ place of `xc2.exe`. `build_game.py` takes clang, lld and Ninja from PATH (or the
 `build_hactool.py` builds `hactool` with make. `tools/prepare_shaders.py` reads the shader list from
 `refs/MacNativeGames` at `origin/HEAD`, which must be the pinned commit with its history (the list format changed later).
 
+`--make-runtime-lib` checks that an archiver runs successfully with `--version` before compiling (a five-second
+timeout bounds each check). It prefers `llvm-ar`. If LLVM is missing or cannot run, it tries GNU `ar` from
+MSYS2 UCRT64 on Windows or PATH on Linux. The runtime library contains native objects; generated ThinLTO
+objects are linked separately. With an explicit `--toolchain`, install `llvm-ar` in that toolchain's `bin/`;
+the build does not substitute a host archiver. Executable builds and `--compile-only` do not require an archiver.
+
 Memory: on Windows the GPU imports guest memory and `GetWriteWatch` tracks the CPU's writes to it. On Linux,
 re-protecting imported memory invalidates the driver's userptr buffer on every submit (about 1.3 ms per 16 MiB on
 amdgpu), and importing pins the pages, which drops their write protection. Each CPU-visible pool therefore gets a
 host-visible copy (shadow storage, `runtime/vk_memory.c`): the pages the CPU wrote go in before each submit, and the GPU's
 writes come back at its fence. In play that costs about 0.2 ms a frame and doubles the memory of those pools (about
-1.1 GB). `XC2_SHADOW=1` turns it on under Windows too. The Steam Deck's RADV has `VK_EXT_external_memory_host` as
+1.1 GB). A discrete NVIDIA GPU skips the copy by default (the cost measured was amdgpu's) and imports as on Windows
+instead (a pool whose import fails falls back to a shadow instead of having no GPU buffer); `XC2_SHADOW=1` turns it on there too, and `XC2_SHADOW=1` turns it on under Windows. The Steam Deck's RADV has `VK_EXT_external_memory_host` as
 well: the shadow copies are chosen for the measured cost above, not for a missing extension.
 
 The Deck's GPU (Van Gogh) has no native ASTC, so its textures go through the compute decoder (`runtime/vk_astc.c`,
@@ -303,6 +310,13 @@ with `XC2_FSR_BUILTIN=1`. The built-in effects come from AMD's FidelityFX SDK 1.
 the folders it needs with git, applies `tools\ffx_sdk.patch` and compiles the shaders with glslangValidator
 (`tools\ffx_sdk.py`, into `toolchain\`).
 
+`--probe-draw-stats` checks omitted-draw accounting without game data or Vulkan device commands. The run summary's
+`draws skipped` counts nonempty replay draw commands that record no Vulkan draw because of the replay: missing
+shaders, pending pipelines and unsupported inputs. `culled` counts the ones the game asked to leave out (render
+disabled or a failed render condition, an empty scissor) and the ones `XC2_ONLY_PROG` leaves out, so a rise in
+`draws skipped` points at the replay. Empty direct draws and dispatches are in neither. An indirect draw is counted as recorded even if its GPU-side count is zero. This measures
+replay command omission, not fragment coverage, GPU-side culling, or rendering correctness.
+
 AMD's FSR libraries: `tools\build_game.py` copies what it finds next to `xc2.exe` for a developer build, from
 `build\ffx-sdk-2.4.0\Kits\FidelityFX\signedbin\` or `build\ffx-dlls\`: `amd_fidelityfx_loader_vk.dll`,
 `amd_fidelityfx_upscaler_vk.dll`, `amd_fidelityfx_framegeneration_vk.dll`. `tools\make_release.py` downloads the same
@@ -329,6 +343,40 @@ a failure, exit 1). `--runtime <dir or git rev>` builds from another runtime; `-
 alternate rounds and compares the median per kind, so a change to one of these functions is judged on the game's own
 data in seconds. Copies are replayed on cold buffers of the captured size and alignment (the bytes are not recorded),
 and write-watch queries on a region of the captured size with the same pages written.
+
+### Debug console
+
+`XC2_DEBUG_CONSOLE=<folder>` (or `debug_console = <folder>` under `[diagnostics]` in `xc2.ini`) lets a test run take commands while the
+game runs: at most every 200 ms a present runs the lines of `<folder>/cmd.txt`, appends their output to
+`<folder>/out.txt` and deletes the command file. `python tools\debug_console.py <folder> "near 200" ...` writes the
+file, waits and prints the answer. It is meant for reaching a place quickly in a reproduction, for example an enemy
+a bug report names:
+
+```
+> near 300
+  player -4.71 14.11 -183.81
+  slot  406 <enemy name>             Lv  91  en020401     arrange  659   127.3 away  pos -111.08 3.94 -253.08
+> tpto 406 10
+  to -101.08 5.94 -253.08
+```
+
+| Command | What it does |
+|---|---|
+| `near [R]` | enemies within R (default 300) of the player, nearest first: object slot, name, level, model, `CHR_EnArrange` row, distance, position |
+| `objs` | every object with a position: slot, handle, model name, position |
+| `tp X Y Z`, `tpto SLOT [D]` | moves the player (the party follows) to a position, or D (default 8) units beside an object |
+| `hold MS BUTTONS` | holds buttons (the names of `XC2_INPUT_SCRIPT`, [controls.md](controls.md)), `LSTICK x y`, `RSTICK x y` for MS milliseconds |
+| `shot` | saves the next present at full size as `<folder>/fNNNNN.png` |
+| `bdat TABLE ID`, `bdat TABLE FIELD = VALUE` | a row of a game data table loaded in memory, or the rows whose field has a value |
+| `bchars` | the battle manager's characters |
+| `peek A N`, `pokef A F ...`, `poke64 A V` | reads or writes guest memory (addresses in hex) |
+| `findf X Z TOL`, `findq V`, `findp A BACK`, `finds TEXT` | searches the guest heap for a position, a word, pointers into an object, text |
+| `gcall OFF [A0 [A1]]` | calls `main+OFF` on a game thread and prints its result |
+
+The commands from `near` to `gcall` know the structures of XC2 3.0.1's main module; on any other build the console
+logs that and answers only the memory commands. Moving the player into the air or over a cliff makes the game warp
+the party back. Writes are not checked: a wrong address or value can crash the game. The output holds game text, so
+keep the folder under `build/`.
 
 ## Reverse engineering (optional)
 

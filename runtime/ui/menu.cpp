@@ -589,6 +589,7 @@ static void rows_fsr(void) {
         static const UiTextId names[] = {UI_MENU_FSR_VERSION_AUTO, UI_MENU_FSR_VERSION_4, UI_MENU_FSR_VERSION_3};
         opt_choice("XC2_FSR_VERSION", UI_MENU_FSR_VERSION, names, 3, UI_MENU_FSR_VERSION_DESC);
     }
+    if (on) opt_slider("XC2_FSR_SHARPNESS", UI_MENU_FSR_SHARPNESS, 0, 100, UI_MENU_FSR_SHARPNESS_DESC, 5, "%.0f %%");
     if (!vk_fg_ready()) return;
     if (!on) {   // it takes its inputs from FSR: shown off, whatever the setting
         opt_disable_next(UI_MENU_FRAME_GEN_NEEDS_FSR);
@@ -617,6 +618,8 @@ static void tab_screen(float scale) {
     int sharpen_patch = rt_patch_set("xc2nosh");
     if (sharpen_patch >= 0 && !rt_patch_held(sharpen_patch))
         opt_toggle("XC2_NO_GAME_SHARPEN", UI_MENU_NO_GAME_SHARPEN, UI_MENU_NO_GAME_SHARPEN_DESC);
+    static const UiTextId aa[] = {UI_MENU_AA_OFF, UI_MENU_AA_FXAA, UI_MENU_AA_SMAA};   // vk_aa.c
+    opt_choice("XC2_AA", UI_MENU_AA, aa, 3, UI_MENU_AA_DESC);
     static const UiTextId up[] = {UI_MENU_UPSCALER_FSR, UI_MENU_UPSCALER_BILINEAR};
     if (vk_fsr1_usable()) opt_choice("XC2_UPSCALER", UI_MENU_UPSCALER, up, 2, UI_MENU_UPSCALER_DESC);
     static const UiTextId fit[] = {UI_MENU_PICTURE_FIT_KEEP, UI_MENU_PICTURE_FIT_STRETCH};
@@ -847,6 +850,7 @@ static void tab_advanced(float scale) {
                                    UI_MENU_MEMORY_VERIFY};
     opt_choice("XC2_MEMORY", UI_MENU_MEMORY, mem, 4, UI_MENU_MEMORY_DESC);
     opt_toggle("XC2_TEX_ALIAS", UI_MENU_TEX_ALIAS, UI_MENU_TEX_ALIAS_DESC);
+    opt_toggle("XC2_LOW_TEXTURE_CACHE", UI_MENU_LOW_TEXTURE_CACHE, UI_MENU_LOW_TEXTURE_CACHE_DESC);
 
     opt_group(UI_MENU_GROUP_FIXES);
     opt_toggle("XC2_LOD_GUARD", UI_MENU_LOD_GUARD, UI_MENU_LOD_GUARD_DESC);
@@ -1013,7 +1017,7 @@ static void layout_menu(uint32_t w, uint32_t h, float scale) {
                                         ImGuiWindowFlags_NoSavedSettings);
     ImGui::TextColored(ImVec4(0.35f, 0.86f, 0.96f, 1), "%s", menu_text(UI_MENU_TITLE));
     // the port version and the game update, right-aligned on the title line: what a bug report needs first
-    char game[16], version[96];
+    char game[64], version[128];
     if (*rt_game_name) snprintf(game, sizeof game, "%s", rt_game_name);
     else snprintf(game, sizeof game, "%d.%d.%d", rt_game_version / 100, rt_game_version / 10 % 10, rt_game_version % 10);
     snprintf(version, sizeof version, menu_text(UI_MENU_VERSION), rt_port_version, game);

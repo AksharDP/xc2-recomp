@@ -6,17 +6,28 @@
   "inputs": [
     {
       "id": "base",
-      "label": "Your Xenoblade Chronicles 2 base game: its .nsp or .xci (either release: Americas and Europe, or Japan).",
+      "label": "Your game (.nup, or .xci/.nsp with keys): Xenoblade Chronicles 2, either release (Americas and Europe, or Japan).",
       "role": "game",
-      "formats": [{ "type": "file", "extensions": ["nsp", "xci"], "requires": ["keys"] }]
+      "formats": [
+        { "type": "file", "extensions": ["nup"] },
+        { "type": "file", "extensions": ["nsp", "xci"], "requires": ["keys"] }
+      ]
     },
     {
       "id": "update",
-      "label": "The game's last update (3.0.1; 3.0.0 for the Japanese release), an .nsp of the same release as the base game.",
+      "label": "The game's last update (3.0.1; 3.0.0 for the Japanese release): a .nup, or an .nsp with keys, of the same release as the base game.",
       "role": "update",
-      "formats": [{ "type": "file", "extensions": ["nsp"], "requires": ["keys"] }]
+      "formats": [
+        { "type": "file", "extensions": ["nup"] },
+        { "type": "file", "extensions": ["nsp"], "requires": ["keys"] }
+      ]
     },
-    { "id": "keys", "label": "Your Nintendo Switch prod.keys", "role": "key", "shared": "switch.prod-keys" },
+    {
+      "id": "keys",
+      "label": "Your Nintendo Switch prod.keys",
+      "role": "key",
+      "formats": [{ "type": "file", "extensions": ["keys"] }]
+    },
     {
       "id": "dlc1",
       "label": "Expansion Pass pack 1 (.nsp)",
@@ -83,8 +94,7 @@
       "--dlc={input:torna}",
       "--dest={install}/game"
     ],
-    "label": "Building the game from your files (about 10 minutes, and about 25 GB of free space while it runs)",
-    "timeout": 7200
+    "label": "Building the game from your files (about 10 minutes, and about 25 GB of free space while it runs)"
   },
   "start": {
     "program": ["game/xc2.exe", "game/xc2"]
