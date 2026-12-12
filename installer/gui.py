@@ -415,12 +415,11 @@ class App:
             return
         dest = self.vars['dest'].get()
         if inputs == self.probe_for and self.probe_for_dest in (None, dest):
-            # back to the files shown: a read of other files started since is dropped
-            if self.probe is not None:
-                self.cancel_probe_poll()
-                self.probe = None
-                self.probe_status = self.probe_done_status
-                self.fill_languages()
+            # The other read may already have finished and been discarded during the debounce.
+            self.cancel_probe_poll()
+            self.probe = None
+            self.probe_status = self.probe_done_status
+            self.fill_languages()
             return
         if self.probe and self.probe.inputs == inputs:
             return

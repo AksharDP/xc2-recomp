@@ -508,11 +508,15 @@ class LanguageWindowTest(unittest.TestCase):
     def test_a_result_for_files_no_longer_chosen_is_dropped(self):
         self.choose('us.nsp')
         self.finish(self.made[-1], self.US)
+        shown = self.app.langs_label.cget('text')
         self.choose('jp.nsp')
         b = self.made[-1]
         self.choose('us.nsp', start=False)   # the field changed; its own read waits for the debounce
         self.finish(b, self.JP)
         self.assertEqual(self.app.languages, self.US)
+        self.app.start_probe()  # the queued refresh runs after the stale result was discarded
+        self.assertEqual(len(self.made), 2)
+        self.assertEqual(self.app.langs_label.cget('text'), shown)
 
     def test_after_a_failed_read_another_folder_reads_again(self):
         jp, us = self.dir / 'jp-install', self.dir / 'us-install'
