@@ -614,6 +614,9 @@ static void tab_screen(float scale) {
     row_output_res();
     opt_toggle("XC2_HUD_CENTER", UI_MENU_HUD_CENTER, UI_MENU_HUD_CENTER_DESC);   // resolution.c wide_hud
     row_render_scale();
+    static const char *const af_values[] = {"0", "1", "2", "4", "8", "16"};
+    const char *af_names[] = {menu_text(UI_MENU_AUTO), menu_text(UI_MENU_OFF), "2×", "4×", "8×", "16×"};
+    opt_choice_list("XC2_ANISOTROPY", UI_MENU_ANISOTROPY, af_values, af_names, 6, UI_MENU_ANISOTROPY_DESC);
     opt_toggle("XC2_GAME_TAA", UI_MENU_GAME_TAA, UI_MENU_GAME_TAA_DESC);
     int sharpen_patch = rt_patch_set("xc2nosh");
     if (sharpen_patch >= 0 && !rt_patch_held(sharpen_patch))

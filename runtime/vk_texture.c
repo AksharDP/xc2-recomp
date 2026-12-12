@@ -150,9 +150,12 @@ static void tex_gen_bump(uint64_t addr) {
     slots_gen_bump();
 }
 
+static int material_anisotropy;
 static volatile int32_t tex_ready;
 static void tex_init(void *p) {
     (void)p;
+    int af = cfg_int("XC2_ANISOTROPY");
+    if (af == 1 || af == 2 || af == 4 || af == 8 || af == 16) material_anisotropy = af;
     __atomic_store_n(&tex_ready, 1, __ATOMIC_RELEASE);
     return;
 }
@@ -2149,9 +2152,14 @@ static VkSampler make_sampler(VkCtx *c, const samp_par *d) {
     if (si.maxLod < si.minLod) si.maxLod = si.minLod;
     float lim = c->props.limits.maxSamplerLodBias;
     si.mipLodBias = fmaxf(-lim, fminf(lim, d->lod_bias));
-    if (d->aniso > 1) {
+    // Keep the original descriptor for scene bias, point reads and cache identity.
+    float aniso = d->aniso;
+    if (material_anisotropy && aniso > 1 && !d->cmp_mode && !d->reduction &&
+        si.minFilter == VK_FILTER_LINEAR && si.magFilter == VK_FILTER_LINEAR && mf > NVN_MIN_FILTER_LINEAR)
+        aniso = (float)material_anisotropy;
+    if (aniso > 1) {
         si.anisotropyEnable = VK_TRUE;
-        si.maxAnisotropy = fminf(d->aniso, c->props.limits.maxSamplerAnisotropy);
+        si.maxAnisotropy = fminf(aniso, c->props.limits.maxSamplerAnisotropy);
     }
     if (d->cmp_mode) {
         si.compareEnable = VK_TRUE;
