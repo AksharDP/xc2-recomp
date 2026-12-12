@@ -25,6 +25,7 @@
 extern "C" {
 #include "cfg.h"
 #include "fsr_state.h"
+#include "vk_sl.h"
 #include "input.h"
 #include "input_map.h"
 #include "perfmon.h"
@@ -478,13 +479,24 @@ static void row_output_res(void) {
 }
 
 static void row_render_scale(void) {
-    static const char *const vals[] = {"game", "50", "67", "75", "100"};
+    static const char *const vals[] = {"game", "33", "50", "58", "67", "75", "100"};
     enum { N = sizeof vals / sizeof *vals };
-    char shown[N][32];
+    char shown[N][40];
     const char *names[N];
+    unsigned ow = 1920, oh = 1080;
+    sscanf(cfg_value("XC2_OUTPUT_RES"), "%ux%u", &ow, &oh);
     names[0] = menu_text(UI_MENU_RENDER_SCALE_GAME);
     for (int i = 1; i < N; i++) {
-        snprintf(shown[i], sizeof shown[i], "%s %%", vals[i]);
+        int pct = atoi(vals[i]);
+        if (pct >= 100) {
+            snprintf(shown[i], sizeof shown[i], "%s %% (%ux%u)", vals[i], ow, oh);
+        } else {
+            unsigned sw = (((unsigned)(ow * (pct / 100.0f)) + 7) & ~7u);
+            unsigned sh = (((unsigned)(oh * (pct / 100.0f)) + 7) & ~7u);
+            if (sw > ow) sw = ow;
+            if (sh > oh) sh = oh;
+            snprintf(shown[i], sizeof shown[i], "%s %% (%ux%u)", vals[i], sw, sh);
+        }
         names[i] = shown[i];
     }
     opt_choice_list("XC2_RENDER_SCALE", UI_MENU_RENDER_SCALE, vals, names, N, UI_MENU_RENDER_SCALE_DESC);
@@ -569,6 +581,94 @@ static const char *present_note(void) {
     return note;
 }
 
+static const char *dlss_boot_scale(void) {
+    static char boot_scale[16];
+    if (!boot_scale[0]) snprintf(boot_scale, sizeof boot_scale, "%s", cfg_value("XC2_RENDER_SCALE"));
+    return boot_scale;
+}
+
+static void row_dlss_quality(void) {
+    static const char *const vals[] = {"auto", "dlaa", "ultra_quality", "quality", "balanced", "performance", "ultra_performance"};
+    static const char *const scale_for[] = {nullptr, "100", "75", "67", "58", "50", "33"};
+    static const UiTextId ids[] = {
+        UI_MENU_DLSS_Q_AUTO, UI_MENU_DLSS_Q_DLAA, UI_MENU_DLSS_Q_ULTRA_QUALITY, UI_MENU_DLSS_Q_QUALITY,
+        UI_MENU_DLSS_Q_BALANCED, UI_MENU_DLSS_Q_PERFORMANCE, UI_MENU_DLSS_Q_ULTRA_PERF,
+    };
+    enum { N = sizeof vals / sizeof *vals };
+    const char *names[N];
+    for (int i = 0; i < N; i++) names[i] = menu_text(ids[i]);
+    const char *boot_scale = dlss_boot_scale();
+    int avail = vk_sl_dlss_available();
+    if (!avail) opt_disable_next(UI_MENU_DLSS_UNSUPPORTED);
+    const char *note = nullptr;
+    if (avail && !cfg_bool("XC2_DLSS"))
+        note = menu_text(UI_MENU_DLSS_NEEDS_ON);
+    else if (avail && strcmp(cfg_value("XC2_DLSS_QUALITY"), "auto") && strcmp(cfg_value("XC2_RENDER_SCALE"), boot_scale))
+        note = menu_text(UI_MENU_DLSS_SCALE_RESTART);
+    if (opt_choice_list("XC2_DLSS_QUALITY", UI_MENU_DLSS_QUALITY, vals, names, N, UI_MENU_DLSS_QUALITY_DESC, -1, note)) {
+        const char *q = cfg_value("XC2_DLSS_QUALITY");
+        for (int i = 1; i < N; i++) {
+            if (!strcmp(q, vals[i]) && scale_for[i] && !cfg_from_env("XC2_RENDER_SCALE")) {
+                cfg_set("XC2_RENDER_SCALE", scale_for[i]);
+                break;
+            }
+        }
+    }
+}
+
+static void row_dlss_model(void) {
+    static const char *const vals[] = {"K", "J", "M", "L", "E", "F", "default"};
+    static const UiTextId ids[] = {
+        UI_MENU_DLSS_M_K, UI_MENU_DLSS_M_J, UI_MENU_DLSS_M_M, UI_MENU_DLSS_M_L,
+        UI_MENU_DLSS_M_E, UI_MENU_DLSS_M_F, UI_MENU_DLSS_M_DEFAULT,
+    };
+    enum { N = sizeof vals / sizeof *vals };
+    const char *names[N];
+    for (int i = 0; i < N; i++) names[i] = menu_text(ids[i]);
+    int avail = vk_sl_dlss_available();
+    if (!avail) opt_disable_next(UI_MENU_DLSS_UNSUPPORTED);
+    const char *boot_scale = dlss_boot_scale();
+    const char *note = nullptr;
+    if (avail && !cfg_bool("XC2_DLSS"))
+        note = menu_text(UI_MENU_DLSS_NEEDS_ON);
+    else if (avail && (!strcmp(boot_scale, "100") || !strcmp(boot_scale, "game")))
+        note = menu_text(UI_MENU_DLSS_MODEL_NATIVE_NOTE);
+    opt_choice_list("XC2_DLSS_MODEL", UI_MENU_DLSS_MODEL, vals, names, N, UI_MENU_DLSS_MODEL_DESC, -1, note);
+}
+
+static void row_dlss_fg(void) {
+    static const char *const vals[] = {"off", "2x", "3x", "4x", "dynamic"};
+    static const UiTextId ids[] = {
+        UI_MENU_DLSS_FG_OFF, UI_MENU_DLSS_FG_2X, UI_MENU_DLSS_FG_3X, UI_MENU_DLSS_FG_4X, UI_MENU_DLSS_FG_DYNAMIC,
+    };
+    enum { N = sizeof vals / sizeof *vals };
+    const char *names[N];
+    for (int i = 0; i < N; i++) names[i] = menu_text(ids[i]);
+    int avail = vk_sl_dlssg_available();
+    int max_gen = vk_sl_dlssg_max_gen();
+    int dyn_ok = vk_sl_dlssg_dynamic_supported();
+    const char *v = cfg_value("XC2_DLSS_FG");
+    int cur = 0;
+    if (!strcmp(v, "1") || !strcasecmp(v, "on") || !strcmp(v, "2x")) cur = 1;
+    else if (!strcmp(v, "2") || !strcmp(v, "3x")) cur = 2;
+    else if (!strcmp(v, "3") || !strcmp(v, "4x")) cur = 3;
+    else if (!strcasecmp(v, "dynamic")) cur = 4;
+    if (!avail) opt_disable_next(UI_MENU_DLSS_UNSUPPORTED);
+    const char *note = nullptr;
+    if (avail && cur > 0) {
+        if (!vk_upscaler_enabled())
+            note = menu_text(UI_MENU_DLSS_FG_NEEDS_UPSCALER);
+        else if (cur == 4 && !dyn_ok)
+            note = menu_text(UI_MENU_DLSS_FG_DYNAMIC_AUTO);
+        else if ((cur == 2 || cur == 3) && max_gen > 0 && cur > max_gen)
+            note = menu_text(UI_MENU_DLSS_FG_RTX40_CAP);
+    }
+    if (opt_choice_list("XC2_DLSS_FG", UI_MENU_DLSS_FG, vals, names, N, UI_MENU_DLSS_FG_DESC, cur, note) &&
+        strcmp(cfg_value("XC2_DLSS_FG"), "off") && cfg_bool("XC2_FRAME_GEN") && !cfg_from_env("XC2_FRAME_GEN")) {
+        cfg_set("XC2_FRAME_GEN", "0");
+    }
+}
+
 // The FSR rows show only what has loaded on this machine (fsr_state.h): none where FSR did not or failed, the version where
 // FSR 4 did too, frame generation where it did. Under a row that is on stands whether it is at work, which the setting alone does
 // not say (a loading screen has no scene to upscale).
@@ -584,20 +684,43 @@ static void rows_fsr(void) {
     char ver[64], note[96];
     if (vk_fsr3_shown(ver, sizeof ver)) snprintf(note, sizeof note, menu_text(UI_MENU_FMT_FSR_RUNNING), ver);
     else snprintf(note, sizeof note, "%s", menu_text(UI_MENU_NOT_RUNNING));
-    opt_toggle("XC2_FSR3", UI_MENU_FSR3, UI_MENU_FSR3_DESC, false, on ? note : NULL);
+    if (opt_toggle("XC2_FSR3", UI_MENU_FSR3, UI_MENU_FSR3_DESC, false, on ? note : NULL) &&
+        cfg_bool("XC2_FSR3") && !cfg_from_env("XC2_DLSS"))
+        cfg_set("XC2_DLSS", "0");
     if (vk_fsr3_version4()) {
         static const UiTextId names[] = {UI_MENU_FSR_VERSION_AUTO, UI_MENU_FSR_VERSION_4, UI_MENU_FSR_VERSION_3};
         opt_choice("XC2_FSR_VERSION", UI_MENU_FSR_VERSION, names, 3, UI_MENU_FSR_VERSION_DESC);
     }
     if (on) opt_slider("XC2_FSR_SHARPNESS", UI_MENU_FSR_SHARPNESS, 0, 100, UI_MENU_FSR_SHARPNESS_DESC, 5, "%.0f %%");
     if (!vk_fg_ready()) return;
-    if (!on) {   // it takes its inputs from FSR: shown off, whatever the setting
-        opt_disable_next(UI_MENU_FRAME_GEN_NEEDS_FSR);
+    if (!vk_upscaler_enabled()) {
+        opt_disable_next(vk_scene_aa_off() ? UI_MENU_OV_UPSCALE_NO_TAA : UI_MENU_FRAME_GEN_NEEDS_FSR);
         opt_toggle_text("XC2_FRAME_GEN", menu_text(UI_MENU_FRAME_GEN), menu_text(UI_MENU_FRAME_GEN_DESC), false);
         return;
     }
-    opt_toggle("XC2_FRAME_GEN", UI_MENU_FRAME_GEN, UI_MENU_FRAME_GEN_DESC, false,
-               !cfg_bool("XC2_FRAME_GEN") ? NULL : menu_text(vk_fg_running() ? UI_MENU_RUNNING : UI_MENU_NOT_RUNNING));
+    if (opt_toggle("XC2_FRAME_GEN", UI_MENU_FRAME_GEN, UI_MENU_FRAME_GEN_DESC, false,
+                   !cfg_bool("XC2_FRAME_GEN") ? NULL : menu_text(vk_fg_running() ? UI_MENU_RUNNING : UI_MENU_NOT_RUNNING)) &&
+        cfg_bool("XC2_FRAME_GEN") && !cfg_from_env("XC2_DLSS_FG"))
+        cfg_set("XC2_DLSS_FG", "off");
+}
+
+static void rows_streamline(void) {
+    if (!vk_sl_dlss_available() && !vk_sl_dlssg_available() && !vk_sl_reflex_available()) return;
+    if (!vk_sl_dlss_available()) opt_disable_next(UI_MENU_DLSS_UNSUPPORTED);
+    else if (vk_scene_aa_off()) opt_disable_next(UI_MENU_OV_UPSCALE_NO_TAA);
+    const char *note = !cfg_bool("XC2_DLSS") ? nullptr : menu_text(vk_dlss_shown() ? UI_MENU_RUNNING : UI_MENU_NOT_RUNNING);
+    if (opt_toggle("XC2_DLSS", UI_MENU_DLSS, UI_MENU_DLSS_DESC, false, note) &&
+        cfg_bool("XC2_DLSS") && !cfg_from_env("XC2_FSR3"))
+        cfg_set("XC2_FSR3", "0");
+    row_dlss_quality();
+    row_dlss_model();
+    row_dlss_fg();
+    static const UiTextId reflex[] = {UI_MENU_REFLEX_OFF, UI_MENU_REFLEX_ON, UI_MENU_REFLEX_BOOST};
+    if (!vk_sl_reflex_available()) opt_disable_next(UI_MENU_DLSS_UNSUPPORTED);
+    const char *rnote = (vk_sl_dlssg_wanted() && !strcmp(cfg_value("XC2_REFLEX"), "off"))
+                            ? menu_text(UI_MENU_REFLEX_FORCED_BY_FG)
+                            : nullptr;
+    opt_choice("XC2_REFLEX", UI_MENU_REFLEX, reflex, 3, UI_MENU_REFLEX_DESC, rnote);
 }
 
 // ---- the tabs
@@ -626,6 +749,7 @@ static void tab_screen(float scale) {
     opt_choice("XC2_PICTURE_FIT", UI_MENU_PICTURE_FIT, fit, 2, UI_MENU_PICTURE_FIT_DESC);
     if (vk_fsr1_usable()) opt_slider("XC2_SHARPNESS", UI_MENU_SHARPNESS, 0, 100, UI_MENU_SHARPNESS_DESC, 5, "%.0f %%");
     rows_fsr();
+    rows_streamline();
     opt_end();
 }
 
@@ -1211,7 +1335,9 @@ static float perf_gb(float mb) { return mb < 0 ? -1 : mb / 1024; }
 static void upscaler_text(char *b, size_t n) {
     char ver[64];
     if (vk_scene_aa_off()) snprintf(b, n, "%s", menu_text(UI_MENU_OV_UPSCALE_NO_TAA));
+    else if (vk_dlss_shown()) snprintf(b, n, "%s", menu_text(UI_MENU_DLSS));
     else if (vk_fsr3_shown(ver, sizeof ver)) snprintf(b, n, menu_text(UI_MENU_OV_FMT_UPSCALER), ver);
+    else if (vk_sl_dlss_wanted()) snprintf(b, n, "%s (%s)", menu_text(UI_MENU_DLSS), menu_text(UI_MENU_NOT_RUNNING));
     else if (!cfg_bool("XC2_FSR3")) snprintf(b, n, "%s", menu_text(UI_MENU_OV_UPSCALE_GAME));
     else if (vk_fsr3_state() != VK_FSR_OK) snprintf(b, n, "%s", menu_text(UI_MENU_OV_UPSCALE_NO_FSR));
     else snprintf(b, n, "%s", menu_text(UI_MENU_OV_UPSCALE_IDLE));

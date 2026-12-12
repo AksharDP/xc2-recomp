@@ -10,6 +10,7 @@
 #include "host.h"
 #include "vk.h"
 #include "vk_require.h"
+#include "vk_sl.h"
 #include "platform/platform.h"
 
 static VkCtx g_vk;
@@ -82,7 +83,8 @@ static int create_instance(void) {
                                .enabledLayerCount = validate ? 1 : 0, .ppEnabledLayerNames = layers,
                                .pNext = sync_val ? &features : NULL};
     rdoc_init();
-    VkResult r = vkCreateInstance(&ci, NULL, &g_vk.instance);
+    vk_sl_init();
+    VkResult r = vk_sl_create_instance(&ci, NULL, &g_vk.instance);
     if (r != VK_SUCCESS) { rt_log("vk: vkCreateInstance failed (%d); is a Vulkan 1.3 driver installed?", (int)r); return 0; }
     g_vk.validation = validate;
     if (validate) {
@@ -160,10 +162,10 @@ static int name_has(const char *s, const char *sub) {
 // integrated GPU instead of stopping.
 static int pick_device(void) {
     uint32_t n = 0;
-    vkEnumeratePhysicalDevices(g_vk.instance, &n, NULL);
+    vk_sl_enumerate_physical_devices(g_vk.instance, &n, NULL);
     if (!n) { rt_log("vk: no Vulkan device"); return 0; }
     VkPhysicalDevice *pd = calloc(n, sizeof *pd);
-    vkEnumeratePhysicalDevices(g_vk.instance, &n, pd);
+    vk_sl_enumerate_physical_devices(g_vk.instance, &n, pd);
     const char *e = cfg_get("XC2_GPU_INDEX");   // no fixed default: the best device when unset
     int want = e && *e ? atoi(e) : -1;
     const char *name = cfg_get("XC2_GPU_NAME");
@@ -447,9 +449,10 @@ static int create_device(void) {
                                               .queueFamilyIndex = g_vk.comp_family, .queueCount = g_vk.comp_queue_count,
                                               .pQueuePriorities = prio};
     }
+    if (!vk_sl_physical_device_supported(g_vk.phys)) vk_sl_shutdown();
     VkDeviceCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &c->f2, .queueCreateInfoCount = nqi,
                              .pQueueCreateInfos = qi, .enabledExtensionCount = n_ext, .ppEnabledExtensionNames = ext};
-    VkResult r = vkCreateDevice(g_vk.phys, &di, NULL, &g_vk.device);
+    VkResult r = vk_sl_create_device(g_vk.phys, &di, NULL, &g_vk.device);
     free(c);
     if (r != VK_SUCCESS) { rt_log("vk: vkCreateDevice failed (%d)", (int)r); return 0; }
     vkGetDeviceQueue(g_vk.device, g_vk.gfx_family, 0, &g_vk.gfx_queue);
@@ -487,7 +490,7 @@ static long g_errors_total;     // outlives the device so the probe can print it
 
 static void destroy_all(void) {
     gfx_window_release_vk();
-    if (g_vk.device) vkDeviceWaitIdle(g_vk.device);
+    if (g_vk.device) vk_device_wait_idle(g_vk.device);
     if (g_vk.device) vk_astc_release();
     if (g_vk.device) vk_crumbs_release();
     if (g_vk.timeline) vkDestroySemaphore(g_vk.device, g_vk.timeline, NULL);
@@ -495,16 +498,19 @@ static void destroy_all(void) {
     if (g_vk.vma) vmaDestroyAllocator(g_vk.vma);
     for (int i = 0; i < n_ballast; i++) vkFreeMemory(g_vk.device, ballast[i], NULL);
     n_ballast = 0;
-    if (g_vk.device) vkDestroyDevice(g_vk.device, NULL);
+    vk_sl_shutdown();
+    if (g_vk.device) vk_sl_destroy_device(g_vk.device, NULL);
     if (g_vk.messenger) {
         PFN_vkDestroyDebugUtilsMessengerEXT f =
             (PFN_vkDestroyDebugUtilsMessengerEXT)vkGetInstanceProcAddr(g_vk.instance, "vkDestroyDebugUtilsMessengerEXT");
         if (f) f(g_vk.instance, g_vk.messenger, NULL);
     }
-    if (g_vk.instance) vkDestroyInstance(g_vk.instance, NULL);
+    if (g_vk.instance) vk_sl_destroy_instance(g_vk.instance, NULL);
     g_errors_total += g_vk.validation_errors;
     memset(&g_vk, 0, sizeof g_vk);
 }
+
+VkResult vk_device_wait_idle(VkDevice dev) { return vk_sl_device_wait_idle(dev); }
 
 long vk_validation_errors_total(void) { return g_errors_total + (g_ready ? g_vk.validation_errors : 0); }
 

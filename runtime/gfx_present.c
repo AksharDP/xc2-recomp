@@ -22,11 +22,13 @@
 #include "flight.h"
 #include "fs.h"
 #include "gfx.h"
+#include "gfx_present_mode.h"
 #include "gfx_wsys.h"
 #include "nvn_api.h"
 #include "png.h"
 #include "ui/menu.h"
 #include "vk.h"
+#include "vk_sl.h"
 #include "platform/platform.h"
 
 #define FRAMES 2
@@ -123,7 +125,8 @@ static int g_cap_w, g_cap_h, g_cap_valid;
 // The swapchain images whose blits are submitted and whose presents wait for vk_present_flip, oldest first: one, or the
 // generated picture's and the game's of one frame (vk_present_blit_pair).
 static int g_flip_n;
-static uint32_t g_flip_idx[2];
+static struct { uint32_t idx; uint64_t sl_frame; } g_flip[2];
+static int g_dlssg_gap = 1;
 static int g_own;                // the swapchain was made for the built-in frame generation (own_wanted)
 // A pair's first pass, for its second: the picture generated, the overlay laid out and the fence slot
 static struct { VkImage gen; int overlay; const char *menu_shot; VkFormat fmt; VkExtent2D ext; unsigned slot; } g_pair;
@@ -254,17 +257,19 @@ static void window_settings_live(void) {
     static int started;
     static char present[16];   // the XC2_VK_PRESENT the swapchain was made with
     static int fg;             // the XC2_FRAME_GEN it was made with
-    static int fsr;            // the vk_fsr3_state it was made with: FSR can fail while the game runs
+    static int sl_fg;
     unsigned v = cfg_version();
-    int s = vk_fsr3_state();
-    if (started && v == seen && s == fsr) return;
+    int inputs = vk_upscaler_enabled();
+    int sf = inputs && vk_sl_dlssg_wanted();
+    // Switching upscalers can change which FSR frame generator owns the swapchain even when frame generation stays on.
+    int f = inputs && !sf && cfg_bool("XC2_FRAME_GEN") ? (vk_sl_dlss_wanted() ? 2 : 1) : 0;
+    if (started && v == seen && f == fg && sf == sl_fg) return;
     seen = v;
-    fsr = s;
     const char *e = cfg_value("XC2_VK_PRESENT");
-    int f = cfg_bool("XC2_FRAME_GEN") && cfg_bool("XC2_FSR3") && s == VK_FSR_OK;   // as vk_fg_wanted, the library aside
-    if (!started || strncmp(e, present, sizeof present - 1) || f != fg) {
+    if (!started || strncmp(e, present, sizeof present - 1) || f != fg || sf != sl_fg) {
         snprintf(present, sizeof present, "%s", e);
         fg = f;
+        sl_fg = sf;
         if (started) plat_xchg32(&g_dirty, 1);   // frame generation changes which swapchain exists
     }
     if (started) gfx_window_apply_settings();
@@ -274,32 +279,10 @@ static void window_settings_live(void) {
 // ---- swapchain
 static const char *g_present_got = "";   // the XC2_VK_PRESENT value of the mode the swapchain got; "" before one
 
-static VkPresentModeKHR pick_present_mode(VkPhysicalDevice pd) {
+static VkPresentModeKHR pick_present_mode(VkPhysicalDevice pd, int sl_fg) {
     const char *e = cfg_value("XC2_VK_PRESENT");
-    VkPresentModeKHR want = !strcmp(e, "mailbox") ? VK_PRESENT_MODE_MAILBOX_KHR
-                          : !strcmp(e, "immediate") ? VK_PRESENT_MODE_IMMEDIATE_KHR : VK_PRESENT_MODE_FIFO_KHR;
-    VkPresentModeKHR got = VK_PRESENT_MODE_FIFO_KHR;
-    int complete = 0;
-    VkResult query = VK_SUCCESS;
-    // A mode list can grow between the count and fill calls. Read only complete successful results, retrying a
-    // changing list a bounded number of times; errors must not make uninitialized or partial storage a capability.
-    for (int attempt = 0; attempt < 3; attempt++) {
-        uint32_t n = 0;
-        query = vkGetPhysicalDeviceSurfacePresentModesKHR(pd, g_surface, &n, NULL);
-        if (query != VK_SUCCESS || !n || n > 1024) break;
-        uint32_t capacity = n;
-        VkPresentModeKHR local[16], *m = n <= 16 ? local : malloc((size_t)n * sizeof *m);
-        if (!m) { query = VK_ERROR_OUT_OF_HOST_MEMORY; break; }
-        query = vkGetPhysicalDeviceSurfacePresentModesKHR(pd, g_surface, &n, m);
-        if (query == VK_SUCCESS && n <= capacity) {
-            for (uint32_t i = 0; i < n; i++) if (m[i] == want) got = want;
-            complete = 1;
-        }
-        if (m != local) free(m);
-        if (complete || query != VK_INCOMPLETE) break;
-    }
-    if (!complete) rt_log("gfx: no complete present mode list (%d); using FIFO", (int)query);
-    const char *name = got == VK_PRESENT_MODE_MAILBOX_KHR ? "mailbox" : got == VK_PRESENT_MODE_IMMEDIATE_KHR ? "immediate" : "fifo";
+    VkPresentModeKHR got = gfx_pick_present_mode(pd, g_surface, e, sl_fg);
+    const char *name = gfx_present_mode_name(got);
     __atomic_store_n(&g_present_got, name, __ATOMIC_RELEASE);
     static int logged = -1;   // the mode last logged: a change from the menu shows in the log
     if ((int)got != logged) {
@@ -314,8 +297,9 @@ const char *gfx_window_present_mode(void) { return __atomic_load_n(&g_present_go
 // Queues the present of the oldest blit vk_present_blit or vk_present_blit_pair left waiting (g_pl held).
 static void flip_one(void) {
     if (!g_flip_n) return;
-    uint32_t idx = g_flip_idx[0];
-    g_flip_idx[0] = g_flip_idx[1];
+    uint32_t idx = g_flip[0].idx;
+    uint64_t sl_frame = g_flip[0].sl_frame;
+    g_flip[0] = g_flip[1];
     g_flip_n--;
     if (!g_sc) return;
     VkPresentInfoKHR pi = {.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .waitSemaphoreCount = 1,
@@ -323,7 +307,14 @@ static void flip_one(void) {
                            .pImageIndices = &idx};
     vk_fg_count_present();
     vk_queue_lock();
-    VkResult r = vk_fg_present(vk_ctx()->gfx_queue, &pi);   // the frame generation swapchain presents, else this does
+    VkResult r;
+    if (vk_fg_active()) {
+        vk_sl_marker(VK_SL_MARKER_PRESENT_START, sl_frame);
+        r = vk_fg_present(vk_ctx()->gfx_queue, &pi);
+        vk_sl_marker(VK_SL_MARKER_PRESENT_END, sl_frame);
+    } else {
+        r = vk_sl_queue_present(vk_ctx()->gfx_queue, &pi, sl_frame);
+    }
     vk_queue_unlock();
     vk_device_fault_report(r);
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) plat_xchg32(&g_dirty, 1);
@@ -370,6 +361,17 @@ static int own_wanted(VkCtx *c, const VkSurfaceCapabilitiesKHR *caps) {
     return room && vk_fg_own_wanted(c);
 }
 
+// Release the old views once the device is idle. Each backend destroys or rebuilds its own swapchain.
+static void release_swapchain_attachments(VkCtx *c) {
+    for (uint32_t i = 0; i < g_sc_n; i++) {
+        vkDestroySemaphore(c->device, g_render_done[i], NULL);
+        if (g_sc_view[i]) vkDestroyImageView(c->device, g_sc_view[i], NULL);
+        g_sc_view[i] = VK_NULL_HANDLE;
+    }
+    g_sc_n = 0;
+    g_dlssg_gap = 1;
+}
+
 // Returns 1 with a usable swapchain, 0 when the window has no area (minimised). Called with g_pl held.
 static int create_swapchain(void) {
     flip_locked();   // the acquired images go out before their swapchain is replaced
@@ -395,17 +397,34 @@ static int create_swapchain(void) {
     for (uint32_t i = 0; i < nf && !found; i++)
         if (fmts[i].format == VK_FORMAT_R8G8B8A8_UNORM && fmts[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) { sf = fmts[i]; found = 1; }
     vk_queue_lock();
-    vkDeviceWaitIdle(c->device);
-    VkSwapchainKHR old = g_sc;
-    // The setting went off while the library owned the swapchain: the library's swapchain goes away with its contexts,
-    // and a plain one is made below.
-    if (vk_fg_active() && !vk_fg_wanted()) {
-        vk_fg_shutdown(c);
-        old = VK_NULL_HANDLE;
+    vk_device_wait_idle(c->device);
+    release_swapchain_attachments(c);
+    int sl_fg = vk_upscaler_enabled() && vk_sl_dlssg_wanted();
+    int fg = !sl_fg && vk_fg_wanted();
+    if (vk_fg_active()) {
+        // Only FFX can rebuild the proxy in place or destroy it with the context.
+        if (!fg) {
+            vk_fg_shutdown(c);
+            g_sc = VK_NULL_HANDLE;
+        }
+    } else if (g_sc && (fg || sl_fg || vk_sl_dlssg_active() || vk_sl_dlssg_loaded())) {
+        // Destroy the Streamline swapchain before changing its owner or toggling the DLSS-G plugin.
+        vk_sl_destroy_swapchain(c->device, g_sc, NULL);
         g_sc = VK_NULL_HANDLE;
     }
-    int fg = vk_fg_wanted();
-    g_own = own_wanted(c, &caps);
+    if (fg) {
+        vk_sl_ensure_dlssg_loaded(0);
+        if (vk_sl_dlssg_available() && vk_sl_dlssg_loaded()) {
+            // Keep the swapchain away from the AMD proxy while the plugin is loaded.
+            if (vk_fg_active()) {
+                vk_fg_shutdown(c);
+                g_sc = VK_NULL_HANDLE;
+            }
+            fg = 0;
+        }
+    }
+    VkSwapchainKHR old = vk_fg_active() ? VK_NULL_HANDLE : g_sc;
+    g_own = !sl_fg && !fg && own_wanted(c, &caps);
     if (!g_own) {   // the device is idle
         vk_fg_own_release();
         g_pair.gen = VK_NULL_HANDLE;   // freed: the game's picture of this pair must not read it
@@ -416,7 +435,7 @@ static int create_swapchain(void) {
         .imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                       VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,   // every surface supports it (the menu overlay draws into it)
         .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE, .preTransform = caps.currentTransform,
-        .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, .presentMode = pick_present_mode(c->phys), .clipped = VK_TRUE,
+        .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, .presentMode = pick_present_mode(c->phys, sl_fg), .clipped = VK_TRUE,
         .oldSwapchain = old};
     VkResult r = VK_ERROR_INITIALIZATION_FAILED;
     if (fg) {
@@ -425,28 +444,27 @@ static int create_swapchain(void) {
             r = VK_SUCCESS;
         } else {
             fg = 0;
-            if (got < 0) {   // the old one is gone: make a plain one from nothing rather than from a dead handle
-                g_sc = old = VK_NULL_HANDLE;
-                ci.oldSwapchain = VK_NULL_HANDLE;
-            }
+            if (vk_fg_active()) vk_fg_shutdown(c);
+            g_sc = VK_NULL_HANDLE;
             g_own = own_wanted(c, &caps);   // AMD's library does not do it here: the built-in interpolation, where it can
             ci.minImageCount = image_count(&caps);
         }
     }
-    if (!fg) r = vkCreateSwapchainKHR(c->device, &ci, NULL, &g_sc);
+    if (!fg) {
+        r = vk_sl_create_swapchain(c->device, &ci, NULL, &g_sc, sl_fg);
+        if (r != VK_SUCCESS && sl_fg) {
+            rt_log("gfx: DLSS-G swapchain failed (%d), retrying without frame generation", (int)r);
+            ci.presentMode = pick_present_mode(c->phys, 0);
+            r = vk_sl_create_swapchain(c->device, &ci, NULL, &g_sc, 0);
+        }
+    }
+    if (old) vk_sl_destroy_swapchain(c->device, old, NULL);
     if (r != VK_SUCCESS) {
         rt_log("gfx: vkCreateSwapchainKHR failed (%d)", (int)r);
-        g_sc = old;
+        g_sc = VK_NULL_HANDLE;
         vk_queue_unlock();
         return 0;
     }
-    uint32_t old_n = g_sc_n;
-    for (uint32_t i = 0; i < old_n; i++) {
-        vkDestroySemaphore(c->device, g_render_done[i], NULL);
-        if (g_sc_view[i]) vkDestroyImageView(c->device, g_sc_view[i], NULL);
-        g_sc_view[i] = VK_NULL_HANDLE;
-    }
-    if (!fg && old) vkDestroySwapchainKHR(c->device, old, NULL);
     g_sc_fmt = sf.format;
     g_sc_ext = ext;
     g_sc_n = 0;
@@ -454,7 +472,7 @@ static int create_swapchain(void) {
     if (g_sc_n > MAX_IMAGES) g_sc_n = MAX_IMAGES;
     if (g_sc_n) vk_fg_images(c->device, g_sc, &g_sc_n, g_sc_img);
     rt_log("gfx: swapchain ready, %u images, frame generation %s", g_sc_n,
-           vk_fg_active() ? "on" : g_own ? "on (built in)" : "off");
+           vk_fg_active() ? "on (FSR)" : g_own ? "on (built in)" : vk_sl_dlssg_active() ? "on (DLSS-G)" : "off");
     VkSemaphoreCreateInfo semi = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     for (uint32_t i = 0; i < g_sc_n; i++) {
         vkCreateSemaphore(c->device, &semi, NULL, &g_render_done[i]);
@@ -828,6 +846,35 @@ void gfx_fit_rect(int cw, int ch, int dw, int dh, int out[4]) {
     out[0] = (dw - out[2]) / 2, out[1] = (dh - out[3]) / 2;
 }
 
+// DLSS-G shares the upscaler's images, jitter and camera. Skip interpolation for dropped frames or menus without a scene.
+static void prepare_dlssg(VkCommandBuffer cb, const VkFsrFrame *fr, const int rect[4], uint64_t id) {
+    if (fr && fr->fresh && fr->hudless && fr->depth && fr->motion) {
+        const VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT |
+                                        VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        VkSlFgFrameParams p = {
+            .hudless = fr->hudless, .depth = fr->depth, .mvec = fr->motion,
+            .hudless_view = fr->hudless_view, .depth_view = fr->depth_view, .mvec_view = fr->motion_view,
+            .hudless_layout = VK_IMAGE_LAYOUT_GENERAL,
+            .depth_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            .mvec_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            .hudless_fmt = VK_FORMAT_R16G16B16A16_SFLOAT, .depth_fmt = VK_FORMAT_R32_SFLOAT,
+            .mvec_fmt = VK_FORMAT_R16G16B16A16_SFLOAT,
+            .hudless_usage = usage, .depth_usage = usage, .mvec_usage = usage,
+            .img_w = fr->w, .img_h = fr->h, .rw = fr->rw, .rh = fr->rh, .ow = fr->ow, .oh = fr->oh,
+            .sc_w = g_sc_ext.width, .sc_h = g_sc_ext.height,
+            .rect = {rect[0], rect[1], rect[2], rect[3]}, .jitter = {fr->jitter[0], fr->jitter[1]},
+            .near_z = fr->near_z, .far_z = fr->far_z, .fov = fr->fov,
+            .reset = g_dlssg_gap || fr->reset, .frame_id = id,
+        };
+        if (vk_sl_dlssg_prepare(cb, &p, g_sc_fmt)) {
+            g_dlssg_gap = 0;
+            return;
+        }
+    }
+    g_dlssg_gap = 1;
+    vk_sl_dlssg_disable_present(id);
+}
+
 // The blit of a picture into the next swapchain image and, unless defer, its present. pass says what the built-in frame
 // generation makes of the frame (g_own; vk_present_blit_pair): 0 nothing, 1 the interpolation is recorded and the
 // generated picture shown in the game's place, when there is one, 2 the game's picture after such a pass. Screenshots,
@@ -954,6 +1001,12 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
     }
     if (gen) src = gen, fmt = VK_FORMAT_R8G8B8A8_UNORM;
     if (gen) cap = thumb = 0;   // screenshots, captures and thumbnails are of the second pass
+    // Both presents share a simulation step. Only the rendered frame consumes a Streamline token.
+    uint64_t sl_frame = 0;
+    if (!gen) {
+        sl_frame = vk_sl_ensure_present_frame(have && fr.fresh && fr.sl_frame_id ? fr.sl_frame_id : vk_sl_present_frame());
+        if (vk_sl_dlssg_active()) prepare_dlssg(cb, have ? &fr : NULL, fgrect, sl_frame);
+    }
     // FSR (XC2_UPSCALER) when the picture's rectangle is larger than the crop; else the bilinear blit
     int fsr = general && vk_fsr_record(cb, slot, src, fmt, w, h, rect, dst, to[0], to[1], (uint32_t)to[2], (uint32_t)to[3]);
     g_scaler = fsr ? 2 : cw != to[2] || ch != to[3];
@@ -1055,12 +1108,14 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
     r = vkQueueSubmit2(c->gfx_queue, 1, &si, g_fence[slot]);
     vk_queue_unlock();
     if (r == VK_SUCCESS) {
-        g_flip_idx[g_flip_n++] = idx;
+        g_flip[g_flip_n].sl_frame = sl_frame;
+        g_flip[g_flip_n++].idx = idx;
         shown_gen = gen != VK_NULL_HANDLE;
         if (!defer) flip_locked();
     } else {
         vk_device_fault_report(r);
         rt_log("gfx: present submit failed (%d)", (int)r);
+        g_dlssg_gap = 1;
         if (pass == 1) {   // the interpolation in it never ran
             vk_fg_own_lost();
             g_pair.gen = VK_NULL_HANDLE;
@@ -1127,10 +1182,11 @@ void gfx_window_release_vk(void) {
     plat_rmutex_lock(&g_pl);
     if (c && g_started) {
         vk_queue_lock();
-        vkDeviceWaitIdle(c->device);
+        vk_device_wait_idle(c->device);
         vk_queue_unlock();
         g_flip_n = 0;   // the blits are done (device idle); the swapchain goes away unpresented
         menu_vk_release();
+        vk_sl_release_resources();
         vk_fsr_release();
         vk_fsr3_release();
         vk_aa_release();
@@ -1141,16 +1197,12 @@ void gfx_window_release_vk(void) {
             vkDestroySemaphore(c->device, g_acquire[i], NULL);
             vkDestroyFence(c->device, g_fence[i], NULL);
         }
-        for (uint32_t i = 0; i < g_sc_n; i++) {
-            vkDestroySemaphore(c->device, g_render_done[i], NULL);
-            if (g_sc_view[i]) vkDestroyImageView(c->device, g_sc_view[i], NULL);
-            g_sc_view[i] = VK_NULL_HANDLE;
-        }
+        release_swapchain_attachments(c);
         if (g_pool) vkDestroyCommandPool(c->device, g_pool, NULL);
         int fg_live = vk_fg_active();
         vk_fg_release(c);   // destroys the frame generation swapchain with its contexts
-        if (g_sc && !fg_live) vkDestroySwapchainKHR(c->device, g_sc, NULL);
-        if (g_surface) vkDestroySurfaceKHR(c->instance, g_surface, NULL);
+        if (g_sc && !fg_live) vk_sl_destroy_swapchain(c->device, g_sc, NULL);
+        if (g_surface) vk_sl_destroy_surface(c->instance, g_surface, NULL);
         g_sc = VK_NULL_HANDLE; g_surface = VK_NULL_HANDLE; g_pool = VK_NULL_HANDLE; g_sc_n = 0;
         g_started = 0;     // the window and its thread stay; the next gfx_window_start makes a new surface
     }
