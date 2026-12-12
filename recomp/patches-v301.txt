@@ -566,9 +566,10 @@ site xc2one main 62668 b900027b 913bfa9e b94003de 530f3fde 1adb0f69 0a0903de 131
 # then the product of the attacker's two motion speeds ([x0,#0xcd8], [x0,#0xec8], 1.0 in a normal special) where
 # main+0x1d0c8 to main+0x1d104 find the attacker. The receivers multiply the rate with their own frame step again
 # (main+0x3b81e0, main+0x3bb7e8), so the step was counted twice, the challenge ran at fps / 30 of its speed and closed
-# late against the special's animation. The replacement fmov s8, #1.0 is the console's value (its step is 1/30 s),
-# as in masagrator's FPSLocker 3.0.1 set (BID 4F5C96E2D97F45AC). Measured at 30, 60 and 120 fps with it: the rate is
-# 1.0 and the challenge's clock and ring both run on real time.
+# late against the special's animation. A constant 1.0 also cancels the battle's own slow motion during a Blade
+# Combo finisher (issue 256). Divide the battle step in s0 by the frame step in 30 fps ticks (patch page +0x4c),
+# then multiply by 30 in s1. Normal speed gives 1.0 and a slowed battle keeps its scale. The next instruction
+# overwrites x8. With xc2fps disabled the divisor is 1, giving the original rate.
 #
 # main+0x3bb670 and main+0x3bb674, the rest of a mash challenge after its ring closed (the task main+0x3bb644): the
 # clock gets 1 per frame, so the time to mash shrank to 30 / fps of it. The replacement advances the clock as the first
@@ -594,7 +595,7 @@ site xc2one main 62668 b900027b 913bfa9e b94003de 530f3fde 1adb0f69 0a0903de 131
 # load before the compare at main+0x5377c and the subtract at main+0x537c0 read it. The paused path
 # (main+0x53770, increment 0) does not pass the site and keeps the measured step, as before.
 set xc2qte XC2_QTE_FIX 1
-site xc2qte main 1d0c4 sha:2be412566151306f 1e2e1008
+site xc2qte main 1d0c4 sha:2be412566151306f @page:x8 bd404d08 1e281808 1e210908
 site xc2qte main 3bb670 sha:bca0d338fa39aedd 97fe7908
 site xc2qte main 3bb674 sha:2ddbafe335badaf3 bd409e61 1e210800 bd449661 1e202820 bd049660 1e27d001 1e210800 1e240008
 site xc2qte main 53428 sha:cbe8572fe5bb24b1 1e204100 d0004b09 bd414928
