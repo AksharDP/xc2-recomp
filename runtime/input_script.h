@@ -2,6 +2,11 @@
 #pragma once
 #include <stdint.h>
 
+int input_script_hold(const char *args, int timed, uint64_t *hold);
+
+// Parse the clock, timestamp and control name. Return the remaining arguments or NULL.
+const char *input_script_parse_head(const char *line, int first, int *timed, uint64_t *at, char name[32]);
+
 typedef struct {
     uint64_t at, hold;   // ticks, or microseconds when timed
     int bit, stick, timed;
