@@ -157,6 +157,21 @@ int probe_cfg(void) {
     CHECK(cfg_meta("BIND_A") == NULL && cfg_meta("FPS_COUNTER") == NULL && cfg_meta("NO_SUCH") == NULL,
           "meta: keys the menu does not show are NULL");
 
+    // Switching the last disabled mod back on saves an empty list. Older lines must not reappear on reload.
+    static const char disabled[] = "[mods]\n# mods_disabled = Example\nXCX_MODS_DISABLED = Old\n"
+                                   "mods_disabled = A\nXC2_MODS_DISABLED = B\nmods_order = B|A\n";
+    plat_setenv("XC2_MODS_DISABLED", NULL);
+    plat_setenv("XCX_MODS_DISABLED", NULL);
+    CHECK(plat_file_write(path, disabled, sizeof disabled - 1) && cfg_load(path) &&
+          EQ(cfg_get("XC2_MODS_DISABLED"), "B"), "load repeated disabled mod lists");
+    cfg_set("XC2_MODS_DISABLED", "");
+    CHECK(cfg_save_to(path) && cfg_load(path) && !cfg_get("XC2_MODS_DISABLED"),
+          "enabling all mods survives reload with repeated and legacy settings");
+    got = plat_file_read(path, &got_n);
+    CHECK(got && strstr((const char *)got, "# mods_disabled = Example\n") &&
+          strstr((const char *)got, "mods_order = B|A\n"), "clearing the list preserves comments and mod order");
+    free(got);
+
     // cfg_reset: the key's active lines leave xc2.ini, the commented example stays
     static const char rbase[] = "[audio]\n# volume = 100\n[input]\nmotion = 0\n";
     static const char *const vol[] = {"VOLUME"};

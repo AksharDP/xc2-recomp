@@ -581,6 +581,9 @@ int cfg_save_to(const char *path) {
         for (int i = 0; i < nl; i++) {
             line_text(&lines[i], i == 0, t, sizeof t);
             if (line_key(t, 0, k, sizeof k) && !strcmp(k, entries[e].key)) {
+                // add() ignores empty values. Clear every spelling, or an older value
+                // (including a legacy XCX_ line) becomes active again on reload.
+                if (!*entries[e].value) replace[i] = e;
                 if (strncasecmp(t, LEGACY_PREFIX, PREFIX_LEN)) last = i;
                 else legacy_last = i;
             }
