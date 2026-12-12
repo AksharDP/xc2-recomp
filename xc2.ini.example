@@ -173,6 +173,9 @@
 # takes the frame. Window scaling with FSR 1 (upscaler) does not affect it. A change in the settings menu (F1) takes
 # effect at once; an edit of this file at the next start.
 # aa = off
+# XC2 3.0.1 only. Halve both dimensions of the three shadow cascades (typically 1024 to 512).
+# This reduces shadow detail and can introduce jagged edges. Restart after changing.
+# half_shadows = 0
 # Scaling to the window when it is larger than the game resolution: fsr (AMD FSR 1) or bilinear, and FSR's sharpening
 # from 0 (off) to 100. Changes while the game runs take effect at once.
 # upscaler = fsr

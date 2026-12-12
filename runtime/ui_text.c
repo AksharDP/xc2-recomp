@@ -90,6 +90,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_GAME_TAA_DESC] = "Restart required. Off removes camera jitter and bypasses the game's temporal resolve. "
                               "AMD FSR temporal upscaling and frame generation are unavailable while off. "
                               "FSR window scaling, FSR sharpness and game sharpening have separate controls.",
+    [UI_MENU_HALF_SHADOWS] = "Half-resolution shadow maps",
+    [UI_MENU_HALF_SHADOWS_DESC] = "Halves the width and height of the three shadow cascades. Shadows may look softer or more jagged. Restart required.",
     [UI_MENU_NO_GAME_SHARPEN] = "Disable game sharpening",
     [UI_MENU_NO_GAME_SHARPEN_DESC] = "Restart required. Uses the game's unsharpened shader variant. "
                                      "FSR sharpening has a separate slider. Included for Western 3.0.1 and Japanese 3.0.0.",
@@ -444,6 +446,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_SHARPNESS_DESC] = "AMD FSR 1 放大后的锐化强度；设为 0 则关闭锐化。",
     [UI_MENU_GAME_TAA] = "游戏时间性抗锯齿",
     [UI_MENU_GAME_TAA_DESC] = "重启后生效。关闭后将移除镜头抖动，并跳过游戏自身的时间性解析；关闭期间无法使用 AMD FSR 时间性放大与帧生成。FSR 窗口放大、FSR 锐化与游戏锐化各自独立控制。",
+    [UI_MENU_HALF_SHADOWS] = "半分辨率阴影贴图",
+    [UI_MENU_HALF_SHADOWS_DESC] = "将三级级联阴影贴图的宽度和高度减半。阴影可能变得模糊或出现锯齿。重启后生效。",
     [UI_MENU_NO_GAME_SHARPEN] = "禁用游戏锐化",
     [UI_MENU_NO_GAME_SHARPEN_DESC] = "重启后生效。使用游戏未锐化的着色器变体。FSR 锐化另有独立滑块。适用于欧美版 3.0.1 与日版 3.0.0。",
     [UI_MENU_FSR3] = "AMD FSR 超分",
@@ -758,6 +762,8 @@ static const char *const text_zh_hant[UI_TEXT_COUNT] = {
     [UI_MENU_SHARPNESS_DESC] = "AMD FSR 1 縮放後的銳化程度；設為 0 表示關閉。",
     [UI_MENU_GAME_TAA] = "遊戲時間性反鋸齒",
     [UI_MENU_GAME_TAA_DESC] = "重新啟動後生效。關閉後將移除鏡頭抖動，並跳過遊戲自身的時間性解析；關閉期間無法使用 AMD FSR 時間性升頻與影格生成。FSR 視窗縮放、FSR 銳化與遊戲銳化各有獨立控制。",
+    [UI_MENU_HALF_SHADOWS] = "半解析度陰影貼圖",
+    [UI_MENU_HALF_SHADOWS_DESC] = "將三級串聯陰影貼圖的寬度和高度減半。陰影可能變得模糊或出現鋸齒。重新啟動後生效。",
     [UI_MENU_NO_GAME_SHARPEN] = "停用遊戲銳化",
     [UI_MENU_NO_GAME_SHARPEN_DESC] = "重新啟動後生效。使用遊戲未銳化的著色器變體。FSR 銳化另有獨立滑桿。支援歐美版 3.0.1 與日版 3.0.0。",
     [UI_MENU_FSR3] = "AMD FSR 升頻",
