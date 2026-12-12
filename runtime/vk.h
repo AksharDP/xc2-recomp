@@ -37,7 +37,7 @@ typedef struct VkCtx {
     int has_custom_border_color, has_eds, has_eds2, has_eds3, has_vertex_input_dynamic_state,
         has_conditional_rendering, has_transform_feedback, has_provoking_vertex, has_device_fault, has_memory_budget,
         has_robustness2, has_buffer_device_address, has_fragment_shader_interlock, has_buffer_marker,
-        has_astc_ldr;                       // textureCompressionASTC_LDR (enabled when reported)
+        has_astc_ldr, has_barycentric;       // optional features enabled only when reported
     // Feedback loops (maxwell.md 1.9, vk_exec_draw.c feedback_prepare): a draw samples a target of its open pass that
     // an earlier draw of the pass wrote. XC2_FEEDBACK=0: VK_FEEDBACK_OFF (sampled in GENERAL without a barrier, the
     // old behaviour); VK_FEEDBACK_LAYOUT with VK_EXT_attachment_feedback_loop_layout and dynamicRenderingLocalRead
@@ -61,6 +61,7 @@ typedef struct {
     int amd;                           // an AMD GPU (vendor 0x1002), any driver
     int amd_sc;                        // AMD's Windows driver branch for RDNA 1 and 2 ("AMD proprietary shader compiler")
     int nvidia;                        // an NVIDIA GPU (vendor 0x10de), any driver
+    int geometry;                      // geometryShader enabled; 0: draws with a geometry stage are skipped
 } VkCaps;
 extern VkCaps vk_caps;
 void vk_caps_driver(VkPhysicalDevice p);             // first, before vkCreateDevice: vk_caps.amd, amd_sc, nvidia
@@ -117,6 +118,7 @@ void vk_fsr_release(void);   // before the device goes away
 void vk_fsr3_lib_lock(void); // AMD's loader is entered by one thread at a time
 void vk_fsr3_lib_unlock(void);
 void vk_fsr3_release(void);  // FSR 3.1 / FSR Upscaling 4 (vk_fsr3.c, hooks in vk_exec.h): before the device goes away
+void vk_aa_release(void);    // the post-process anti-aliasing (vk_aa.c, XC2_AA): before the device goes away
 int vk_fsr3_libraries(void); // the FSR libraries next to the executable: bit 0 the 2.x loader, bit 1 the 1.1.4 library
 
 // What the upscaler's resolve gave frame generation (vk_fg.c) for one frame: the depth and motion it decodes from the
@@ -125,13 +127,15 @@ typedef struct {
     int valid;
     int fresh;                   // 1: the frame the present belongs to, 0: its pictures are from an earlier one
     uint32_t gen;                // which set of images these are; a newer set means they are gone (vk_fsr3_frame_show)
-    VkImage depth, motion;       // render size, as FSR takes them
+    VkImage depth, motion;       // as FSR takes them: w x h images, the render size in their top left corner
     VkImage hudless;             // the upscaled scene, no HUD, at the game's output size
+    uint32_t w, h;               // size of the depth and motion images
     uint32_t rw, rh;             // render size
     uint32_t ow, oh;             // hudless size
     float jitter[2];
     float near_z, far_z, fov;
     float frame_ms;              // the frame's time, as the upscaler measured it
+    int reset;                   // the upscaler dropped its history (a camera cut): nothing to interpolate from
 } VkFsrFrame;
 // The replay thread, at a present: the frame it just recorded, which travels with the present job, as the next frame's
 // recording overwrites the state this reads while the present thread is still working.
@@ -240,10 +244,10 @@ void vk_mem_dirty_submit(void);                   // vk_sync_submit, under its l
 //   buffer. n: the bytes from sp.offset the GPU may read (sp.avail when not known), which a lazy mirror then keeps.
 // - VK_MEM_PICK(sp, n) where a copy, fill or update reads or writes n bytes of a span: the mirror if the pool has one,
 //   never a new one.
-// - vk_mem_gpu_wrote after recording a GPU write of [sp.offset, sp.offset + size) into sp.buffer: a mirror's bytes go
-//   back to guest memory at the end of the submission. No-op for imported buffers.
-// - vk_mem_mirror_begin at the start of a submission's recording, with the submission's capture, vk_mem_mirror_end
-//   (records the write-backs; returns the commands recorded) after its last barrier.
+// - vk_mem_gpu_wrote after recording a GPU write of [sp.offset, sp.offset + size) into sp.buffer: the bytes of the
+//   mirror the submission changed there go back to guest memory by its fence. No-op for imported buffers.
+// - vk_mem_mirror_begin at the start of a submission's recording, with the submission's capture and fence,
+//   vk_mem_mirror_end (records the write-backs; returns the commands recorded) after its last barrier.
 // vk_sync.c records the capture and the copies the mirrors' first uses queued (vk_mem_mirror_pending) into a prologue
 // command buffer with vk_mem_mirror_prologue and submits it right before each part.
 // Submit-time captures: the back end (vk_backend.c vk_be_submit) takes them in the game's submit call, in queue order,
@@ -251,18 +255,23 @@ void vk_mem_dirty_submit(void);                   // vk_sync_submit, under its l
 // vk_mem_capture copies the pages of the mirrors the CPU wrote since the last capture; vk_usnap_capture the uniform
 // ranges the submission binds. Each is owned by the replay from then on (begin), or freed with *_drop.
 void *vk_mem_capture(void);
+int vk_mem_staged_find(const void *cap, uint64_t addr, uint64_t size, VkBuffer *buf, VkDeviceSize *off,
+                       const uint8_t **map);   // in that capture's staging arena (cap: a vk_mem_capture result)
 // Replay recording (vk_memory.c vk_mem_record_pages): the readable committed pages of [lo, hi) written since generation
 // since, one call of page per page in address order; returns the generation to pass next time.
 uint32_t vk_mem_record_pages(uint32_t since, uint64_t lo, uint64_t hi, void (*page)(void *ctx, uint64_t addr), void *ctx);
 void vk_mem_capture_drop(void *cap);
 void vk_mem_capture_hold(int on);   // replay_rec.c: a capture holds freezing off (every frozen region thawed) while it runs
-void *vk_usnap_capture(const uint64_t *handles, int n);
+void *vk_usnap_capture(void *mcap, const uint64_t *handles, int n);   // mcap: this submission's vk_mem_capture result (or NULL)
 void vk_usnap_capture_drop(void *cap);
 // The programs (prog_t pointers) a captured submission's replay may read: the one bound when it starts and those it
 // binds, sorted and distinct, into *out (owned by the capture); -1 when not known (no capture, or a walk cut short).
 int vk_usnap_programs(const void *cap, const void *const **out);
 void vk_exec_captures(void *mem, void *ubo);   // this thread's next vk_exec_record of handles uses these
 extern int vk_mirror_on;
+// The crash report (crash.c): the NVN pool holding guest address a and how the GPU sees it (imported, mirrored,
+// shadowed), as one line into out; 0 when no pool holds it or there is no device. Never waits on a lock.
+int vk_mem_describe(uint64_t a, char *out, size_t n);
 void vk_mem_use(VkMemSpan *sp, uint64_t n);
 void vk_mem_pick(VkMemSpan *sp, uint64_t n);
 #define VK_MEM_USE(sp, n) do { if (vk_mirror_on && (sp).pool) vk_mem_use(&(sp), (n)); } while (0)
@@ -278,7 +287,7 @@ const void *vk_usnap_host(uint64_t addr, uint64_t n);   // the copy for the CPU 
 void vk_usnap_drop(uint64_t addr, uint64_t n);   // the replay makes the GPU write [addr, addr+n) of guest memory
 uint64_t vk_usnap_gen(void);                      // changes whenever a binding may resolve differently
 void vk_usnap_shutdown(void);                     // vk_exec_draw_shutdown: frees the arenas
-void vk_mem_mirror_begin(void *cap);
+void vk_mem_mirror_begin(void *cap, uint64_t fence);
 int vk_mem_shadow_captures(void);   // shadow storage with submit-time captures (XC2_SHADOW_CAPTURE)
 int vk_mem_snapshots(void);   // the mirrors with staged captures are on: every buffer read can be a submit-time copy
 int vk_mem_mirror_end(VkCommandBuffer cb, uint64_t fence);
@@ -333,12 +342,17 @@ int vk_fix_zero(void);
 VkCommandBuffer vk_upload_begin(void);
 void vk_upload_end(void);
 void *vk_staging(VkDeviceSize size, VkBuffer *buf, VmaAllocation *alloc);
+// Suballocated staging in the open batch (alloc==NULL vk_staging's arena form): *off is the 16-aligned byte
+// offset in *buf, fence-retired with the batch. NULL when no arena could be made (fall back to vk_staging).
+void *vk_staging_arena(VkDeviceSize size, VkBuffer *buf, VkDeviceSize *off, VmaAllocation *alloc);
 uint64_t vk_upload_flush(int wait);
 // Deferred destruction: freed once the upload batches recorded so far and the timeline value last noted have completed.
 void vk_defer_image(VkImage img, VmaAllocation alloc);   // alloc NULL: vkDestroyImage only
 void vk_defer_view(VkImageView view);
 void vk_exec_image_gone(VkImage image);   // destroy_tex, texture lock held: the replay's views of image go with it
 void vk_defer_buffer(VkBuffer buf, VmaAllocation alloc);
+void vk_defer_astc_scratch(VkBuffer buf, VmaAllocation alloc, VkDeviceSize size);   // retired into vk_astc.c's pool
+void vk_astc_scratch_return(VkBuffer buf, VmaAllocation alloc, VkDeviceSize size);  // vk_memory.c's retirement calls this
 // ---- ASTC (vk_astc.c). XC2_ASTC = auto | gpu | native | cpu | check; see vk_astc.c.
 enum { VK_ASTC_CPU, VK_ASTC_GPU, VK_ASTC_NATIVE, VK_ASTC_CHECK };
 int vk_astc_mode(void);                 // decided once per device (logged); VK_ASTC_CPU before vk_init
@@ -529,6 +543,9 @@ typedef struct VkPipeState {
     ds_st ds;
     uint32_t vattr[16];                    // OP_BIND_VATTR: va_st words; attribute i feeds vertex shader Location i
     vs_st vstream[16];                     // OP_BIND_VSTREAM
+    // Last, so pipeline-keys.bin records (vk_pipeline.c KeyRec) keep the bytes before it: pipelines with a geometry
+    // stage are not recorded.
+    const GfxShader *gs;                   // geometry stage; NULL: none
 } VkPipeState;
 void vk_pipe_state_defaults(VkPipeState *s);   // NVN defaults of every state object (shaders and formats left 0)
 enum { VK_PIPE_SUPPORT = GFX_RES_KINDS };      // VkPipeBinding.kind of the support buffer
@@ -553,6 +570,8 @@ typedef struct {
     uint32_t n_bindings;
     const VkPipeBinding *bindings;
     uint32_t vs_inputs;                    // Locations the vertex shader reads
+    int building;                          // a background job owns pipeline (vk_pipeline.c publishes both atomically:
+                                           // the draw-side pipe memo reads them without P.lock, ACQUIRE against RELEASE)
     // Independent layouts (vk_caps.gpl): set 0 holds the vertex stage's bindings, set 1 the fragment stage's; bindings
     // are ordered by set. One of the two sets at most is a push set. n_sets 1: everything in set 0 (XC2_GPL=0, compute).
     VkDescriptorSetLayout set_layout1;
@@ -588,6 +607,8 @@ VkPipeline vk_pipeline_compute(const GfxShader *cs, const VkPipeInfo **info);
 // write masks and references; vertex buffers with vkCmdBindVertexBuffers2 (strides NULL when
 // vk_pipeline_vertex_input_dynamic(), else from VkPipeState.vstream).
 void vk_pipeline_set_dynamic(VkCommandBuffer cb, const VkPipeState *s);
+// As vk_pipeline_set_dynamic, emitting only the groups whose inputs differ from prev (NULL: emit all).
+void vk_pipeline_set_dynamic2(VkCommandBuffer cb, const VkPipeState *s, const VkPipeState *prev);
 int vk_pipeline_vertex_input_dynamic(void);    // 1: vertex input is VK_EXT_vertex_input_dynamic_state
 // Translator answers from the bound state: attr_type from the vertex attribute formats (vs), frag_out_type from the
 // colour target formats (fs). Other fields are left as they are; either pointer may be NULL.
@@ -605,7 +626,11 @@ PFN_vkUpdateDescriptorSetWithTemplate vk_pipeline_update_tpl_fn(void);
 // Probe only: 1 selects stage-independent layouts for pipelines looked up from now on, 0 the shared set 0; returns
 // the previous mode. 1 needs vk_caps.gpl (the independent-sets flag comes with the extension).
 int vk_pipeline_set_indep(int on);
-typedef struct { uint64_t graphics, compute, failures, hits, layouts, push_layouts, async_built, pending_skips; } VkPipeStats;
+typedef struct {
+    uint64_t graphics, compute, failures, hits, layouts, push_layouts, async_built, pending_skips;
+    uint64_t setdyn_calls, setdyn_prev, setdyn_vi;   // vk_pipeline_set_dynamic2: calls, with a previous state, vertex-input emits
+    uint64_t cs_calls, cs_hits;                      // vk_pipeline_compute calls / lock-free cache hits
+} VkPipeStats;
 void vk_pipeline_stats(VkPipeStats *s);
 void vk_pipeline_save(void);               // writes the VkPipelineCache to pipeline-cache.bin next to xc2.exe
 void vk_pipeline_autosave(void);           // vk_pipeline_save at most every 20 s, when pipelines were built since

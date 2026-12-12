@@ -2,9 +2,9 @@
 // string gets an id in ui_text.h and an entry in every language that has one (a missing entry falls back to English).
 // The software keyboard has each game language (runtime/ov_system.c game_codes); the menu and the overlay have
 // English, Simplified Chinese and Traditional Chinese.
+#include <ctype.h>
 #include <stdatomic.h>
 #include <string.h>
-#include <strings.h>
 
 #include "cfg.h"
 #include "ov.h"
@@ -60,7 +60,7 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_OUTPUT_RES] = "Game resolution",
     [UI_MENU_OUTPUT_RES_DESC] = "The size the game draws its picture and interface in; the game's own is 1280 x 720. Above it the game needs "
                                 "more video memory and GPU time. A size beyond the game's graphics memory is drawn "
-                                "smaller at the same shape (3840 x 1600 as 3536 x 1472, 5120 x 1440 as 4304 x 1210) "
+                                "smaller at the same shape (3840 x 1600 as 3528 x 1470, 5120 x 1440 as 4288 x 1206) "
                                 "and scaled to the window. The 21:9 and 32:9 sizes show more of the world at the "
                                 "sides; the interface stays in a 16:9 area at the left unless Fit the interface to "
                                 "wide screens is on.",
@@ -86,6 +86,19 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_PICTURE_FIT_KEEP] = "Keep (bars)", [UI_MENU_PICTURE_FIT_STRETCH] = "Stretch",
     [UI_MENU_SHARPNESS] = "FSR sharpness",
     [UI_MENU_SHARPNESS_DESC] = "Sharpening after FSR scaling; 0 turns it off.",
+    [UI_MENU_GAME_TAA] = "Game temporal anti-aliasing",
+    [UI_MENU_GAME_TAA_DESC] = "Restart required. Off removes camera jitter and bypasses the game's temporal resolve. "
+                              "AMD FSR temporal upscaling and frame generation are unavailable while off. "
+                              "FSR window scaling, FSR sharpness and game sharpening have separate controls.",
+    [UI_MENU_NO_GAME_SHARPEN] = "Disable game sharpening",
+    [UI_MENU_NO_GAME_SHARPEN_DESC] = "Restart required. Uses the game's unsharpened shader variant. "
+                                     "FSR sharpening has a separate slider. Included for Western 3.0.1 and Japanese 3.0.0.",
+    [UI_MENU_AA] = "Post-process anti-aliasing",
+    [UI_MENU_AA_DESC] = "Smooths jagged edges of the 3D scene after it is drawn; the interface stays untouched. Meant "
+                        "for when game temporal anti-aliasing is off. FXAA is the lighter one and softens the picture "
+                        "a little; SMAA keeps it sharper and costs a little more. Not applied while AMD FSR temporal "
+                        "upscaling runs; FSR 1 window scaling does not affect it.",
+    [UI_MENU_AA_OFF] = "Off", [UI_MENU_AA_FXAA] = "FXAA", [UI_MENU_AA_SMAA] = "SMAA",
     [UI_MENU_FSR3] = "AMD FSR",
     [UI_MENU_FSR3_DESC] = "Replaces the game's temporal anti-aliasing and scaling with AMD FSR, which upscales a lower "
                           "3D render scale to the game resolution. The note under On says whether it runs, and which "
@@ -95,6 +108,9 @@ static const char *const text_en[UI_TEXT_COUNT] = {
                                   "3.1 runs on every graphics card. Auto is the newest version available. Changes "
                                   "take effect at once.",
     [UI_MENU_FSR_VERSION_AUTO] = "Auto", [UI_MENU_FSR_VERSION_4] = "FSR 4", [UI_MENU_FSR_VERSION_3] = "FSR 3.1",
+    [UI_MENU_FSR_SHARPNESS] = "AMD FSR sharpening",
+    [UI_MENU_FSR_SHARPNESS_DESC] = "Sharpening of AMD FSR's upscaled picture; 0 turns it off. The game sharpens its "
+                                   "picture too, so it starts off. Changes take effect at once.",
     [UI_MENU_FRAME_GEN] = "FSR Frame Generation",
     [UI_MENU_FRAME_GEN_DESC] = "AMD FSR Frame Generation shows an interpolated frame between two drawn ones, so the "
                                "display runs at about twice the frame rate. It needs AMD FSR on for depth, motion "
@@ -149,8 +165,9 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox (A bottom)", [UI_MENU_PAD_LAYOUT_IN_USE] = "in use: %s",
     [UI_MENU_PROMPTS] = "Button prompts",
     [UI_MENU_PROMPTS_DESC] = "Which buttons the game shows in its text and menus. Automatic follows the connected "
-                             "controller (the keyboard without one). Xbox and PlayStation follow the button layout; "
-                             "Keyboard shows the keys you bound. Applies at the next start, a remapped key too.",
+                             "controller (the keyboard without one). Xbox and PlayStation follow the button layout "
+                             "and the controller buttons you bound; Keyboard shows the keys you bound. Applies at the "
+                             "next start, a remapped key or button too.",
     [UI_MENU_PROMPTS_AUTO] = "Automatic", [UI_MENU_PROMPTS_SWITCH] = "Switch (the game's own)",
     [UI_MENU_PROMPTS_XBOX] = "Xbox", [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation", [UI_MENU_PROMPTS_KEYBOARD] = "Keyboard",
     [UI_MENU_LSTICK_DEADZONE] = "Left stick dead zone", [UI_MENU_RSTICK_DEADZONE] = "Right stick dead zone",
@@ -298,7 +315,7 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_OPEN] = "Open mods folder",
     [UI_MENU_MODS_OPEN_DESC] = "Shows the folder the game loads mods from. It is created if it is missing.",
     [UI_MENU_MODS_ROW_DESC] = "Game files it replaces: %u. New files it adds: %u.",
-    [UI_MENU_MODS_OVERRIDDEN] = "%u of its files come from %s, which is higher in the list.",
+    [UI_MENU_MODS_OVERRIDDEN] = "%u of its files or code changes come from mods higher in the list, such as %s.",
     [UI_MENU_MODS_MOVE_HINT] = "The top face button or Ctrl+Up moves it up, the left face button or Ctrl+Down moves it "
                                "down. When two mods change one file, the higher one wins. Changes apply after a "
                                "restart.",
@@ -369,6 +386,7 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_OV_FMT_FSR] = "AMD FSR 1, sharpness %d%%", [UI_MENU_OV_SCALE_NONE] = "none (1:1)",
     [UI_MENU_OV_SCALE_BILINEAR] = "bilinear",
     [UI_MENU_OV_FMT_UPSCALER] = "AMD FSR %s", [UI_MENU_OV_UPSCALE_GAME] = "game (TAA)",
+    [UI_MENU_OV_UPSCALE_NO_TAA] = "game (TAA off)",
     [UI_MENU_OV_UPSCALE_NO_FSR] = "game: FSR not available",
     [UI_MENU_OV_UPSCALE_IDLE] = "game: FSR not running",
 };
@@ -405,7 +423,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_GRAPHICS] = "图像与分辨率",
     [UI_MENU_OUTPUT_RES] = "游戏内部分辨率",
     [UI_MENU_OUTPUT_RES_DESC] = "游戏渲染画面与 UI 界面的分辨率；主机原版为 1280 × 720。提高此分辨率会占用更多显存和 GPU 性能。"
-                                "超出游戏显存上限的尺寸会以相同比例缩小绘制（3840 × 1600 为 3536 × 1472，5120 × 1440 为 4304 × 1210），再缩放到窗口。"
+                                "超出游戏显存上限的尺寸会以相同比例缩小绘制（3840 × 1600 为 3528 × 1470，5120 × 1440 为 4288 × 1206），再缩放到窗口。"
                                 "21:9 与 32:9 会在两侧显示更多场景；除非开启“界面适配宽屏”，否则界面会留在左侧的 16:9 区域内。",
     [UI_MENU_HUD_CENTER] = "界面适配宽屏",
     [UI_MENU_HUD_CENTER_DESC] = "游戏分辨率宽于 16:9 时：菜单居中，场景与战斗 HUD 移至屏幕边缘，而不是将界面留在左侧的 16:9 区域内。16:9 下无效果。",
@@ -415,16 +433,25 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_UPSCALER] = "窗口放大方式",
     [UI_MENU_UPSCALER_DESC] = "当窗口尺寸大于游戏分辨率时使用的画面放大算法。FSR 相比双线性插值能保留更清晰的边缘与细节。",
     [UI_MENU_UPSCALER_FSR] = "AMD FSR 1", [UI_MENU_UPSCALER_BILINEAR] = "双线性插值",
+    [UI_MENU_AA] = "后处理抗锯齿",
+    [UI_MENU_AA_DESC] = "在 3D 场景绘制完成后平滑锯齿边缘，界面不受影响。适用于关闭游戏时间性抗锯齿时。FXAA 开销更低，但画面略微变软；SMAA 画面更锐利，开销略高。AMD FSR 时间性放大运行时不生效；FSR 1 窗口放大不受影响。",
+    [UI_MENU_AA_OFF] = "关闭", [UI_MENU_AA_FXAA] = "FXAA", [UI_MENU_AA_SMAA] = "SMAA",
     [UI_MENU_PICTURE_FIT] = "画面比例适配",
     [UI_MENU_PICTURE_FIT_DESC] = "当窗口宽高比与游戏分辨率不一致时（例如在 Steam Deck 的 16:10 屏幕上运行 16:9 游戏），选择“保持比例（黑边）”或“拉伸填满”。",
     [UI_MENU_PICTURE_FIT_KEEP] = "保持比例（黑边）", [UI_MENU_PICTURE_FIT_STRETCH] = "拉伸填满",
     [UI_MENU_SHARPNESS] = "FSR 锐度",
     [UI_MENU_SHARPNESS_DESC] = "AMD FSR 1 放大后的锐化强度；设为 0 则关闭锐化。",
+    [UI_MENU_GAME_TAA] = "游戏时间性抗锯齿",
+    [UI_MENU_GAME_TAA_DESC] = "重启后生效。关闭后将移除镜头抖动，并跳过游戏自身的时间性解析；关闭期间无法使用 AMD FSR 时间性放大与帧生成。FSR 窗口放大、FSR 锐化与游戏锐化各自独立控制。",
+    [UI_MENU_NO_GAME_SHARPEN] = "禁用游戏锐化",
+    [UI_MENU_NO_GAME_SHARPEN_DESC] = "重启后生效。使用游戏未锐化的着色器变体。FSR 锐化另有独立滑块。适用于欧美版 3.0.1 与日版 3.0.0。",
     [UI_MENU_FSR3] = "AMD FSR 超分",
     [UI_MENU_FSR3_DESC] = "使用 AMD FSR 替代游戏原版的时间抗锯齿与分辨率缩放，将较低的 3D 渲染比例高质量放大至游戏分辨率。“开启”下方会显示 FSR 是否正在运行及其版本。",
     [UI_MENU_FSR_VERSION] = "FSR 版本",
     [UI_MENU_FSR_VERSION_DESC] = "FSR 4 需要 Radeon RX 6000 或更新显卡及新版驱动，性能开销更大；FSR 3.1 可在所有显卡上运行。“自动”选用可用的最新版本。更改立即生效。",
     [UI_MENU_FSR_VERSION_AUTO] = "自动", [UI_MENU_FSR_VERSION_4] = "FSR 4", [UI_MENU_FSR_VERSION_3] = "FSR 3.1",
+    [UI_MENU_FSR_SHARPNESS] = "AMD FSR 锐化",
+    [UI_MENU_FSR_SHARPNESS_DESC] = "AMD FSR 放大后画面的锐化强度；设为 0 则关闭。游戏本身也会锐化画面，因此默认关闭。更改立即生效。",
     [UI_MENU_FRAME_GEN] = "FSR 帧生成",
     [UI_MENU_FRAME_GEN_DESC] = "AMD FSR 帧生成会在每两帧渲染画面之间插入一帧插值画面，使输出帧率接近翻倍。需同时开启 AMD FSR 以提供深度、运动矢量与无 HUD 画面；建议将帧率上限设为显示器刷新率的一半左右。默认关闭。",
     [UI_MENU_FRAME_GEN_NEEDS_FSR] = "请先开启 AMD FSR 超分。",
@@ -469,7 +496,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_PAD_LAYOUT_AUTO] = "自动", [UI_MENU_PAD_LAYOUT_NINTENDO] = "任天堂（右侧为 A）",
     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox（下方为 A）", [UI_MENU_PAD_LAYOUT_IN_USE] = "当前使用：%s",
     [UI_MENU_PROMPTS] = "按键图标提示",
-    [UI_MENU_PROMPTS_DESC] = "游戏内界面与教程显示的按键图标样式。“自动”会跟随已连接的手柄（未连接时显示键盘图标）。Xbox 与 PlayStation 样式会遵循上方按键布局。“键盘”显示您绑定的按键。下次启动时生效，重新绑定的按键也是如此。",
+    [UI_MENU_PROMPTS_DESC] = "游戏内界面与教程显示的按键图标样式。“自动”会跟随已连接的手柄（未连接时显示键盘图标）。Xbox 与 PlayStation 样式会遵循上方按键布局及您绑定的手柄按键。“键盘”显示您绑定的按键。下次启动时生效，重新绑定的按键也是如此。",
     [UI_MENU_PROMPTS_AUTO] = "自动", [UI_MENU_PROMPTS_SWITCH] = "Switch（游戏原版）",
     [UI_MENU_PROMPTS_XBOX] = "Xbox", [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation", [UI_MENU_PROMPTS_KEYBOARD] = "键盘",
     [UI_MENU_LSTICK_DEADZONE] = "左摇杆死区", [UI_MENU_RSTICK_DEADZONE] = "右摇杆死区",
@@ -617,7 +644,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_OPEN] = "打开 mods 目录",
     [UI_MENU_MODS_OPEN_DESC] = "打开游戏加载 Mod 的文件夹；若目录不存在则会自动创建。",
     [UI_MENU_MODS_ROW_DESC] = "替换游戏文件：%u 个。新增文件：%u 个。",
-    [UI_MENU_MODS_OVERRIDDEN] = "其中 %u 个文件已被列表中更靠前的「%s」覆盖。",
+    [UI_MENU_MODS_OVERRIDDEN] = "其中 %u 个文件或代码改动已被列表中更靠前的模组（如「%s」）覆盖。",
     [UI_MENU_MODS_MOVE_HINT] = "按手柄上方按键或 Ctrl+上 可上移，按左侧按键或 Ctrl+下 可下移。若两个 Mod 修改同一个文件，排在上方者优先。更改后需重启游戏生效。",
     [UI_MENU_MODS_EMPTY] = "此文件夹内未找到可用的 romfs、exefs 或 cheats 文件。",
     [UI_MENU_MODS_SUBSDK] = "此 Mod 携带了自带的游戏代码模块（subsdk 插件或替换的 main）。本移植版无法加载此类代码模块，整个 Mod 已禁用。",
@@ -673,6 +700,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_OV_FMT_FSR] = "AMD FSR 1，锐度 %d%%", [UI_MENU_OV_SCALE_NONE] = "无 (1:1)",
     [UI_MENU_OV_SCALE_BILINEAR] = "双线性",
     [UI_MENU_OV_FMT_UPSCALER] = "AMD FSR %s", [UI_MENU_OV_UPSCALE_GAME] = "游戏 (TAA)",
+    [UI_MENU_OV_UPSCALE_NO_TAA] = "游戏 (关闭 TAA)",
     [UI_MENU_OV_UPSCALE_NO_FSR] = "游戏：FSR 不可用", [UI_MENU_OV_UPSCALE_IDLE] = "游戏：FSR 未运行",
 };
 
@@ -708,7 +736,7 @@ static const char *const text_zh_hant[UI_TEXT_COUNT] = {
     [UI_MENU_GRAPHICS] = "影像與解析度",
     [UI_MENU_OUTPUT_RES] = "遊戲內部解析度",
     [UI_MENU_OUTPUT_RES_DESC] = "遊戲繪製畫面與介面所使用的解析度；主機原版為 1280 × 720。提高此解析度會增加顯示記憶體與 GPU 負載。"
-                                "超出遊戲顯示記憶體上限的尺寸會以相同比例縮小繪製（3840 × 1600 為 3536 × 1472，5120 × 1440 為 4304 × 1210），再縮放到視窗。"
+                                "超出遊戲顯示記憶體上限的尺寸會以相同比例縮小繪製（3840 × 1600 為 3528 × 1470，5120 × 1440 為 4288 × 1206），再縮放到視窗。"
                                 "21:9 與 32:9 會在兩側顯示更多場景；除非開啟「介面適配寬螢幕」，否則介面會留在左側的 16:9 區域內。",
     [UI_MENU_HUD_CENTER] = "介面適配寬螢幕",
     [UI_MENU_HUD_CENTER_DESC] = "遊戲解析度寬於 16:9 時：選單置中，場景與戰鬥 HUD 移至螢幕邊緣，而不是將介面留在左側的 16:9 區域內。16:9 下無效果。",
@@ -718,16 +746,25 @@ static const char *const text_zh_hant[UI_TEXT_COUNT] = {
     [UI_MENU_UPSCALER] = "視窗縮放方式",
     [UI_MENU_UPSCALER_DESC] = "當視窗大於遊戲解析度時使用的放大方式。FSR 相較雙線性過濾能保持更銳利的邊緣與細節。",
     [UI_MENU_UPSCALER_FSR] = "AMD FSR 1", [UI_MENU_UPSCALER_BILINEAR] = "雙線性",
+    [UI_MENU_AA] = "後處理反鋸齒",
+    [UI_MENU_AA_DESC] = "在 3D 場景繪製完成後平滑鋸齒邊緣，介面不受影響。適用於關閉遊戲時間性反鋸齒時。FXAA 開銷較低，但畫面略微變軟；SMAA 畫面較銳利，開銷略高。AMD FSR 時間性升頻運作時不套用；FSR 1 視窗縮放不受影響。",
+    [UI_MENU_AA_OFF] = "關閉", [UI_MENU_AA_FXAA] = "FXAA", [UI_MENU_AA_SMAA] = "SMAA",
     [UI_MENU_PICTURE_FIT] = "畫面比例配置",
     [UI_MENU_PICTURE_FIT_DESC] = "當視窗長寬比與遊戲解析度不同時（例如在 Steam Deck 的 16:10 螢幕遊玩 16:9 遊戲），選擇「保持比例（黑邊）」或「延展填滿」。",
     [UI_MENU_PICTURE_FIT_KEEP] = "保持比例（黑邊）", [UI_MENU_PICTURE_FIT_STRETCH] = "延展填滿",
     [UI_MENU_SHARPNESS] = "FSR 銳利度",
     [UI_MENU_SHARPNESS_DESC] = "AMD FSR 1 縮放後的銳化程度；設為 0 表示關閉。",
+    [UI_MENU_GAME_TAA] = "遊戲時間性反鋸齒",
+    [UI_MENU_GAME_TAA_DESC] = "重新啟動後生效。關閉後將移除鏡頭抖動，並跳過遊戲自身的時間性解析；關閉期間無法使用 AMD FSR 時間性升頻與影格生成。FSR 視窗縮放、FSR 銳化與遊戲銳化各有獨立控制。",
+    [UI_MENU_NO_GAME_SHARPEN] = "停用遊戲銳化",
+    [UI_MENU_NO_GAME_SHARPEN_DESC] = "重新啟動後生效。使用遊戲未銳化的著色器變體。FSR 銳化另有獨立滑桿。支援歐美版 3.0.1 與日版 3.0.0。",
     [UI_MENU_FSR3] = "AMD FSR 升頻",
     [UI_MENU_FSR3_DESC] = "以 AMD FSR 取代遊戲原本的時間反鋸齒與縮放，將較低的 3D 算繪比例升頻至遊戲解析度。「開啟」下方會顯示 FSR 是否正在執行及其版本。",
     [UI_MENU_FSR_VERSION] = "FSR 版本",
     [UI_MENU_FSR_VERSION_DESC] = "FSR 4 需要 Radeon RX 6000 或更新顯示卡及新版驅動，效能負擔較高；FSR 3.1 可在所有顯示卡上執行。「自動」選用可用的最新版本。變更立即生效。",
     [UI_MENU_FSR_VERSION_AUTO] = "自動", [UI_MENU_FSR_VERSION_4] = "FSR 4", [UI_MENU_FSR_VERSION_3] = "FSR 3.1",
+    [UI_MENU_FSR_SHARPNESS] = "AMD FSR 銳化",
+    [UI_MENU_FSR_SHARPNESS_DESC] = "AMD FSR 放大後畫面的銳化程度；設為 0 表示關閉。遊戲本身也會銳化畫面，因此預設關閉。變更立即生效。",
     [UI_MENU_FRAME_GEN] = "FSR 影格生成",
     [UI_MENU_FRAME_GEN_DESC] = "AMD FSR 影格生成會在兩張實際算繪影格之間插入一張補插影格，使顯示幀率接近倍增。需開啟 AMD FSR 以取得深度、運動向量與無介面影像；建議將幀率上限設為螢幕更新率的一半左右。預設關閉。",
     [UI_MENU_FRAME_GEN_NEEDS_FSR] = "請先開啟 AMD FSR 升頻。",
@@ -772,7 +809,7 @@ static const char *const text_zh_hant[UI_TEXT_COUNT] = {
     [UI_MENU_PAD_LAYOUT_AUTO] = "自動", [UI_MENU_PAD_LAYOUT_NINTENDO] = "任天堂（右側為 A）",
     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox（下方為 A）", [UI_MENU_PAD_LAYOUT_IN_USE] = "目前使用：%s",
     [UI_MENU_PROMPTS] = "按鍵圖示提示",
-    [UI_MENU_PROMPTS_DESC] = "遊戲在文字與介面中顯示的按鍵圖示樣式。「自動」會跟隨已連接的手把（無手把時顯示鍵盤）。Xbox 與 PlayStation 會遵循上方按鍵配置。「鍵盤」顯示您綁定的按鍵。下次啟動時生效，重新綁定的按鍵也是如此。",
+    [UI_MENU_PROMPTS_DESC] = "遊戲在文字與介面中顯示的按鍵圖示樣式。「自動」會跟隨已連接的手把（無手把時顯示鍵盤）。Xbox 與 PlayStation 會遵循上方按鍵配置及您綁定的手把按鍵。「鍵盤」顯示您綁定的按鍵。下次啟動時生效，重新綁定的按鍵也是如此。",
     [UI_MENU_PROMPTS_AUTO] = "自動", [UI_MENU_PROMPTS_SWITCH] = "Switch（遊戲原版）",
     [UI_MENU_PROMPTS_XBOX] = "Xbox", [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation", [UI_MENU_PROMPTS_KEYBOARD] = "鍵盤",
     [UI_MENU_LSTICK_DEADZONE] = "左類比搖桿死區", [UI_MENU_RSTICK_DEADZONE] = "右類比搖桿死區",
@@ -920,7 +957,7 @@ static const char *const text_zh_hant[UI_TEXT_COUNT] = {
     [UI_MENU_MODS_OPEN] = "開啟 mods 資料夾",
     [UI_MENU_MODS_OPEN_DESC] = "顯示遊戲載入 Mod 的資料夾；若不存在會自動建立。",
     [UI_MENU_MODS_ROW_DESC] = "取代遊戲檔案：%u 個。新增檔案：%u 個。",
-    [UI_MENU_MODS_OVERRIDDEN] = "其中 %u 個檔案來自清單中順位更高的「%s」。",
+    [UI_MENU_MODS_OVERRIDDEN] = "其中 %u 個檔案或程式碼改動來自清單中順位更高的模組（如「%s」）。",
     [UI_MENU_MODS_MOVE_HINT] = "按上方按鍵或 Ctrl+上 往上移動，按左側按鍵或 Ctrl+下 往下移動。當兩個 Mod 修改同一個檔案時，順位較高者生效。變更於重新啟動後套用。",
     [UI_MENU_MODS_EMPTY] = "此資料夾沒有 romfs、exefs 或 cheats 檔案。",
     [UI_MENU_MODS_SUBSDK] = "此 Mod 夾帶了專屬的遊戲程式碼（subsdk 外掛或取代的 main）。本移植版無法載入程式碼模組，因此整個 Mod 保持停用。",
@@ -976,6 +1013,7 @@ static const char *const text_zh_hant[UI_TEXT_COUNT] = {
     [UI_MENU_OV_FMT_FSR] = "AMD FSR 1，銳利度 %d%%", [UI_MENU_OV_SCALE_NONE] = "無 (1:1)",
     [UI_MENU_OV_SCALE_BILINEAR] = "雙線性",
     [UI_MENU_OV_FMT_UPSCALER] = "AMD FSR %s", [UI_MENU_OV_UPSCALE_GAME] = "遊戲 (TAA)",
+    [UI_MENU_OV_UPSCALE_NO_TAA] = "遊戲 (關閉 TAA)",
     [UI_MENU_OV_UPSCALE_NO_FSR] = "遊戲：FSR 無法使用", [UI_MENU_OV_UPSCALE_IDLE] = "遊戲：FSR 未執行",
 };
 
@@ -1020,26 +1058,39 @@ const char *ui_text_in(const char *lang, UiTextId id) {
 
 const char *ui_text(UiTextId id) { return ui_text_in(ui_text_lang(ov_language()), id); }
 
-static int has_ci(const char *hay, const char *needle) {
-    size_t n = strlen(needle);
-    for (; *hay; hay++)
-        if (!strncasecmp(hay, needle, n)) return 1;
-    return 0;
+// Chinese locale tags can name both script and region. The script is explicit (zh-Hans-TW still means Simplified);
+// only without one does the region choose it. Subtags after a singleton belong to an extension or private use.
+static const char *chinese_menu_lang(const char *tag) {
+    size_t n = strcspn(tag, "-_.@");
+    if (n != 2 || tolower((unsigned char)tag[0]) != 'z' || tolower((unsigned char)tag[1]) != 'h') return NULL;
+    char script[5] = "", region[3] = "";
+    for (const char *p = tag + n; *p && *p != '.' && *p != '@';) {
+        p += strspn(p, "-_");
+        size_t k = strcspn(p, "-_.@");
+        if (k == 1) break;
+        if (k == 4 && !*script) {
+            for (size_t i = 0; i < k; i++) script[i] = (char)tolower((unsigned char)p[i]);
+        } else if (k == 2 && !*region) {
+            for (size_t i = 0; i < k; i++) region[i] = (char)tolower((unsigned char)p[i]);
+        }
+        p += k;
+    }
+    if (!strcmp(script, "hans")) return "zh-Hans";
+    return !strcmp(script, "hant") || !strcmp(region, "tw") || !strcmp(region, "hk") || !strcmp(region, "mo")
+               ? "zh-Hant"
+               : "zh-Hans";
 }
 
-// The menu language, re-read when cfg_version changes. XC2_MENU_LANG "zh-Hans", "zh-Hant" or "en"; unset follows the
-// system UI language (Traditional Chinese for TW/HK/MO/Hant, Simplified Chinese for other zh*, else English).
-static const char *resolve_menu_lang(void) {
-    const char *v = cfg_value("XC2_MENU_LANG");
-    if (v && !strcmp(v, "zh-Hans")) return "zh-Hans";
-    if (v && !strcmp(v, "zh-Hant")) return "zh-Hant";
-    if (v && !strcmp(v, "en")) return "en";
-    const char *sys = plat_ui_language();
-    if (!sys || strncasecmp(sys, "zh", 2) || (sys[2] && sys[2] != '-' && sys[2] != '_')) return "en";
-    if (has_ci(sys, "hant") || has_ci(sys, "-tw") || has_ci(sys, "_tw") ||
-        has_ci(sys, "-hk") || has_ci(sys, "_hk") || has_ci(sys, "-mo") || has_ci(sys, "_mo"))
-        return "zh-Hant";
-    return "zh-Hans";
+// A menu setting and the system UI locale use the same selection. A tag without menu text falls back to English;
+// ui_text_lang's Switch-code mapping is unchanged.
+const char *ui_text_menu_lang(const char *locale) {
+    const char *lang = ui_text_lang(locale && *locale ? locale : "en");
+    // The catalog row's own name, not the caller's string: menu_text_lang keeps the result, and the setting or
+    // environment string it came from may not outlive it.
+    if (ui_text_defined(lang, UI_MENU_TITLE)) return find_row(lang)->lang;
+    const char *chinese = chinese_menu_lang(lang);
+    if (chinese) return chinese;
+    return "en";
 }
 
 static atomic_int no_chinese;
@@ -1052,7 +1103,9 @@ const char *menu_text_lang(void) {
     static _Atomic unsigned seen = ~0u;
     unsigned v = cfg_version();
     if (v != atomic_load_explicit(&seen, memory_order_relaxed)) {
-        atomic_store_explicit(&lang, resolve_menu_lang(), memory_order_relaxed);
+        const char *setting = cfg_value("XC2_MENU_LANG");
+        atomic_store_explicit(&lang, ui_text_menu_lang(setting && *setting ? setting : plat_ui_language()),
+                              memory_order_relaxed);
         atomic_store_explicit(&seen, v, memory_order_relaxed);
     }
     return atomic_load_explicit(&lang, memory_order_relaxed);

@@ -39,6 +39,8 @@ int ov_language_shipped(const char *code);   // ov.h (pulls in gfx.h)
 void vk_queue_lock(void);
 void vk_queue_unlock(void);
 void res_sizes(unsigned out[2], unsigned scene[2]);
+int rt_patch_set(const char *name);
+int rt_patch_held(int set);
 double frame_step_limit_hz(void);
 extern const int rt_game_version;
 extern const char rt_game_name[];   // the game version shown, "2.0.0" (tools/build_game.py)
@@ -587,6 +589,7 @@ static void rows_fsr(void) {
         static const UiTextId names[] = {UI_MENU_FSR_VERSION_AUTO, UI_MENU_FSR_VERSION_4, UI_MENU_FSR_VERSION_3};
         opt_choice("XC2_FSR_VERSION", UI_MENU_FSR_VERSION, names, 3, UI_MENU_FSR_VERSION_DESC);
     }
+    if (on) opt_slider("XC2_FSR_SHARPNESS", UI_MENU_FSR_SHARPNESS, 0, 100, UI_MENU_FSR_SHARPNESS_DESC, 5, "%.0f %%");
     if (!vk_fg_ready()) return;
     if (!on) {   // it takes its inputs from FSR: shown off, whatever the setting
         opt_disable_next(UI_MENU_FRAME_GEN_NEEDS_FSR);
@@ -611,6 +614,12 @@ static void tab_screen(float scale) {
     row_output_res();
     opt_toggle("XC2_HUD_CENTER", UI_MENU_HUD_CENTER, UI_MENU_HUD_CENTER_DESC);   // resolution.c wide_hud
     row_render_scale();
+    opt_toggle("XC2_GAME_TAA", UI_MENU_GAME_TAA, UI_MENU_GAME_TAA_DESC);
+    int sharpen_patch = rt_patch_set("xc2nosh");
+    if (sharpen_patch >= 0 && !rt_patch_held(sharpen_patch))
+        opt_toggle("XC2_NO_GAME_SHARPEN", UI_MENU_NO_GAME_SHARPEN, UI_MENU_NO_GAME_SHARPEN_DESC);
+    static const UiTextId aa[] = {UI_MENU_AA_OFF, UI_MENU_AA_FXAA, UI_MENU_AA_SMAA};   // vk_aa.c
+    opt_choice("XC2_AA", UI_MENU_AA, aa, 3, UI_MENU_AA_DESC);
     static const UiTextId up[] = {UI_MENU_UPSCALER_FSR, UI_MENU_UPSCALER_BILINEAR};
     if (vk_fsr1_usable()) opt_choice("XC2_UPSCALER", UI_MENU_UPSCALER, up, 2, UI_MENU_UPSCALER_DESC);
     static const UiTextId fit[] = {UI_MENU_PICTURE_FIT_KEEP, UI_MENU_PICTURE_FIT_STRETCH};
@@ -1007,7 +1016,7 @@ static void layout_menu(uint32_t w, uint32_t h, float scale) {
                                         ImGuiWindowFlags_NoSavedSettings);
     ImGui::TextColored(ImVec4(0.35f, 0.86f, 0.96f, 1), "%s", menu_text(UI_MENU_TITLE));
     // the port version and the game update, right-aligned on the title line: what a bug report needs first
-    char game[16], version[96];
+    char game[64], version[128];
     if (*rt_game_name) snprintf(game, sizeof game, "%s", rt_game_name);
     else snprintf(game, sizeof game, "%d.%d.%d", rt_game_version / 100, rt_game_version / 10 % 10, rt_game_version % 10);
     snprintf(version, sizeof version, menu_text(UI_MENU_VERSION), rt_port_version, game);
@@ -1197,10 +1206,11 @@ static float perf_gb(float mb) { return mb < 0 ? -1 : mb / 1024; }
 
 // The overlay's Upscaler line: what takes the 3D scene to the game image. AMD FSR with the version that ran when it
 // upscaled within the last second (vk_fsr3.c vk_fsr3_shown), else the game's own temporal anti-aliasing and stretch,
-// with the reason when the FSR setting is on.
+// with the reason when the FSR setting is on. The startup AA choice stays active until restart.
 static void upscaler_text(char *b, size_t n) {
     char ver[64];
-    if (vk_fsr3_shown(ver, sizeof ver)) snprintf(b, n, menu_text(UI_MENU_OV_FMT_UPSCALER), ver);
+    if (vk_scene_aa_off()) snprintf(b, n, "%s", menu_text(UI_MENU_OV_UPSCALE_NO_TAA));
+    else if (vk_fsr3_shown(ver, sizeof ver)) snprintf(b, n, menu_text(UI_MENU_OV_FMT_UPSCALER), ver);
     else if (!cfg_bool("XC2_FSR3")) snprintf(b, n, "%s", menu_text(UI_MENU_OV_UPSCALE_GAME));
     else if (vk_fsr3_state() != VK_FSR_OK) snprintf(b, n, "%s", menu_text(UI_MENU_OV_UPSCALE_NO_FSR));
     else snprintf(b, n, "%s", menu_text(UI_MENU_OV_UPSCALE_IDLE));

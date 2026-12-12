@@ -22,10 +22,9 @@
 // One 64-bit and one 32-bit store per present; the guest reads the floats on its own threads, and each stays finite
 // and in range whichever store it sees.
 //
-// The world clock (frame_step_world_us) sums the steps from the first present that finds the player actor away from
-// the origin, where the title screen keeps it: the end of the first save load. Recorded and scripted input
-// (input.c) runs on it, so a replay presses at the same game time at any frame rate and after a first load of any
-// length; a later load (fast travel) still shifts what follows by its length.
+// The world clock (frame_step_world_us) sums game steps from the first present. Recorded and scripted input
+// (input.c) can use milliseconds of this clock or 60 Hz ticks from frame_step_ticks. Neither clock detects save
+// loading: title screens and loading contribute, and variable load duration can shift subsequent scripted actions.
 //
 // XC2_TRACE=perf adds a line per 120 presents: fps, the game seconds stepped against wall seconds, and with
 // XC2_SPEED_PROBE=1 the player's position and ground speed (an independent check: Link runs at the same speed at
@@ -117,6 +116,26 @@ static void xc2_interval_store(int n) {
 
 int frame_rate_paced(void) { return xc2_words != NULL; }
 
+// XC2: the title screen is up while its object's screen pointer is set (main+0xc232e8, then +0x1a0): it is set from the
+// title's load until a game starts, as resolution.c res_hud_frame reads it.
+static int xc2_title_up(void) {
+    uint64_t title = 0, screen = 0;
+    return plat_mem_read(RT_MAIN_BASE + 0xc232e8, &title, sizeof title) && title &&
+           plat_mem_read(title + 0x1a0, &screen, sizeof screen) && screen;
+}
+
+// XC2: the title screen shows its own backdrop scene, not an event the Events Theater plays. The title object holds its
+// scene state at +0x2e0 (a state object) with the state's number at +0x2e8: 2 while the backdrop runs (the press-button
+// screen, the main menu, Options, the Events Theater lists) and 7 while the theater plays a scenario or Blade Quest
+// event (state object main+0xb40878), measured on 3.0.1. The theater's events keep the title up (xc2_title_up), so the
+// title test alone counted them as the title screen (issue 293).
+static int xc2_title_backdrop(void) {
+    uint64_t title = 0;
+    uint32_t state = 0;
+    return xc2_title_up() && plat_mem_read(RT_MAIN_BASE + 0xc232e8, &title, sizeof title) &&
+           plat_mem_read(title + 0x2e8, &state, sizeof state) && state == 2;
+}
+
 // Cutscenes and pre-rendered movies run at 30 fps, as the console runs them: their text and animation advance per frame (a movie's subtitles ran
 // ahead of the picture at 120 fps). A movie is a live host decoder (ov_movie.c movie_playing). The game's event state, a 32-bit field at
 // main+0x1fefaf4 (+0xcc of the object at main+0x1fefa28, getter main+0xcc5a0), is 0 in normal play and 2 or more
@@ -134,9 +153,16 @@ static int xc2_cutscene(void) {
     if (xc2_game) {   // XC2: a byte at main+0xbd8f40, 1 while a cutscene plays (Xenoblade2DynFPS's 2.1.0 0xbd7f40, + 0x1000)
         uint8_t on = 0;
         plat_mem_read(RT_MAIN_BASE + 0xbd8f40, &on, 1);
+        // The title screen is an event scene and sets the byte too, but it has no lip sync: its animation follows the
+        // game's step (the idle loop repeats after the same game seconds at 30 and at 120 fps), so it runs at the limit.
+        // An event the Events Theater plays is a cutscene, though the title stays up under it (xc2_title_backdrop).
+        int title = on && xc2_title_backdrop();
         static uint8_t was;
-        if (on != was) rt_log("frame rate: cutscene %s", on ? "starts" : "ends"), was = on;
-        return on != 0;
+        static int was_title;
+        if (on != was || title != was_title)
+            rt_log("frame rate: %s", !on ? "cutscene ends" : title ? "title screen (event scene), at the limit" : "cutscene starts"),
+                was = on, was_title = title;
+        return on && !title;
     }
     uint32_t state;
     if (!plat_mem_read(RT_MAIN_BASE + 0x1fefaf4, &state, 4)) return 0;
@@ -146,15 +172,11 @@ static int xc2_cutscene(void) {
 }
 
 // What is on screen, for the frametime summary (perf.c ft_frame): -1 not the XC2 build (no signal), 0 play, 1 the title
-// screen, 2 a cutscene or movie. The title is up while its object's screen pointer is set (main+0xc232e8, then +0x1a0):
-// it is set from the title's load until a game starts, as resolution.c res_hud_frame reads it. The title, a movie and a
-// cutscene run at 30 fps whatever the limit, so their presents are not play.
+// screen (xc2_title_up), 2 a cutscene or movie. A movie and a cutscene run at 30 fps whatever the limit and the title is
+// a menu, so their presents are not play. An Events Theater event counts as a cutscene (xc2_title_backdrop).
 int frame_menu_kind(void) {
     if (!xc2_game) return -1;
-    uint64_t title = 0, screen = 0;
-    if (plat_mem_read(RT_MAIN_BASE + 0xc232e8, &title, sizeof title) && title &&
-        plat_mem_read(title + 0x1a0, &screen, sizeof screen) && screen)
-        return 1;
+    if (xc2_title_up()) return xc2_title_backdrop() ? 1 : 2;
     uint8_t on = 0;
     if (plat_mem_read(RT_MAIN_BASE + 0xbd8f40, &on, 1) && on) return 2;   // the cutscene byte xc2_cutscene reads
     return movie_playing() ? 2 : 0;
@@ -349,7 +371,7 @@ static void world_clock(double dt, double step) {
     presents++;
     int64_t w = atomic_load_explicit(&world_us, memory_order_relaxed);
     if (w < 0) {
-        // XCX: XCX's player lookup (player_pos) reads XCX's scene, so the clock starts at the first present instead.
+        // Start at the first present; this clock does not inspect the game scene or detect save loading.
         rt_log("frame step: world clock starts at present %llu, %.2f s after the guest started",
                (unsigned long long)presents, rt_guest_start_ns ? (kern_now_ns() - rt_guest_start_ns) / 1e9 : 0.0);
         atomic_store_explicit(&world_us, 0, memory_order_relaxed);
@@ -362,7 +384,7 @@ static void world_clock(double dt, double step) {
 // The velocity the jiggle bones keep each step (patches-v301.txt, main+0x88d7a4): the patch page's table at +0x400 holds,
 // for a damping of (i + 0.5) / 256, what the step's share of 1/30 s adds to the 1 - damping the game keeps per step. A
 // damping of exactly 1, entry 256, keeps nothing at any rate, and the table's other entries stay 0: the index is masked to
-// 512 entries. Guest threads may read it during a store; an entry from the last frame's step does no harm.
+// 512 entries, so nothing else may live on the page from +0x400 to +0xbff (vk_fsr3.c keeps its jitter above). Guest threads may read it during a store; an entry from the last frame's step does no harm.
 #define RETENTION_TABLE_OFFSET 0x400
 #define RETENTION_ENTRIES 256
 static void xc2_retention_store(float share) {

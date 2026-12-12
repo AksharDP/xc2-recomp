@@ -4,6 +4,7 @@
 // as there.
 #include "prompts_keys.h"
 
+#include <ctype.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -14,6 +15,8 @@
 #include "input.h"
 #include "input_map.h"
 #include "platform/platform.h"
+#include "png.h"
+#include "zinflate.h"
 
 // Python rounds every product before the sum; a fused multiply-add (x86-64-v3 has it) would not.
 #pragma STDC FP_CONTRACT OFF
@@ -144,8 +147,18 @@ static Pix styled(const Pix *src, Rgba face, Rgba letters, Rgba rim, double scal
         double t = p.a / 255.0;
         int cc[3] = {col.r, col.g, col.b}, rc[3] = {rim.r, rim.g, rim.b}, lc[3] = {letters.r, letters.g, letters.b};
         if (!outside[i]) {   // the face, and the letters cut out of it
-            out.p[i] = (Rgba){(uint8_t)rnd(lc[0] + (cc[0] - lc[0]) * t), (uint8_t)rnd(lc[1] + (cc[1] - lc[1]) * t),
-                              (uint8_t)rnd(lc[2] + (cc[2] - lc[2]) * t), 255};
+            // a partly transparent pixel beside the outside is the shape's own soft edge and fades to the rim, a
+            // letter's edge to the letters (xc2_prompts.py styled)
+            int x = i % w, y = i / w, edge = 0;
+            for (int dy = -1; dy <= 1 && !edge; dy++)
+                for (int dx = -1; dx <= 1; dx++)
+                    if (x + dx >= 0 && x + dx < w && y + dy >= 0 && y + dy < h && outside[(y + dy) * w + x + dx]) {
+                        edge = 1;
+                        break;
+                    }
+            const int *uc = edge ? rc : lc;
+            out.p[i] = (Rgba){(uint8_t)rnd(uc[0] + (cc[0] - uc[0]) * t), (uint8_t)rnd(uc[1] + (cc[1] - uc[1]) * t),
+                              (uint8_t)rnd(uc[2] + (cc[2] - uc[2]) * t), 255};
             continue;
         }
         double d = dist[i];
@@ -252,15 +265,32 @@ static int shown_key(const InputMap *m, int action) {
     return mouse;
 }
 
-// One prompt: a key, or a group of small keys side by side ((key, x, y) on a 64-pixel cell, xc2_prompts.py
-// KEY_GROUPS). A key of KEY_NONE draws nothing; a prompt with none keeps the game's art.
-typedef struct { int group, n, key[4], x[4], y[4]; } Shown;
+// One prompt: a key or gamepad input, or a group of small keys side by side ((key, x, y) on a 64-pixel cell,
+// xc2_prompts.py KEY_GROUPS). key holds what the bindings give (key ids, or PAD_* ids for a gamepad set), which is what
+// tells a redraw from the setup's; ic the bank icon of each, NULL for none, filled once the bank is loaded. A prompt
+// without an icon keeps the game's art. brand: the colour the gamepad sets give its face buttons (xc2_prompts.py
+// BRAND), branded 0 for the others.
+typedef struct {
+    int group, n, key[4], x[4], y[4];
+    const Pix *ic[4];
+    Rgba brand;
+    int branded;
+} Shown;
+
+// Whether two tables of prompts show the same bindings (the icons are filled later).
+static int same_shown(const Shown *a, const Shown *b, int count) {
+    for (int i = 0; i < count; i++)
+        if (a[i].group != b[i].group || a[i].n != b[i].n || memcmp(a[i].key, b[i].key, sizeof a[i].key) ||
+            memcmp(a[i].x, b[i].x, sizeof a[i].x) || memcmp(a[i].y, b[i].y, sizeof a[i].y))
+            return 0;
+    return 1;
+}
 
 enum { BT_A, BT_B, BT_X, BT_Y, BT_L, BT_R, BT_ZL, BT_ZR, BT_PLUS, BT_MINUS, BT_L3, BT_R3, BT_UP, BT_DOWN, BT_LEFT,
-       BT_RIGHT, BT_LSTICK, BT_RSTICK, BT_DPAD, BT_VERTICAL, BT_HORIZONTAL, BT_COUNT };
+       BT_RIGHT, BT_LSTICK, BT_RSTICK, BT_DPAD, BT_VERTICAL, BT_HORIZONTAL, BT_HOME, BT_CAPTURE, BT_COUNT };
 static const char *const button_names[BT_COUNT] = {"A", "B", "X", "Y", "L", "R", "ZL", "ZR", "plus", "minus", "L3",
                                                    "R3", "up", "down", "left", "right", "lstick", "rstick", "dpad",
-                                                   "vertical", "horizontal"};
+                                                   "vertical", "horizontal", "home", "capture"};
 static const int single_actions[BT_RIGHT + 1] = {B_A, B_B, B_X, B_Y, B_L, B_R, B_ZL, B_ZR, B_PLUS, B_MINUS,
                                                  B_STICK_L, B_STICK_R, B_UP, B_DOWN, B_LEFT, B_RIGHT};
 static const struct { int button, n, action[4], x[4], y[4]; } groups[] = {
@@ -292,38 +322,76 @@ static int button_id(const char *name) {
     return -1;
 }
 
-// Whether the prompt draws: a key it shows has an icon (xc2_prompts.py Painter.has).
+// The keyboard prompts' icons, once the bank is loaded.
+static void shown_keys_resolve(void) {
+    for (int b = 0; b < BT_COUNT; b++)
+        for (int i = 0; i < shown[b].n; i++)
+            shown[b].ic[i] = shown[b].key[i] == KEY_NONE ? NULL : bank_icon(shown[b].key[i]);
+}
+
+// Whether the prompt draws: an input it shows has an icon (xc2_prompts.py Painter.has).
 static int has(int b) {
     if (b < 0) return 0;
     for (int i = 0; i < shown[b].n; i++)
-        if (shown[b].key[i] != KEY_NONE && bank_icon(shown[b].key[i])) return 1;
+        if (shown[b].ic[i]) return 1;
     return 0;
 }
-
-static Pix icon(int key, int size) { return resample(bank_icon(key), size, size); }
 
 // The icon (or group of keys) of button b at size x size (xc2_prompts.py source).
 static Pix source(int b, int size) {
     const Shown *s = &shown[b];
-    if (!s->group) return icon(s->key[0], size);
+    if (!s->group) return resample(s->ic[0], size, size);
     double k = size / 64.0;
     Pix out = blank(size, size);
     for (int i = 0; i < s->n; i++) {
-        if (s->key[i] == KEY_NONE || !bank_icon(s->key[i])) continue;
-        Pix key = icon(s->key[i], rnd(28 * k));
+        if (!s->ic[i]) continue;
+        int ks = rnd(28 * k);
+        Pix key = resample(s->ic[i], ks, ks);
         over(&out, &key, rnd(s->x[i] * k), rnd(s->y[i] * k));
         pix_free(&key);
     }
     return out;
 }
 
+// The atlas's style, the letters in the button's brand colour if it has one (xc2_prompts.py Painter.atlas_cell).
 static Pix atlas_cell(int b, int size) {
-    Pix src = source(b, size), out = styled(&src, FILL, INK, INK, size / 64.0, 1);
+    Pix src = source(b, size), out = styled(&src, FILL, shown[b].branded ? shown[b].brand : INK, INK, size / 64.0, 1);
     pix_free(&src);
     return out;
 }
 
-// The battle palette's style: a solid teal button with white letters (xc2_prompts.py Painter.palette).
+// The battle palette's sheen, in place (xc2_prompts.py gloss, the same operations in the same order): over the box of
+// the pixels with alpha above 200, an ellipse across the upper half lightens towards white and the lowest 40 % darkens.
+static void gloss(Pix *px) {
+    int x0 = px->w, x1 = -1, y0 = px->h, y1 = -1;
+    for (int y = 0; y < px->h; y++)
+        for (int x = 0; x < px->w; x++)
+            if (px->p[y * px->w + x].a > 200) {
+                if (x < x0) x0 = x;
+                if (x > x1) x1 = x;
+                if (y < y0) y0 = y;
+                if (y > y1) y1 = y;
+            }
+    if (y1 < 0 || y1 == y0 || x1 == x0) return;
+    double cx = (x0 + x1) / 2.0, hw = (x1 - x0) / 2.0, hh = (y1 - y0) / 2.0;
+    for (int y = 0; y < px->h; y++) {
+        double t = (double)(y - y0) / (y1 - y0);
+        double ey = (y - (y0 + hh * 0.42)) / (hh * 0.52);
+        for (int x = 0; x < px->w; x++) {
+            Rgba *q = &px->p[y * px->w + x];
+            if (!q->a) continue;
+            double ex = (x - cx) / (hw * 0.86);
+            double k = 0 <= t && t < 0.5 && ex * ex + ey * ey <= 1 ? 0.42 * sqrt(1 - t / 0.5) : 0.0;
+            double c[3] = {q->r + (255 - q->r) * k, q->g + (255 - q->g) * k, q->b + (255 - q->b) * k};
+            if (t > 0.6)
+                for (int i = 0; i < 3; i++) c[i] = c[i] * (1 - 0.18 * (t - 0.6) / 0.4);
+            q->r = (uint8_t)rnd(c[0]), q->g = (uint8_t)rnd(c[1]), q->b = (uint8_t)rnd(c[2]);
+        }
+    }
+}
+
+// The battle palette's style: a solid button in its brand colour (teal for the rest) with white letters and a sheen
+// (xc2_prompts.py Painter.palette).
 static Pix palette_icon(int b, int size, int w, int h) {
     Pix src = source(b, size);
     if (w) {
@@ -331,8 +399,10 @@ static Pix palette_icon(int b, int size, int w, int h) {
         pix_free(&src);
         src = r;
     }
-    Pix out = styled(&src, TEAL, WHITE, darker(TEAL, 0.45), size / 64.0, 0);
+    Rgba face = shown[b].branded ? shown[b].brand : TEAL;
+    Pix out = styled(&src, face, WHITE, darker(face, 0.45), size / 64.0, 0);
     pix_free(&src);
+    gloss(&out);
     return out;
 }
 
@@ -352,10 +422,10 @@ typedef struct {
 static void tex_layout(Tex *t, uint64_t *used) {
     t->wb = (int)((t->w + t->blk - 1) / t->blk);
     t->hb = (int)((t->h + t->blk - 1) / t->blk);
-    int half = t->hb + t->hb / 2;
+    int64_t half = (int64_t)t->hb + t->hb / 2;   // 64 bits: a damaged footer's height cannot overflow the sums
     t->bh = half >= 128 ? 16 : half >= 64 ? 8 : half >= 32 ? 4 : half >= 16 ? 2 : 1;
     uint64_t gobs_x = ((uint64_t)t->wb * t->bpe + 63) / 64;
-    uint64_t gobs_y = ((uint64_t)(t->hb + 7) / 8 + t->bh - 1) / t->bh * t->bh;
+    uint64_t gobs_y = (((uint64_t)t->hb + 7) / 8 + t->bh - 1) / t->bh * t->bh;
     *used = gobs_x * gobs_y * 512;
 }
 
@@ -375,10 +445,11 @@ static Rgb rgb565(unsigned v) {
     return (Rgb){(int)(r << 3 | r >> 2), (int)(g << 2 | g >> 4), (int)(b << 3 | b >> 2)};
 }
 
-static void bc1_palette(unsigned c0, unsigned c1, Rgb pal[4]) {
+// four: the colour half of a BC3 block, which always has four colours, whatever the endpoints' order.
+static void bc1_palette(unsigned c0, unsigned c1, Rgb pal[4], int four) {
     Rgb a = rgb565(c0), b = rgb565(c1);
     pal[0] = a, pal[1] = b;
-    if (c0 > c1) {
+    if (four || c0 > c1) {
         pal[2] = (Rgb){(2 * a.r + b.r + 1) / 3, (2 * a.g + b.g + 1) / 3, (2 * a.b + b.b + 1) / 3};
         pal[3] = (Rgb){(a.r + 2 * b.r + 1) / 3, (a.g + 2 * b.g + 1) / 3, (a.b + 2 * b.b + 1) / 3};
     } else {
@@ -397,14 +468,14 @@ static void alpha_palette(int a0, int a1, int pal[8]) {
     }
 }
 
-static void bc1_decode(const uint8_t *el, Rgba out[16]) {
+static void bc1_decode(const uint8_t *el, Rgba out[16], int four) {
     unsigned c0 = el[0] | el[1] << 8, c1 = el[2] | el[3] << 8;
     uint32_t bits = (uint32_t)el[4] | (uint32_t)el[5] << 8 | (uint32_t)el[6] << 16 | (uint32_t)el[7] << 24;
     Rgb pal[4];
-    bc1_palette(c0, c1, pal);
+    bc1_palette(c0, c1, pal, four);
     for (int i = 0; i < 16; i++) {
         int k = (bits >> 2 * i) & 3;
-        out[i] = (Rgba){(uint8_t)pal[k].r, (uint8_t)pal[k].g, (uint8_t)pal[k].b, c0 <= c1 && k == 3 ? 0 : 255};
+        out[i] = (Rgba){(uint8_t)pal[k].r, (uint8_t)pal[k].g, (uint8_t)pal[k].b, !four && c0 <= c1 && k == 3 ? 0 : 255};
     }
 }
 
@@ -434,8 +505,30 @@ static void bc3_alpha_encode(const uint8_t alpha[16], uint8_t out[8]) {
     for (int i = 0; i < 6; i++) out[2 + i] = (uint8_t)(bits >> 8 * i);
 }
 
+enum { BC1_TOP = 4 };   // xc2_prompts.py BC1_TOP
+
+// The alpha-weighted squared distance of each pixel to the nearest colour of the 4-colour palette of c0 > c1
+// (xc2_prompts.py bc1_error).
+static int64_t bc1_error(const Rgb px[16], const int alpha[16], unsigned c0, unsigned c1) {
+    Rgb pal[4];
+    bc1_palette(c0, c1, pal, 0);
+    int64_t sum = 0;
+    for (int i = 0; i < 16; i++) {
+        if (!alpha[i]) continue;
+        int64_t bd = -1;
+        for (int k = 0; k < 4; k++) {
+            int64_t dr = px[i].r - pal[k].r, dg = px[i].g - pal[k].g, db = px[i].b - pal[k].b;
+            int64_t d = dr * dr + dg * dg + db * db;
+            if (bd < 0 || d < bd) bd = d;
+        }
+        sum += alpha[i] * bd;
+    }
+    return sum;
+}
+
 // 16 RGB pixels to a 4-colour BC1 block: the endpoints are the extremes of the pixels along their principal axis,
-// weighted by alpha; every pixel takes the nearest of the four colours (xc2_prompts.py bc1_encode).
+// weighted by alpha, or a pair of the block's most weighted colours that fits it better; every pixel takes the
+// nearest of the four colours (xc2_prompts.py bc1_encode).
 static void bc1_encode(const Rgb px[16], const double wts[16], uint8_t out[8]) {
     double total = 0;
     for (int i = 0; i < 16; i++) total += wts[i];
@@ -481,15 +574,45 @@ static void bc1_encode(const Rgb px[16], const double wts[16], uint8_t out[8]) {
     ((unsigned)rnd((p).r * 31 / 255.0) << 11 | (unsigned)rnd((p).g * 63 / 255.0) << 5 |                               \
      (unsigned)rnd((p).b * 31 / 255.0))
     unsigned c0 = Q(px[e0]), c1 = Q(px[e1]);
-#undef Q
     if (c0 < c1) {
         unsigned t = c0;
         c0 = c1, c1 = t;
     }
+    // Pairs of the block's BC1_TOP most weighted colours compete with the extremes on the alpha-weighted squared error
+    // (xc2_prompts.py bc1_encode: the extremes alone leave a rimmed face in-between shades, 4-pixel steps at the edge).
+    if (c0 != c1) {
+        int alpha[16], nd = 0;
+        unsigned col[16];
+        int64_t wsum[16];
+        for (int i = 0; i < 16; i++) {
+            alpha[i] = rnd(wts[i] * 255);
+            if (!alpha[i]) continue;
+            unsigned c = Q(px[i]);
+            int d = 0;
+            while (d < nd && col[d] != c) d++;
+            if (d == nd) col[nd] = c, wsum[nd++] = 0;
+            wsum[d] += alpha[i];
+        }
+        for (int i = 1; i < nd; i++)   // stable, by weight down: first seen first among equals
+            for (int j = i; j > 0 && wsum[j] > wsum[j - 1]; j--) {
+                unsigned tc = col[j];
+                int64_t tw = wsum[j];
+                col[j] = col[j - 1], wsum[j] = wsum[j - 1], col[j - 1] = tc, wsum[j - 1] = tw;
+            }
+        if (nd > BC1_TOP) nd = BC1_TOP;
+        int64_t best = bc1_error(px, alpha, c0, c1);
+        for (int i = 0; i < nd; i++)
+            for (int j = i + 1; j < nd; j++) {
+                unsigned a0 = col[i] > col[j] ? col[i] : col[j], a1 = col[i] > col[j] ? col[j] : col[i];
+                int64_t err = bc1_error(px, alpha, a0, a1);
+                if (err < best) best = err, c0 = a0, c1 = a1;
+            }
+    }
+#undef Q
     uint32_t bits = 0;
     if (c0 != c1) {
         Rgb pal[4];
-        bc1_palette(c0, c1, pal);
+        bc1_palette(c0, c1, pal, 0);   // c0 > c1: the four colours in a BC1 block and a BC3 one alike
         for (int i = 0; i < 16; i++) {
             int best = 0, bd = -1;
             for (int k = 0; k < 4; k++) {
@@ -549,7 +672,7 @@ static int tex_decode(Tex *t, const uint8_t *blob, size_t len) {
             }
             Rgba cols[16];
             uint8_t alpha[16];
-            bc1_decode(t->kind == K_BC3 ? el + 8 : el, cols);
+            bc1_decode(t->kind == K_BC3 ? el + 8 : el, cols, t->kind == K_BC3);
             if (t->kind == K_BC3) bc3_alpha_decode(el, alpha);
             else
                 for (int i = 0; i < 16; i++) alpha[i] = cols[i].a;
@@ -638,21 +761,54 @@ static int redraw_palette(Tex *imgs, int n) {
     return 1;
 }
 
-// mnu032_button_push_main.wilay: textures 2 to 9 are A A B B X X Y Y as discs tilted away, each over its rim; the
-// button lies flat at 56x34 over a darker copy 7 pixels lower.
+// The box (x0, y0, x1, y1, inclusive) of the pixels of p with alpha 128 or more (xc2_prompts.py opaque_box); 0 when
+// there are none.
+static int opaque_box(const Pix *p, int box[4]) {
+    box[0] = p->w, box[1] = p->h, box[2] = -1, box[3] = -1;
+    for (int y = 0; y < p->h; y++)
+        for (int x = 0; x < p->w; x++)
+            if (p->p[y * p->w + x].a >= 128) {
+                if (x < box[0]) box[0] = x;
+                if (y < box[1]) box[1] = y;
+                if (x > box[2]) box[2] = x;
+                if (y > box[3]) box[3] = y;
+            }
+    return box[2] >= 0;
+}
+
+enum { PUSH_SIDE = 7 };   // xc2_prompts.py PUSH_SIDE: the raised disc's side below its face
+
+// mnu032_button_push_main.wilay (xc2_prompts.py push): textures 2 to 9 are A A B B X X Y Y as discs tilted away, each
+// pair raised, then pressed: the game's second disc has its face 4 pixels lower over a shorter side. Each disc is drawn
+// over the box the game's disc fills in the same texture, its face over a darker copy, so both sit where the game's do.
 static int redraw_push(Tex *imgs, int n) {
     if (n < 10) return 0;
+    int boxes[8][4];
     for (int k = 0; k < 8; k++)
-        if (imgs[2 + k].px.w < 56 || imgs[2 + k].px.h < 26 + 34) return 0;
+        if (!opaque_box(&imgs[2 + k].px, boxes[k])) return 0;
     for (int k = 0; k < 8; k++) {
         int b = face_buttons[k / 2];
+        const int *bx = boxes[k], *raised = boxes[k - k % 2];
+        int fw = bx[2] - bx[0] + 1, fh = raised[3] - raised[1] + 1 - PUSH_SIDE, side_h = bx[3] - bx[1] + 1 - fh;
+        if (fw < 8 || fh < 8 || side_h < 0) return 0;
         if (!has(b)) continue;
         Tex *img = &imgs[2 + k];
-        Pix top = palette_icon(b, 56, 56, 34), side = blank(top.w, top.h);
+        // the icon's own margin: size the canvas so the opaque face is fw x fh
+        int fb[4], tb[4];
+        Pix first = palette_icon(b, fw, fw, fh);
+        int ok = opaque_box(&first, fb);
+        pix_free(&first);
+        if (!ok) return 0;
+        int cw = rnd((double)fw * fw / (fb[2] - fb[0] + 1)), ch = rnd((double)fh * fh / (fb[3] - fb[1] + 1));
+        Pix top = palette_icon(b, cw, cw, ch), side = blank(top.w, top.h);
+        if (!opaque_box(&top, tb)) {
+            pix_free(&top), pix_free(&side);
+            return 0;
+        }
         for (int i = 0; i < top.w * top.h; i++) side.p[i] = darker(top.p[i], 0.6), side.p[i].a = top.p[i].a;
         Pix canvas = blank(img->px.w, img->px.h);
-        over(&canvas, &side, (img->px.w - 56) / 2, 26);
-        over(&canvas, &top, (img->px.w - 56) / 2, 19);
+        over(&canvas, &side, bx[0] - tb[0], bx[1] - tb[1] + side_h);
+        over(&canvas, &top, bx[0] - tb[0], bx[1] - tb[1]);
         paste(img, 0, 0, &canvas);
         pix_free(&top);
         pix_free(&side);
@@ -725,6 +881,260 @@ static uint8_t *redraw_file(const char *path, int (*redraw)(Tex *, int), uint64_
     return blob;
 }
 
+// Writes blob to out_dir/rel, creating its folder. 1 when written.
+static int write_layout(const char *out_dir, const char *rel, const uint8_t *blob, uint64_t size) {
+    char path[1400], dir[1400];
+    snprintf(path, sizeof path, "%s/%s", out_dir, rel);
+    snprintf(dir, sizeof dir, "%s", path);
+    char *sep = plat_last_sep(dir);
+    if (sep) *sep = 0;
+    plat_file_mkdir_p(dir);
+    return plat_file_write(path, blob, (size_t)size);
+}
+
+// ---- the help pages the D-pad opens in the field (xc2_prompts.py help_page, help_draw)
+//
+// keys/help.bin lists each page's labels with the box under each, the game's label taken out (help_clear), and
+// keys/help/ holds the pages as the game made them, in xbc1 blocks. A label is drawn as the tool draws it: the box,
+// the prompt's atlas icon over it, pasted at its place; only the blocks under the labels are encoded again. The pages
+// go out in xbc1 blocks again (xc2_prompts.py xbc1), with this file's own deflate.
+
+enum { HELP_LABELS_MAX = 32 };
+
+// The page in its xbc1 block: the image in a malloc'd buffer, *size its length; NULL when it is not one.
+static uint8_t *xbc1_read(const char *path, uint64_t *size) {
+    uint64_t n = 0;
+    uint8_t *d = plat_file_read(path, &n);
+    if (!d) return NULL;
+    uint32_t kind = 0, usize = 0, csize = 0;
+    if (n >= 48) memcpy(&kind, d + 4, 4), memcpy(&usize, d + 8, 4), memcpy(&csize, d + 12, 4);
+    uint8_t *out = n >= 48 && !memcmp(d, "xbc1", 4) && kind == 1 && usize && usize <= (64u << 20) &&
+                           csize <= n - 48 ? malloc(usize) : NULL;
+    if (out && !zinflate(d + 48, csize, out, usize)) free(out), out = NULL;
+    free(d);
+    *size = usize;
+    return out;
+}
+
+// data in an xbc1 block as the tool writes it: zlib (1), the sizes, a word the game does not check (0), the file name
+// in 28 bytes. Written to out_dir/rel. 1 when written.
+static int xbc1_write(const char *out_dir, const char *rel, const char *name, const uint8_t *data, uint64_t size) {
+    size_t zn = 0;
+    uint8_t *z = zlib_compress(data, (size_t)size, &zn);
+    if (!z) return 0;
+    uint8_t *file = malloc(48 + zn);
+    if (!file) {   // a failed page, as a failed compression is: help_draw_all clears the pages already written
+        free(z);
+        return 0;
+    }
+    uint32_t hdr[4] = {1, (uint32_t)size, (uint32_t)zn, 0};
+    memcpy(file, "xbc1", 4);
+    memcpy(file + 4, hdr, sizeof hdr);
+    memset(file + 20, 0, 28);
+    size_t len = strlen(name);
+    memcpy(file + 20, name, len > 27 ? 27 : len);
+    memcpy(file + 48, z, zn);
+    int ok = write_layout(out_dir, rel, file, 48 + zn);
+    free(z);
+    free(file);
+    return ok;
+}
+
+// Whether name is a page's file name as the tool writes them (mnu103_*.wilay): letters, digits and underscores, then
+// .wilay, so a damaged or crafted help.bin cannot name a path outside keys/help/ or the bound set. help_clear_bound
+// deletes by the same test, so every page help_draw_all can write is one it can clear.
+static int help_name_ok(const char *name) {
+    size_t n = strlen(name);
+    if (n <= 13 || strncmp(name, "mnu103_", 7) || strcmp(name + n - 6, ".wilay")) return 0;
+    for (size_t i = 0; i < n - 6; i++)
+        if (!isalnum((unsigned char)name[i]) && name[i] != '_') return 0;
+    return 1;
+}
+
+typedef struct { int n, cap; char (*names)[128]; } PageList;
+
+static int help_page_seen(const char *name, int kind, uint64_t size, void *ctx) {
+    (void)size;
+    PageList *l = ctx;
+    if (kind != PLAT_FS_FILE || !help_name_ok(name) || strlen(name) >= 128) return 1;
+    if (l->n == l->cap) {
+        l->cap = l->cap ? l->cap * 2 : 64;
+        l->names = realloc(l->names, sizeof *l->names * (size_t)l->cap);
+        if (!l->names) rt_fatal("prompts_keys: out of memory");
+    }
+    snprintf(l->names[l->n++], sizeof l->names[0], "%s", name);
+    return 1;
+}
+
+// Deletes every controls page (mnu103_*.wilay) from out_dir/menu/image/, whatever keys/help.bin holds or whether it
+// can be read: after a failed redraw none is left from an earlier start with other bindings, and every page comes from
+// the set (prompts.c). out_dir is the bound set this file writes, never the setup's. 1 when no page is left; 0 when one
+// could not be deleted (listed again after the deletions) or the directory cannot be listed.
+static int help_clear_bound(const char *out_dir) {
+    char dir[1400], path[1600];
+    snprintf(dir, sizeof dir, "%s/menu/image", out_dir);
+    PageList l = {0};
+    plat_fs_list(dir, help_page_seen, &l);   // listed first, deleted after: the listing never sees its own deletions
+    for (int i = 0; i < l.n; i++) {
+        snprintf(path, sizeof path, "%s/%s", dir, l.names[i]);
+        plat_file_delete(path);
+    }
+    free(l.names);
+    // A directory that is not there holds no page; one that cannot be listed may still hold one.
+    PageList left = {0};
+    int err = plat_fs_list(dir, help_page_seen, &left);
+    free(left.names);
+    if (err != PLAT_FS_OK && err != PLAT_FS_NOT_FOUND) {
+        rt_log("prompts: cannot list %s to clear its help pages", dir);
+        return 0;
+    }
+    if (left.n) rt_log("prompts: cannot delete %d help pages from %s", left.n, dir);
+    return !left.n;
+}
+
+// Draws every page of keys/help.bin for the prompts in shown into out_dir/menu/image/. 1 when all were written; on
+// failure none of the pages is left in out_dir (0), or -1 when one could not be deleted (help_clear_bound).
+static int help_draw_all(const char *prompts_dir, const char *out_dir) {
+    char path[1400];
+    snprintf(path, sizeof path, "%s/keys/help.bin", prompts_dir);
+    uint64_t size = 0;
+    uint8_t *d = plat_file_read(path, &size);
+    if (!d) {
+        rt_log("prompts: no %s (a setup before redrawn help pages: run it again); the help pages keep the set's", path);
+        return help_clear_bound(out_dir) ? 0 : -1;
+    }
+    int ok = size >= 12 && !memcmp(d, "XC2HELP1", 8);
+    uint32_t pages = 0;
+    if (ok) memcpy(&pages, d + 8, 4);
+    uint64_t at = 12;
+    for (uint32_t pg = 0; ok && pg < pages; pg++) {
+        char name[128];
+        unsigned len = at < size ? d[at++] : 0;
+        if (!len || len >= sizeof name || at + len + 2 > size) {
+            ok = 0;
+            break;
+        }
+        memcpy(name, d + at, len);
+        name[len] = 0;
+        at += len;
+        if (!help_name_ok(name)) {
+            ok = 0;
+            break;
+        }
+        uint16_t nl;
+        memcpy(&nl, d + at, 2);
+        at += 2;
+        snprintf(path, sizeof path, "%s/keys/help/%s", prompts_dir, name);
+        uint64_t n = 0;
+        uint8_t *blob = xbc1_read(path, &n);
+        Tex t[1] = {0};
+        if (!blob || textures(blob, (size_t)n, t, 1) != 1 || !tex_decode(&t[0], blob, (size_t)n)) {
+            rt_log("prompts: %s missing or not a help page; the help pages keep the set's", path);
+            pix_free(&t[0].px);
+            free(t[0].dirty);
+            free(blob);
+            ok = 0;
+            break;
+        }
+        for (unsigned l = 0; ok && l < nl; l++) {
+            uint16_t xyz[3];
+            if (at + 7 > size) {
+                ok = 0;
+                break;
+            }
+            memcpy(xyz, d + at, 6);
+            at += 6;
+            unsigned bl = d[at++];
+            char button[16];
+            uint64_t box_bytes = (uint64_t)xyz[2] * xyz[2] * 4;
+            if (!bl || bl >= sizeof button || at + bl + box_bytes > size || !xyz[2] || xyz[0] + xyz[2] > t[0].w ||
+                xyz[1] + xyz[2] > t[0].h) {
+                ok = 0;
+                break;
+            }
+            memcpy(button, d + at, bl);
+            button[bl] = 0;
+            at += bl;
+            int b = button_id(button);
+            if (has(b)) {
+                Pix box = blank(xyz[2], xyz[2]);
+                memcpy(box.p, d + at, (size_t)box_bytes);
+                Pix ic = atlas_cell(b, xyz[2]);
+                over(&box, &ic, 0, 0);
+                paste(&t[0], xyz[0], xyz[1], &box);
+                pix_free(&ic);
+                pix_free(&box);
+            }
+            at += box_bytes;
+        }
+        if (ok) {
+            tex_encode(&t[0], blob);
+            char out_rel[300];
+            snprintf(out_rel, sizeof out_rel, "menu/image/%s", name);
+            ok = xbc1_write(out_dir, out_rel, name, blob, n);
+            if (!ok) rt_log("prompts: cannot write %s/%s", out_dir, out_rel);
+        }
+        pix_free(&t[0].px);
+        free(t[0].dirty);
+        free(blob);
+    }
+    if (ok && (!pages || at != size)) ok = 0;   // an index that does not list exactly the records it holds
+    if (!ok) {
+        rt_log("prompts: %s/keys/help.bin is not the expected list of help pages; the help pages keep the set's",
+               prompts_dir);
+        if (!help_clear_bound(out_dir)) ok = -1;
+    }
+    free(d);
+    return ok;
+}
+
+// Redraws every layout of keys/ and the help pages for the prompts in shown into out_dir; why names the set in logs.
+static int draw_set(const char *prompts_dir, const char *out_dir, const char *why) {
+    char path[1400];
+    uint64_t size = 0;
+    for (size_t l = 0; l < sizeof layouts / sizeof layouts[0]; l++) {
+        snprintf(path, sizeof path, "%s/keys/%s", prompts_dir, layouts[l].path);
+        uint8_t *blob = redraw_file(path, layouts[l].redraw, &size);
+        if (!blob) {
+            rt_log("prompts: %s missing or not the expected layout; %s", path, why);
+            return 0;
+        }
+        int ok = write_layout(out_dir, layouts[l].path, blob, size);
+        free(blob);
+        if (!ok) {
+            rt_log("prompts: cannot write %s/%s; %s", out_dir, layouts[l].path, why);
+            return 0;
+        }
+    }
+    // The help pages are drawn on their own: if they fail, out_dir holds none of them and prompts.c serves the set's
+    // pages for the layout's default buttons, while the layouts above still show the bindings. A page left from an
+    // earlier start that cannot be deleted would be served before the set's, so then the whole bound set is refused.
+    if (help_draw_all(prompts_dir, out_dir) < 0) {
+        rt_log("prompts: stale help pages left in %s; %s", out_dir, why);
+        return 0;
+    }
+    return 1;
+}
+
+// Loads prompts_dir/keys/keys.bin; 0 (logged) when it is missing or not a bank.
+static int bank_open(const char *prompts_dir, const char *why) {
+    char path[1400];
+    snprintf(path, sizeof path, "%s/keys/keys.bin", prompts_dir);
+    uint64_t size = 0;
+    uint8_t *d = plat_file_read(path, &size);
+    if (!d) {
+        rt_log("prompts: no %s (a setup before redrawn prompts: run it again); %s", path, why);
+        return 0;
+    }
+    int ok = bank_load(d, size);
+    free(d);
+    if (!ok) {
+        rt_log("prompts: %s is not an icon bank; %s", path, why);
+        bank_free();   // what bank_load read before it stopped
+    }
+    return ok;
+}
+
 int prompts_keys_draw(const char *prompts_dir, const char *out_dir) {
     InputMap *m = malloc(sizeof *m);
     if (!m) rt_fatal("prompts_keys: out of memory");
@@ -733,42 +1143,121 @@ int prompts_keys_draw(const char *prompts_dir, const char *out_dir) {
     shown_all(input_map_defaults(), defaults);
     shown_all(m, shown);
     free(m);
-    if (!memcmp(defaults, shown, sizeof shown)) return 0;
-    char path[1400];
-    snprintf(path, sizeof path, "%s/keys/keys.bin", prompts_dir);
-    uint64_t size = 0;
-    uint8_t *d = plat_file_read(path, &size);
-    if (!d) {
-        rt_log("prompts: no %s (a setup before remapped keyboard prompts: run it again); the default keys' prompts",
-               path);
-        return 0;
-    }
-    int ok = bank_load(d, size);
-    free(d);
-    if (!ok) rt_log("prompts: %s is not a key bank; the default keys' prompts", path);
-    for (int b = 0; ok && b < BT_COUNT; b++)
+    if (same_shown(defaults, shown, BT_COUNT)) return 0;
+    const char *why = "the default keys' prompts";
+    if (!bank_open(prompts_dir, why)) return 0;
+    shown_keys_resolve();
+    for (int b = 0; b < BT_COUNT; b++)
         for (int i = 0; i < shown[b].n; i++)
-            if (shown[b].key[i] != KEY_NONE && !bank_icon(shown[b].key[i]))
+            if (shown[b].key[i] != KEY_NONE && !shown[b].ic[i])
                 rt_log("prompts: no icon for key %s; the %s prompt is drawn without it", key_icon_name(shown[b].key[i]),
                        button_names[b]);
-    for (size_t l = 0; ok && l < sizeof layouts / sizeof layouts[0]; l++) {
-        snprintf(path, sizeof path, "%s/keys/%s", prompts_dir, layouts[l].path);
-        uint8_t *blob = redraw_file(path, layouts[l].redraw, &size);
-        if (!blob) {
-            rt_log("prompts: %s missing or not the expected layout; the default keys' prompts", path);
-            ok = 0;
-            break;
-        }
-        snprintf(path, sizeof path, "%s/%s", out_dir, layouts[l].path);
-        char dir[1400];
-        snprintf(dir, sizeof dir, "%s", path);
-        char *sep = plat_last_sep(dir);
-        if (sep) *sep = 0;
-        plat_file_mkdir_p(dir);
-        ok = plat_file_write(path, blob, (size_t)size);
-        free(blob);
-        if (!ok) rt_log("prompts: cannot write %s; the default keys' prompts", path);
+    int ok = draw_set(prompts_dir, out_dir, why);
+    bank_free();
+    return ok;
+}
+
+// ---- the gamepad sets for the controller buttons bound (prompts_keys.h prompts_pad_draw)
+//
+// The same drawing as the keyboard's, from the same bank: each Switch button shows the icon of the first gamepad input
+// the layout's table binds to it (xc2_prompts.py PAD and FACE give the icon of each input), so a face button moved to
+// a shoulder shows the shoulder on the battle palette too. The sticks, the D-pad as a whole, Home and Capture are not
+// bindable and keep the set's icons.
+
+enum { KIT_XBOX, KIT_PLAYSTATION, KIT_COUNT };
+
+// The icon of each gamepad input (PAD_*) in each kit; NULL for an input the kit has no icon for (the paddles).
+static const char *const pad_icon_names[KIT_COUNT][PAD_COUNT] = {
+    [KIT_XBOX] = {[PAD_SOUTH] = "xbox_button_a", [PAD_EAST] = "xbox_button_b", [PAD_WEST] = "xbox_button_x",
+                  [PAD_NORTH] = "xbox_button_y", [PAD_LSTICK] = "xbox_ls", [PAD_RSTICK] = "xbox_rs",
+                  [PAD_L] = "xbox_lb", [PAD_R] = "xbox_rb", [PAD_START] = "xbox_button_menu",
+                  [PAD_BACK] = "xbox_button_view", [PAD_DPAD_LEFT] = "xbox_dpad_left", [PAD_DPAD_UP] = "xbox_dpad_up",
+                  [PAD_DPAD_RIGHT] = "xbox_dpad_right", [PAD_DPAD_DOWN] = "xbox_dpad_down", [PAD_ZL] = "xbox_lt",
+                  [PAD_ZR] = "xbox_rt"},
+    [KIT_PLAYSTATION] = {[PAD_SOUTH] = "playstation_button_cross", [PAD_EAST] = "playstation_button_circle",
+                         [PAD_WEST] = "playstation_button_square", [PAD_NORTH] = "playstation_button_triangle",
+                         [PAD_LSTICK] = "playstation_button_l3", [PAD_RSTICK] = "playstation_button_r3",
+                         [PAD_L] = "playstation_trigger_l1", [PAD_R] = "playstation_trigger_r1",
+                         [PAD_START] = "playstation5_button_options", [PAD_BACK] = "playstation5_button_create",
+                         [PAD_DPAD_LEFT] = "playstation_dpad_left", [PAD_DPAD_UP] = "playstation_dpad_up",
+                         [PAD_DPAD_RIGHT] = "playstation_dpad_right", [PAD_DPAD_DOWN] = "playstation_dpad_down",
+                         [PAD_ZL] = "playstation_trigger_l2", [PAD_ZR] = "playstation_trigger_r2"},
+};
+
+// The prompts no binding moves: (button, icon) per kit (xc2_prompts.py PAD); NULL keeps the game's.
+static const struct { int button; const char *name[KIT_COUNT]; } pad_fixed[] = {
+    {BT_LSTICK, {"xbox_stick_l", "playstation_stick_l"}},
+    {BT_RSTICK, {"xbox_stick_r", "playstation_stick_r"}},
+    {BT_DPAD, {"xbox_dpad", "playstation_dpad"}},
+    {BT_VERTICAL, {"xbox_dpad_vertical", "playstation_dpad_vertical"}},
+    {BT_HORIZONTAL, {"xbox_dpad_horizontal", "playstation_dpad_horizontal"}},
+    {BT_HOME, {"xbox_guide", NULL}},
+    {BT_CAPTURE, {"xbox_button_share", "playstation4_button_share"}},
+};
+
+// The face buttons' colours (xc2_prompts.py BRAND).
+static const struct { const char *name; Rgba c; } brands[] = {
+    {"xbox_button_a", {76, 160, 36, 255}},          {"xbox_button_b", {214, 52, 52, 255}},
+    {"xbox_button_x", {34, 112, 222, 255}},         {"xbox_button_y", {214, 160, 0, 255}},
+    {"playstation_button_cross", {72, 120, 222, 255}},  {"playstation_button_circle", {222, 60, 72, 255}},
+    {"playstation_button_square", {206, 96, 176, 255}}, {"playstation_button_triangle", {36, 168, 140, 255}},
+};
+
+static void shown_pad_icon(Shown *s, const char *name) {
+    s->ic[0] = name ? bank_find(name) : NULL;
+    for (size_t k = 0; name && k < sizeof brands / sizeof brands[0]; k++)
+        if (!strcmp(brands[k].name, name)) s->brand = brands[k].c, s->branded = 1;
+}
+
+// The first gamepad input m binds to each single button in layout, PAD_NONE for none (key[0] of each prompt).
+static void shown_pads(const InputMap *m, int layout, Shown out[BT_COUNT]) {
+    memset(out, 0, sizeof(Shown) * BT_COUNT);
+    for (int b = 0; b <= BT_RIGHT; b++) {
+        uint8_t pads[INPUT_PAD_BINDING_MAX];
+        int n = input_map_pads_of(m, single_actions[b], layout, pads, INPUT_PAD_BINDING_MAX);
+        out[b].n = 1;
+        out[b].key[0] = PAD_NONE;
+        for (int i = 0; i < n && out[b].key[0] == PAD_NONE; i++)
+            if (pads[i] < PAD_LPADDLE1) out[b].key[0] = pads[i];   // the paddles have no icon of their own
     }
+}
+
+// The icons of shown for kit, once the bank is loaded; a button with no input that has an icon shows its default's.
+static void shown_pads_resolve(int kit, const Shown defaults[BT_COUNT]) {
+    for (int b = 0; b <= BT_RIGHT; b++) {
+        int pad = shown[b].key[0] != PAD_NONE ? shown[b].key[0] : defaults[b].key[0];
+        shown_pad_icon(&shown[b], pad > PAD_NONE && pad < PAD_COUNT ? pad_icon_names[kit][pad] : NULL);
+    }
+    for (size_t f = 0; f < sizeof pad_fixed / sizeof pad_fixed[0]; f++) {
+        Shown *s = &shown[pad_fixed[f].button];
+        s->n = 1;
+        shown_pad_icon(s, pad_fixed[f].name[kit]);
+    }
+}
+
+int prompts_pad_draw(const char *prompts_dir, const char *kit_name, int layout, const char *out_dir) {
+    int kit = !strcmp(kit_name, "playstation") ? KIT_PLAYSTATION : KIT_XBOX;
+    InputMap *m = malloc(sizeof *m);
+    if (!m) rt_fatal("prompts_keys: out of memory");
+    input_map_load(m);
+    Shown defaults[BT_COUNT];
+    shown_pads(input_map_defaults(), layout, defaults);
+    shown_pads(m, layout, shown);
+    free(m);
+    if (same_shown(defaults, shown, BT_COUNT)) return 0;
+    char why[96];
+    snprintf(why, sizeof why, "the %s prompts of the layout's default buttons", kit_name);
+    if (!bank_open(prompts_dir, why)) return 0;
+    // A setup from before the pad icons joined the bank has the keyboard's alone: every pad button would find no icon
+    // and keep the game's Switch art, so the set's own default buttons are the better picture.
+    if (!bank_find(pad_icon_names[kit][PAD_SOUTH])) {
+        rt_log("prompts: %s/keys/keys.bin has no %s icons (a setup before redrawn controller prompts: run it again); %s",
+               prompts_dir, kit_name, why);
+        bank_free();
+        return 0;
+    }
+    shown_pads_resolve(kit, defaults);
+    int ok = draw_set(prompts_dir, out_dir, why);
     bank_free();
     return ok;
 }

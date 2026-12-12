@@ -83,9 +83,11 @@ static const char *text_folder(const char *code) {
     return NULL;
 }
 
-// Whether an enabled mod brings the text of code: a bdat/<folder> folder in its base RomFS, which the game reads for a
-// language its archive lacks. Translation mods for the western Switch release ship Japanese this way (bdat/jp), and a
-// console, which does not filter the languages, runs them once set to Japanese.
+// Whether an enabled mod brings the text of code: a bdat/<folder> folder in its base RomFS or under an installed add-on
+// content title (the game asks every pack for its text files first), which the game reads for a language its archive
+// lacks.
+// Translation mods for the western Switch release ship Japanese this way (bdat/jp), and a console, which does not
+// filter the languages, runs them once set to Japanese.
 static int mod_has_text(const char *code) {
     static const char *const folders[] = {"jp", "gb", "fr", "ge", "it", "sp", "cn", "kr", "tw"};
     static volatile int8_t seen[sizeof folders / sizeof *folders];   // 0 not looked, 1 no, 2 yes: mods are fixed at start
@@ -99,8 +101,13 @@ static int mod_has_text(const char *code) {
     for (int i = 0; i < mods_count() && !has; i++) {
         const ModInfo *m = mods_at(i);
         char dir[2200];
-        if (!m || !m->romfs[0] || !mods_started(i)) continue;
-        has = snprintf(dir, sizeof dir, "%s/bdat/%s", m->romfs, folder) < (int)sizeof dir && plat_dir_exists(dir);
+        if (!m || !mods_started(i)) continue;
+        for (int k = -1; k < m->naoc && !has; k++) {
+            if (k >= 0 && !mods_pack_searched(m->aoc[k].index)) continue;   // the game never asks that pack
+            const char *root = k < 0 ? m->romfs : m->aoc[k].root;
+            has = *root && snprintf(dir, sizeof dir, "%s/bdat/%s", root, folder) < (int)sizeof dir &&
+                  plat_dir_exists(dir);
+        }
     }
     if (has) rt_log("oe: an enabled mod brings the game's %s text (bdat/%s)", code, folder);
     seen[k] = (int8_t)(has ? 2 : 1);
@@ -1067,12 +1074,14 @@ static const char languages[][8] = {"ja", "en-US", "fr", "de", "it", "es", "zh-C
 #define NLANG ((int)(sizeof languages / sizeof *languages))
 
 // Whether this install offers code to the game: the game's own table has it, spelled the same way (game_codes, so
-// zh-Hans, zh-Hant and pt-BR are out, and so are nl, pt and ru, which no release has), and the installed files have
-// its text. The game builds its list of languages from the codes it is offered and matches each one against its own
-// table, so a code whose folder is missing would leave the game on a black screen (GitHub issue 107).
+// zh-Hans, zh-Hant and pt-BR are out, and so are nl, pt and ru, which no release has). The installed text does not
+// narrow the list, as it does not on a console: the game also reads this list for its voice language, and the
+// Japanese voices of add-on content 99 on the Americas and Europe release, which has no Japanese text, play only when
+// ja is in it (GitHub issue 235). The language the game runs its text in is GetDesiredLanguage (ov_language), which
+// keeps to the installed text, so a missing text folder is never chosen (GitHub issue 107).
 static int offered(const char *code) {
     const char *g = game_code(code);
-    return g && !strcmp(g, code) && ov_language_shipped(code);
+    return g && !strcmp(g, code);
 }
 
 // The codes this install offers, in languages order. When out is not NULL, up to max of them are written there, 8 bytes

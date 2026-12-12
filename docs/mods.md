@@ -14,7 +14,12 @@ XC2 Recomp loads the same mods as Switch emulators and Atmosphere: replaced game
    | `romfs\`, `exefs\`, `cheats\` | yuzu and Ryujinx mods (`load\<title id>\<mod>\` on the emulator) |
    | `atmosphere\contents\<title id>\romfs\` (also `exefs\`, `cheats\`) | mods for a Switch SD card |
    | `contents\<title id>\romfs\` or `<title id>\romfs\` | SD card mods unpacked one or two levels down |
+   | `<title id>\<mod name>\romfs\` | yuzu and Ryujinx mods for an add-on content title, as their `load` folder holds them |
    | `atmosphere\exefs_patches\<name>\*.ips` | Atmosphere IPS patches |
+
+   A mod's title id folder can also go straight into `mods`, named as it is: `mods\0100E95004039002\romfs\...` (or
+   `mods\0100E95004039002\<mod name>\romfs\...`) is a mod for add-on content pack 2. Archives often hold only that
+   folder, with instructions to copy it into `atmosphere\contents`.
 
 3. Start the game. The Mods tab lists each folder, its switch and what it changes.
 
@@ -35,7 +40,15 @@ On the Mods tab:
 
 - A, a click, or left / right turns a mod on or off.
 - The top face button or Ctrl+Up moves a mod up. The left face button or Ctrl+Down moves it down.
-- If two mods change the same file, the higher one wins.
+- If two mods change the same file, the higher one wins. That holds even when the two mods put the file under
+  different add-on content titles (`0100E95004039001` and `...9002`) or one of them in a bare `romfs\` folder. A
+  Switch and the emulators decide such a pair by the pack number instead, which the player cannot change. The lower
+  mod's row on the tab says how many of its files higher mods override, and names the first of them; the log has a
+  line for each.
+- The same goes for code: where two mods' code patches (`.ips`, `.pchtxt`) change the same instruction, the higher
+  mod's runs there, and the log says `mods: code at main+<offset>: <mod>'s patch runs, <other>'s does not`. Each mod's
+  other instructions run as before. A mod whose patch only works as a whole may break where it loses an instruction:
+  turn one of the two off. A code cheat that changes the instruction still goes first while it is on.
 - Changes take effect the next time you start the game.
 
 The menu saves the list to `xc2.ini`:
@@ -67,14 +80,21 @@ mods\
 ```
 
 When the game asks pack 1 for `bdat/common.bdat`, it gets this file. A Switch and the emulators behave the same way, so
-mods made for them work without changes.
+mods made for them work without changes. The port answers whichever pack the game asks first with the file of the
+highest mod that has it, under any installed pack, so the Mods tab's order decides between mods and every mod's file
+goes before the game's own.
 
-Such a mod needs that pack installed: without it the game never asks the pack, as on a Switch. The one exception is a
+Such a mod needs that pack installed: without it the game never asks the pack, as on a Switch, and the log says
+`mods: <mod>: its files for add-on content pack N are not used, but for button prompt files: the pack is not installed`. The one exception is a
 file of the button prompts (the `menu\image` layouts and the `bdat` text the setup lists in `prompts\manifest.tsv`).
 With no add-on content installed the port gives the game an empty pack of its own, numbered 98, to deliver the Xbox,
 PlayStation and keyboard prompts. It unlocks nothing, and the log shows it as `aoc: 0 add-on content present, and the
-port's empty pack for the button prompts`. A mod's copy of one of those files, under any pack's title, replaces the
-port's. Do not make a mod for title `0100E95004039062`: that number is the port's.
+port's empty pack for the button prompts`. A mod's copy of one of those files, under any pack's title or in its base
+`romfs\` folder, replaces the port's: a translation of `bdat\gb\common_ms.bdat` under pack 2, for example. Do not make
+a mod for title `0100E95004039062`: that number is the port's.
+
+The game mounts pack 5 (`0100E95004039005`) but never asks it for an archived file, so a mod's files under that title
+are not used either; the log says `... are not used: the game does not look for files in that pack`.
 
 A mod's base `romfs\` folder works for files the game opens directly:
 
@@ -83,13 +103,17 @@ A mod's base `romfs\` folder works for files the game opens directly:
 - movies: `stream\movie\*.webm`
 - a full replacement of `bf2.arh` and `bf2.ard`
 
+Some mods are made to go under any installed add-on content title ("extract to `atmosphere\contents\{DLC_ID}\romfs`")
+and ship only a `romfs\` folder: name translations and button prompt sets, for example. Put such a folder in as it is,
+`mods\<mod>\romfs\`: when the game asks the packs for a file, the port gives it the mod's base `romfs\` copy, as the
+pack's title folder would, by the same order as every other mod's file. The port's own empty pack (98) takes
+these files only where it serves the button prompts, so with no add-on content installed such a mod still needs a pack,
+as on a Switch.
+
 A translation mod may bring the text of a language the installed game lacks, as `romfs\bdat\<folder>\` (`jp` for
 Japanese; the western release has none), and ask you to set the game to that language. The port offers a language only
 when the game files or an enabled mod have its text, so such a mod makes the language available: choose it in the menu
 or set `lang` in `xc2.ini` (`ja` for Japanese). The log then says `oe: an enabled mod brings the game's ja text`.
-
-The game never asks for something like `romfs\bdat\common.bdat` under the base title, so a file there does nothing. The
-emulators behave the same.
 
 A pack's mod files load only if you installed that pack. The setup installs every pack you give it. Upper and lower case
 in paths do not matter.
@@ -240,7 +264,10 @@ To find the log, open the Advanced tab and choose **Open log folder**. At start 
 | `... ExeFS patches could not be built` | `mods_build` is off, or the lines after `modcode:` say why |
 | `... its ExeFS patches are for another game version` | the patch is not for 3.0.1 |
 | `... has a code module (subsdk or main), not supported` | the mod needs a code plugin the port cannot load |
-| `mods: <name>: N add-on content files (...), M overridden by <other>` | a higher mod replaces M of these files |
+| `mods: <name>: N add-on content files (...), M overridden by <other>` | a higher mod replaces M of these files, under any pack |
+| `mods: code at main+<offset>: <mod>'s patch runs, <other>'s does not` | two mods change one instruction; the higher one's runs |
+| `mods: <name>: its files for add-on content pack N are not used` | install that pack, or move the files under an installed pack's title |
+| `mods: <name>: left out <folder>` | a title id folder holds several emulator mod folders: put each into `mods` on its own |
 | `cheats: ... N not built` | code cheats that could not be built |
 | `modcode: ... exit code N` | the compile of new or changed code ran; the lines after it are its output |
 | `modcode: N functions and M patch sets of mods loaded, K functions in use` | the game runs these functions of your mods in place of its own |

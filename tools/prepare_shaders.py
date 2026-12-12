@@ -42,7 +42,10 @@ sys.path.insert(0, str(ROOT / 'tools'))
 import shader_list  # noqa: E402
 from shader_census import inventory  # noqa: E402
 
-STAGES = {'vs': 0, 'ps': 4, 'cs': 5}                       # runtime/gfx.h GFX_STAGE_*
+STAGES = {'vs': 0, 'gs': 3, 'ps': 4, 'cs': 5}              # runtime/gfx.h GFX_STAGE_*
+# runtime/gfx.h GFX_TOPO_POINTS: a geometry stage is prepared for point input, the only primitive XC2 draws with one
+# (its depth of field; vk_exec_draw.c gs_topology)
+TOPO_POINTS = 1
 TEX = [None, '1d', '1darray', 'buffer', '2d', '2darray', '2dms', '2dmsarray', '3d', 'cube', 'cubearray']
 FMT = [None, 'R8Unorm', 'R8Snorm', 'R8Uint', 'R8Sint', 'R16Float', 'R16Unorm', 'R16Snorm', 'R16Uint', 'R16Sint',
        'R32Float', 'R32Uint', 'R32Sint', 'R8G8Unorm', 'R8G8Snorm', 'R8G8Uint', 'R8G8Sint', 'R16G16Float', 'R16G16Unorm',
@@ -110,8 +113,10 @@ def answers(deps, stage, control):
     local = [0, 0, 0]   # vk_exec_draw.c answers_for: zero for graphics stages (they are in the input id)
     if stage == 5:      # compute: the control section's local size, 0 read as 1
         local = [v or 1 for v in struct.unpack_from('<III', control, 0x748)]
-    # local size, shared bytes, depth/dither flags, then the alpha test: function (0: none), a zero byte, reference
-    packed = bytes(tex + img + fmt + attr + fout) + struct.pack('<HHHIBBBf', *local, 0, 0, 0, 0, 0.0)
+    # local size, shared bytes, depth/dither flags, the alpha function (0: none), the geometry input topology (0 for
+    # other stages), the alpha reference
+    topology = TOPO_POINTS if stage == STAGES['gs'] else 0
+    packed = bytes(tex + img + fmt + attr + fout) + struct.pack('<HHHIBBBf', *local, 0, 0, 0, topology, 0.0)
     assert len(packed) == ANS_PACKED
     return packed
 

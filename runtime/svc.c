@@ -4,6 +4,7 @@
 // synchronization SVCs (kernel.c), IPC (ipc.c), memory (memory.c), Break, OutputDebugString, GetInfo and ExitProcess. The 21 SVCs
 // XCX has but never reaches on MNG's boot path stop with a named fatal, the caller and the guest backtrace.
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "fs.h"
@@ -19,11 +20,36 @@
 #define PERM_RW 3u
 #define PROGRAM_ID rt_title_id   // the release's application id (host.h)
 
-static uint64_t g_svcs;
+// SVCs are counted per thread in a fixed cell table (the count_call pattern in hostfn.c, summed by
+// hostfn_calls there): one shared counter moved its cache line between cores on every SVC. Cells are
+// claimed once per thread and never freed (the sum stays exact after threads exit, as kernel_probe
+// relies on); threads past the table fold into one overflow counter, so memory and the rt_stats scan
+// stay bounded however many threads the process creates over its lifetime.
+#define SVC_CELL_MAX 1024
+typedef struct SvcCell { uint64_t n; char pad[56]; } SvcCell;   // one cell per cache line
+static SvcCell svc_cells[SVC_CELL_MAX];
+static uint64_t svc_overflow;
+static int svc_next;   // claimed slots (atomic)
+static _Thread_local int my_svc_slot = -1;
+
+static void svc_count(void) {
+    int i = my_svc_slot;
+    if (__builtin_expect(i < 0, 0)) {
+        i = __atomic_fetch_add(&svc_next, 1, __ATOMIC_RELAXED);
+        my_svc_slot = i;
+    }
+    if (i < SVC_CELL_MAX) __atomic_store_n(&svc_cells[i].n, __atomic_load_n(&svc_cells[i].n, __ATOMIC_RELAXED) + 1, __ATOMIC_RELAXED);
+    else __atomic_fetch_add(&svc_overflow, 1, __ATOMIC_RELAXED);
+}
+
 void (*volatile svc_test_exit_hook)(unsigned code);
 
 RtStats rt_stats(void) {
-    return (RtStats){__atomic_load_n(&g_svcs, __ATOMIC_RELAXED), kern_threads_created(), hostfn_calls()};
+    uint64_t n = __atomic_load_n(&svc_overflow, __ATOMIC_RELAXED);
+    int used = __atomic_load_n(&svc_next, __ATOMIC_RELAXED);
+    if (used > SVC_CELL_MAX) used = SVC_CELL_MAX;
+    for (int i = 0; i < used; i++) n += __atomic_load_n(&svc_cells[i].n, __ATOMIC_RELAXED);
+    return (RtStats){n, kern_threads_created(), hostfn_calls()};
 }
 
 static int readable(uint64_t a, uint64_t n) { return plat_mem_readable(a, n); }
@@ -136,7 +162,7 @@ static void get_info(Cpu *c, uint64_t pc) {
 static void svc_body(Cpu *c, uint32_t imm, uint64_t pc);
 
 void rt_svc(Cpu *c, uint32_t imm, uint64_t pc) {
-    kern_checkpoint();
+    if (__builtin_expect(c->thread && kern_preempt_pending(c->thread), 0)) kern_checkpoint();   // the checkpoint no-ops without a pending preempt; rt_dispatch (dispatch.c) gates the same way
     if (__builtin_expect(!kern_host_track || !c->thread, 1)) {
         svc_body(c, imm, pc);
         return;
@@ -151,7 +177,7 @@ void rt_svc(Cpu *c, uint32_t imm, uint64_t pc) {
 }
 
 static void svc_body(Cpu *c, uint32_t imm, uint64_t pc) {
-    __atomic_fetch_add(&g_svcs, 1, __ATOMIC_RELAXED);
+    svc_count();
     if (rt_trace & RT_TRACE_SVC) {
         char at[160];
         rt_log("svc %#x at %s x0=%#llx x1=%#llx x2=%#llx x3=%#llx", imm, ldr_describe(pc, at, sizeof at),

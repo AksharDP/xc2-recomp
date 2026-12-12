@@ -57,6 +57,21 @@ class TableTest(unittest.TestCase):
                                                 'main'), [0x200])
         self.assertEqual(mod_code.changed_sites(base, self.table(BASE.replace('310', '320')), 'main'), [0x310, 0x320])
 
+    def test_sites_two_mods_patch_are_contested_and_cheats_are_not_ranked(self):
+        new = self.table(BASE + 'set cheat_1 C 0\nset mod_a A 0\nset mod_b B 0\n'
+                                'site cheat_1 main 100 d503201f 52800060\n'
+                                'site mod_a main 100 d503201f 52800020\nsite mod_b main 100 d503201f 52800040\n'
+                                'site mod_a main 400 d503201f 52800020\nsite cheat_1 main 500 d503201f 52800060\n'
+                                'site mod_b main 500 d503201f 52800040\n')
+        # xc2a, xc2b, cheat_1, mod_a, mod_b: only main+0x100 has two mods' sets; a cheat beside one mod is no contest
+        self.assertEqual(mod_code.contested_sites(new), [('main', 0x100, [3, 4])])
+
+    def test_the_library_lists_its_contested_sites(self):
+        text = mod_code.main_text('key', 2, [], [], [('main', 0x100, [3, 4])])
+        self.assertIn('pick_sets_0[] = {3, 4}', text)
+        self.assertIn('{"main", 0x100, pick_sets_0, 2}', text)
+        self.assertIn('&mod_rt, picks, 1}', text)
+
     def test_the_builds_sets_keep_their_numbers(self):
         base = self.table(BASE)
         # the mods' sets come first here, and a set the build has is gone
@@ -64,6 +79,39 @@ class TableTest(unittest.TestCase):
         numbers, added = mod_code.number_sets(base, new)
         self.assertEqual(numbers, [2, 1, 3])
         self.assertEqual([s[0] for s in added], ['mod_2', 'mod_1'])
+
+
+class PickLiftTest(unittest.TestCase):
+    """lift on a module of its own (tests/exefs_patches_test.py's jump table module, as tests/lift_cache_test.py makes
+    it): where two mods patch one instruction, each tests the site's pick byte, a cheat keeps its switch."""
+
+    def test_two_mods_at_one_site_test_the_pick(self):
+        import struct
+        sys.path.insert(0, str(ROOT / 'tests'))
+        from exefs_patches_test import JT_DATA, JT_RO, JT_TEXT, MOV_W8_100, MOV_W8_200, RET, nso
+        from layout import layout
+        g = len(JT_TEXT)
+        h = g + 8
+        text = JT_TEXT + struct.pack('<5I', 0x94000000 | (((h - g) >> 2) & 0x3FFFFFF), RET, MOV_W8_100,
+                                     0x94000000 | (((g - h - 4) >> 2) & 0x3FFFFFF), RET)
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (tmp / 'exefs').mkdir()
+        (tmp / 'exefs' / 'main').write_bytes(nso(text, JT_RO, JT_DATA))
+        mods = layout(tmp / 'exefs')
+        site = f'main {h:x} {MOV_W8_100:08x}'
+        (tmp / 'base.txt').write_text('set xc2a XC2_A 0\n')
+        (tmp / 'new.txt').write_text(f'set xc2a XC2_A 0\nset cheat_1 C 0\nset mod_a A 0\nset mod_b B 0\n'
+                                     f'site cheat_1 {site} 52800008\nsite mod_a {site} {MOV_W8_200:08x}\n'
+                                     f'site mod_b {site} 52806008\n')
+        base, new = patches.load(tmp / 'base.txt', mods), patches.load(tmp / 'new.txt', mods)
+        parts, added, _, picks = mod_code.lift(SimpleNamespace(exefs=tmp / 'exefs'), base, new, mods)
+        self.assertEqual(picks, [('main', h, [2, 3])])   # switch numbers: xc2a 0, cheat_1 1, mod_a 2, mod_b 3
+        c = '\n'.join(text for p in parts for _, text, _ in p.fns)
+        self.assertIn('if (rt_patch_on[1])', c)          # the cheat, first in the file, keeps its switch
+        self.assertIn('if (rt_patch_pick[0] == 1)', c)   # mod_a
+        self.assertIn('if (rt_patch_pick[0] == 2)', c)   # mod_b
+        self.assertNotIn('rt_patch_on[2]', c)
+        self.assertIn('#define rt_patch_pick (mod_rt.patch_pick)', parts[0].text())
 
 
 class PartTest(unittest.TestCase):

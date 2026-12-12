@@ -554,7 +554,9 @@ static void flush_luts(VkExec *ex, int n) {
     nluts = 0;
 }
 
-static int nvn_stage(int gfx_stage) { return gfx_stage == GFX_STAGE_VS ? 0 : gfx_stage == GFX_STAGE_FS ? 1 : 5; }
+static int nvn_stage(int gfx_stage) {
+    return gfx_stage == GFX_STAGE_VS ? 0 : gfx_stage == GFX_STAGE_FS ? 1 : gfx_stage == GFX_STAGE_GS ? 2 : 5;
+}
 
 static const char *decl_type(uint16_t t, char tmp[24]) {
     static const char *base[] = {"?", "1D", "buffer", "2D", "3D", "cube"};
@@ -576,7 +578,7 @@ static uint64_t handle_of(const VkExec *ex, int st, int slot, int img) {
 
 // The textures, images and samplers of info's bindings; 3D textures are queued for a copy.
 static void describe_bindings(Str *b, const VkExec *ex, const VkPipeInfo *info) {
-    static const char *stn[6] = {"vs", "fs", "?", "?", "?", "cs"};
+    static const char *stn[6] = {"vs", "fs", "gs", "?", "?", "cs"};
     for (uint32_t i = 0; i < info->n_bindings; i++) {
         const VkPipeBinding *bd = &info->bindings[i];
         const GfxShaderRes *r = bd->res;
@@ -768,13 +770,16 @@ void vk_dump_draw(VkExec *ex, const VkPipeState *s, VkPipeline p, const VkPipeIn
         goto out;
     }
     Str b = {0};
-    sp(&b, "vs %016llx fs %016llx prog %llu prim %d\n", (unsigned long long)shader_hash(s->vs),
+    sp(&b, "vs %016llx fs %016llx prog %llu prim %d", (unsigned long long)shader_hash(s->vs),
        (unsigned long long)shader_hash(s->fs), (unsigned long long)(ex->prog ? ex->prog->serial : 0), s->prim);
+    if (s->gs) sp(&b, " gs %016llx", (unsigned long long)shader_hash(s->gs));
+    sp(&b, "\n");
     sp(&b, "    fixed: depth range %g..%g, vp0 %g,%g %gx%g%s, minus_w %d clamp %d, depth test %d write %d func %d, "
-           "offset en %#x factor %g units %g clamp %g\n",
+           "offset en %#x factor %g units %g clamp %g, point size %g%s\n",
        ex->depth_range[0], ex->depth_range[1], ex->vp[0][0], ex->vp[0][1], ex->vp[0][2], ex->vp[0][3],
        ex->has_vp ? "" : " (unset)", s->depth_minus_w, s->depth_clamp, (int)s->ds.dt, (int)s->ds.dw, (int)s->ds.df,
-       (unsigned)s->poly.offset_en, ex->poly_offset.factor, ex->poly_offset.units, ex->poly_offset.clamp);
+       (unsigned)s->poly.offset_en, ex->poly_offset.factor, ex->poly_offset.units, ex->poly_offset.clamp,
+       ex->point_size, ex->point_size > 0 ? "" : " (unset: 1)");
     // The scissor as the draw sees it: a sprite that is clipped by it shows a rectangle.
     if (ex->has_scissor) sp(&b, "    scissor %d,%d %dx%d\n", (int)ex->scissor.x, (int)ex->scissor.y, (int)ex->scissor.w, (int)ex->scissor.h);
     else sp(&b, "    scissor none\n");

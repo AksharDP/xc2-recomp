@@ -15,6 +15,7 @@
 
 #include "cfg.h"
 #include "cheats.h"
+#include "dbgcon.h"
 #include "fnhook.h"
 #include "modcode.h"
 #include "fs.h"
@@ -235,8 +236,9 @@ static void series_shot(const tex_t *t, uint64_t n) {
     free(px);
 }
 
-// XC2_HANG_DUMP=<seconds>: when no frame was presented for that long, kern_hang_dump logs every guest thread's wait
-// and call chain, once per stall. Started by the first present, so loading before it does not count.
+// XC2_HANG_DUMP=<seconds> (default 30, 0 off): when no frame was presented for that long, crash_hang_report logs
+// every guest thread's wait and call chain and writes them to logs/hang-<time>.txt with the log's last lines, once per
+// stall. Started by the first present, so loading before it does not count.
 // XC2_STATE_DUMP=<seconds>: the same dump three times, that long after the first present and 0.3 s apart, stall or
 // not (what the threads wait for in a frame that runs slow).
 static volatile int64_t g_last_present_ms;
@@ -257,8 +259,7 @@ static void hang_watch(void *arg) {
         int64_t last = plat_cas64(&g_last_present_ms, 0, 0), now = (int64_t)plat_now_ms();
         if (now - last < limit || last == dumped) continue;
         dumped = last;
-        rt_log("hang: no frame presented for %lld s", (long long)((now - last) / 1000));
-        kern_hang_dump();
+        crash_hang_report((now - last) / 1000);
     }
 }
 
@@ -267,7 +268,7 @@ static void hang_note_present(void) {
     plat_xchg64(&g_last_present_ms, (int64_t)plat_now_ms());
     if (started || plat_xchg32(&started, 1)) return;
     const char *e = cfg_get("XC2_HANG_DUMP");
-    long s = e ? strtol(e, NULL, 10) : 0;
+    long s = e && *e ? strtol(e, NULL, 10) : 30;
     if (s > 0) plat_thread_detach(plat_thread_new(hang_watch, (void *)(uintptr_t)s, "hang_watch"));
     e = cfg_get("XC2_STATE_DUMP");
     s = e ? strtol(e, NULL, 10) : 0;
@@ -277,22 +278,31 @@ static void hang_note_present(void) {
     if (s > 0) kern_pc_sample_start((uint32_t)s);
 }
 
-// A --seconds run ends at the first present after the world clock (game time since the save's first frame,
+// A --seconds run ends at the first present after the world clock (game time since the first present,
 // frame_step_world_us) passed S seconds, so a run covers the same game time at any frame rate; any other frame is
 // counted by the back end only.
 void rt_frame_presented(const tex_t *t, uint64_t n) {
     const RtConfig *cfg = rt_config();
     hang_note_present();
+    crash_note_frame(n);
     series_shot(t, n);
+    char shot[PLAT_PATH_MAX];
+    if (dbgcon_frame(n, shot, sizeof shot)) {   // the debug console's shot command; save_shot stops on other formats
+        int fmt = t->d.format;
+        if (fmt == NVN_FORMAT_BGRA8 || fmt == NVN_FORMAT_BGRA8_SRGB || fmt == NVN_FORMAT_RGBA8 || fmt == NVN_FORMAT_RGBA8_SRGB)
+            save_shot(t, shot);
+        else
+            rt_log("debug console: no shot, the presented texture has NVN format %#x", fmt);
+    }
     int64_t w = cfg->seconds ? frame_step_world_us() : -1;
     if (w < 0 || (double)w < cfg->seconds * 1e6) return;
     if (cfg->shot) save_shot(t, cfg->shot);
     GfxStats g = gfx_stats();
     rt_logf("boot: frames %llu presented (nvn calls %llu, distinct %llu, unimplemented %llu, validation errors %llu, "
-           "shader failures %llu, draws skipped %llu)\n", (unsigned long long)g.frames,
+           "shader failures %llu, draws skipped %llu, culled %llu)\n", (unsigned long long)g.frames,
            (unsigned long long)g.nvn_calls, (unsigned long long)g.nvn_distinct, (unsigned long long)g.unimplemented,
            (unsigned long long)g.validation_errors, (unsigned long long)g.shader_failures,
-           (unsigned long long)g.draws_skipped);
+           (unsigned long long)g.draws_skipped, (unsigned long long)g.draws_culled);
     stats_line();
     fflush(stdout);
     fflush(stderr);
@@ -341,6 +351,8 @@ void rt_boot(void) {
     mods_exefs_switch();   // after the patch sets' settings: an enabled mod's ExeFS patches on
     cheats_init();         // a cheat's set follows its setting
     modcode_hook();
+    dbgcon_init();   // XC2_DEBUG_CONSOLE: its hook
+    jiggle_guard_init();
     int sites = fnhook_install();   // every hook is named; no guest thread runs yet
     if (sites) rt_log("fnhook: %d sites written", sites);
     frame_step_init();

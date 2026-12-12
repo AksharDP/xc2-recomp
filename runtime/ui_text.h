@@ -41,9 +41,13 @@ typedef enum {
     UI_MENU_UPSCALER, UI_MENU_UPSCALER_DESC, UI_MENU_UPSCALER_FSR, UI_MENU_UPSCALER_BILINEAR,
     UI_MENU_PICTURE_FIT, UI_MENU_PICTURE_FIT_DESC, UI_MENU_PICTURE_FIT_KEEP, UI_MENU_PICTURE_FIT_STRETCH,
     UI_MENU_SHARPNESS, UI_MENU_SHARPNESS_DESC,
+    UI_MENU_GAME_TAA, UI_MENU_GAME_TAA_DESC,
+    UI_MENU_NO_GAME_SHARPEN, UI_MENU_NO_GAME_SHARPEN_DESC,
+    UI_MENU_AA, UI_MENU_AA_DESC, UI_MENU_AA_OFF, UI_MENU_AA_FXAA, UI_MENU_AA_SMAA,
     UI_MENU_FSR3, UI_MENU_FSR3_DESC,
     UI_MENU_FSR_VERSION, UI_MENU_FSR_VERSION_DESC,
     UI_MENU_FSR_VERSION_AUTO, UI_MENU_FSR_VERSION_4, UI_MENU_FSR_VERSION_3,
+    UI_MENU_FSR_SHARPNESS, UI_MENU_FSR_SHARPNESS_DESC,
     UI_MENU_FRAME_GEN, UI_MENU_FRAME_GEN_DESC,
     UI_MENU_FRAME_GEN_NEEDS_FSR,
     UI_MENU_FSR_CHECKING,     // until it is known what loads on this machine
@@ -204,7 +208,7 @@ typedef enum {
     UI_MENU_OV_FMT_FSR,       // "AMD FSR 1, sharpness %d%%"
     UI_MENU_OV_SCALE_NONE, UI_MENU_OV_SCALE_BILINEAR,
     UI_MENU_OV_FMT_UPSCALER,  // "AMD FSR %s": the provider version that ran
-    UI_MENU_OV_UPSCALE_GAME, UI_MENU_OV_UPSCALE_NO_FSR, UI_MENU_OV_UPSCALE_IDLE,   // the game's own, and why
+    UI_MENU_OV_UPSCALE_GAME, UI_MENU_OV_UPSCALE_NO_TAA, UI_MENU_OV_UPSCALE_NO_FSR, UI_MENU_OV_UPSCALE_IDLE,   // the game's own, and why
     UI_MENU_LAST_ID = UI_MENU_OV_UPSCALE_IDLE,
     UI_TEXT_COUNT
 } UiTextId;
@@ -218,6 +222,8 @@ const char *ui_text_in(const char *lang, UiTextId id);
 int ui_text_defined(const char *lang, UiTextId id);
 // The catalog language for a Switch language code ("en-GB" -> "en", "zh-CN" -> "zh-Hans", ...).
 const char *ui_text_lang(const char *switch_code);
+// The menu catalog for a system UI locale or menu language tag; English when it has no menu text.
+const char *ui_text_menu_lang(const char *locale);
 
 // Menu and overlay text: ui_text_in(menu language, id). Follows XC2_MENU_LANG ("zh-Hans" / "zh-Hant" / "en"), or the
 // system UI language when unset.

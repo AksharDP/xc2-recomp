@@ -49,6 +49,24 @@ int nvn_deswizzle_geom(const nvn_texdesc *d, unsigned level, unsigned layer,
     return 0;
 }
 
+// nvn_deswizzle_geom with the layout already computed (callers that deswizzle many levels of one texture
+// would otherwise recompute it per level/layer, plus its level_offset/tiles layouts).
+int nvn_deswizzle_geom_L(const nvn_texdesc *d, const nvn_texlayout *L, unsigned level, unsigned layer,
+                         uint32_t *row_bytes, uint32_t *rows, uint32_t *slices, uint64_t *base, unsigned *th, unsigned *td,
+                         uint32_t *bpb) {
+    if (d->target == 5 || d->target == 6 || d->target == 10 || nvn_tex_is_linear(d) || d->samples > 1) return -1;
+    int bw, bh; *bpb = (uint32_t)nvn_fmt_bpb(d->format, &bw, &bh);
+    if (!*bpb || level >= (d->levels ? d->levels : 1)) return -1;
+    if (layer >= L->layers) return -1;
+    int one_d = d->target == 0 || d->target == 3;
+    uint32_t w = mip(d->width, level), h = one_d ? 1 : mip(d->height, level);
+    *slices = d->target == 2 ? mip(d->depth ? d->depth : 1, level) : 1;
+    *row_bytes = (w + bw - 1) / bw * *bpb; *rows = (h + bh - 1) / bh;
+    *base = (uint64_t)layer * L->layer_size + nvn_tex_level_offset_L(d, L, level);
+    nvn_tex_level_tiles_L(d, L, level, th, td);
+    return 0;
+}
+
 // nvn_bl_offset per row instead of per 16 bytes: within a row, GOB column k starts k blocks further, and the four
 // 16-byte segments of a GOB row (x % 64 = 0, 16, 32, 48) sit at 0, 32, 256 and 288 of it.
 void tex_bl_copy(uint8_t *bl, uint8_t *lin, size_t pitch, uint32_t row_bytes, uint32_t rows, uint32_t slices,
@@ -72,7 +90,8 @@ void tex_bl_copy(uint8_t *bl, uint8_t *lin, size_t pitch, uint32_t row_bytes, ui
         }
 }
 
-static int move(const nvn_texdesc *d, unsigned level, unsigned layer, uint8_t *bl, uint8_t *lin, size_t pitch, int to_linear) {
+static int move_L(const nvn_texdesc *d, const nvn_texlayout *Lp, unsigned level, unsigned layer, uint8_t *bl,
+                  uint8_t *lin, size_t pitch, int to_linear) {
     if (nvn_tex_is_linear(d)) {
         if (level || layer || d->samples > 1 || (d->target != 0 && d->target != 1 && d->target != 7)) return -1;
         int bw, bh, bpb = nvn_fmt_bpb(d->format, &bw, &bh);
@@ -87,14 +106,21 @@ static int move(const nvn_texdesc *d, unsigned level, unsigned layer, uint8_t *b
         return 0;
     }
     uint32_t row_bytes, rows, slices, bpb; uint64_t base; unsigned th, td;
-    if (nvn_deswizzle_geom(d, level, layer, &row_bytes, &rows, &slices, &base, &th, &td, &bpb)) return -1;
+    nvn_texlayout Lown;
+    const nvn_texlayout *L = Lp;
+    if (!L) nvn_tex_layout(d, &Lown), L = &Lown;
+    if (nvn_deswizzle_geom_L(d, L, level, layer, &row_bytes, &rows, &slices, &base, &th, &td, &bpb)) return -1;
     if (pitch < row_bytes) return -1;
     tex_bl_copy(bl + base, lin, pitch, row_bytes, rows, slices, th, td, to_linear);
     return 0;
 }
 
-int nvn_texels_box(const nvn_texdesc *d, unsigned level, unsigned layer, uint32_t x, uint32_t y, uint32_t z, uint32_t wb,
-                   uint32_t h, void *storage, void *rows, size_t pitch, int to_linear) {
+static int move(const nvn_texdesc *d, unsigned level, unsigned layer, uint8_t *bl, uint8_t *lin, size_t pitch, int to_linear) {
+    return move_L(d, NULL, level, layer, bl, lin, pitch, to_linear);
+}
+
+int nvn_texels_box_L(const nvn_texdesc *d, const nvn_texlayout *Lp, unsigned level, unsigned layer, uint32_t x, uint32_t y,
+                     uint32_t z, uint32_t wb, uint32_t h, void *storage, void *rows, size_t pitch, int to_linear) {
     uint8_t *st = storage, *ln = rows;
     if (nvn_tex_is_linear(d)) {
         if (level || layer || z || d->samples > 1 || (d->target != 0 && d->target != 1 && d->target != 7)) return -1;
@@ -110,7 +136,10 @@ int nvn_texels_box(const nvn_texdesc *d, unsigned level, unsigned layer, uint32_
         return 0;
     }
     uint32_t row_bytes, nrows, slices, bpb; uint64_t base; unsigned th, td;
-    if (nvn_deswizzle_geom(d, level, layer, &row_bytes, &nrows, &slices, &base, &th, &td, &bpb)) return -1;
+    nvn_texlayout Lown;
+    const nvn_texlayout *L = Lp;
+    if (!L) nvn_tex_layout(d, &Lown), L = &Lown;
+    if (nvn_deswizzle_geom_L(d, L, level, layer, &row_bytes, &nrows, &slices, &base, &th, &td, &bpb)) return -1;
     if (x + (uint64_t)wb > row_bytes || y + (uint64_t)h > nrows || z >= slices) return -1;
     for (uint32_t r = 0; r < h; r++) {
         uint8_t *q = ln + r * pitch;
@@ -158,11 +187,25 @@ static int deswizzle_captured(const nvn_texdesc *d, unsigned level, unsigned lay
 }
 #endif
 
+int nvn_texels_box(const nvn_texdesc *d, unsigned level, unsigned layer, uint32_t x, uint32_t y, uint32_t z, uint32_t wb,
+                   uint32_t h, void *storage, void *rows, size_t pitch, int to_linear) {
+    return nvn_texels_box_L(d, NULL, level, layer, x, y, z, wb, h, storage, rows, pitch, to_linear);
+}
+
 int nvn_deswizzle(const nvn_texdesc *d, unsigned level, unsigned layer, const void *src, void *dst, size_t dst_pitch) {
 #ifndef CALLBENCH
     if (callcap_on()) return deswizzle_captured(d, level, layer, src, dst, dst_pitch);
 #endif
     return move(d, level, layer, (uint8_t *)src, (uint8_t *)dst, dst_pitch, 1);
+}
+
+// nvn_deswizzle with the layout already computed; the captured path recomputes and is taken as before.
+int nvn_deswizzle_L(const nvn_texdesc *d, const nvn_texlayout *L, unsigned level, unsigned layer, const void *src,
+                    void *dst, size_t dst_pitch) {
+#ifndef CALLBENCH
+    if (callcap_on()) return deswizzle_captured(d, level, layer, src, dst, dst_pitch);
+#endif
+    return move_L(d, L, level, layer, (uint8_t *)src, (uint8_t *)dst, dst_pitch, 1);
 }
 int nvn_swizzle(const nvn_texdesc *d, unsigned level, unsigned layer, const void *src, size_t src_pitch, void *dst) {
     return move(d, level, layer, (uint8_t *)dst, (uint8_t *)src, src_pitch, 0);

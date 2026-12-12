@@ -9,10 +9,10 @@ XC2's inputs; file names inside the game folder (`xc2.exe`, `xc2.ini`) are XC2 R
 
 1. Downloads `XC2-Setup-<version>-windows.zip` (none is published), unpacks it anywhere and starts `XC2-Setup.exe`.
 2. Picks:
-   - the base game (XCI or NSP), the 3.0.1 update (NSP) and, optionally, the add-on content NSPs (the Expansion Pass
-     packs 1 to 6 and *Torna ~ The Golden Country*, title ids 0100E95004039001..9006 and 0100E95004039063), of
-     either release ([Releases](#releases));
-   - their `prod.keys`;
+   - the base game (a .nup, or an XCI or NSP), the 3.0.1 update (in the .nup, a second .nup, or an NSP) and,
+     optionally, the add-on content (in the .nup, or NSPs: the Expansion Pass packs 1 to 6 and *Torna ~ The Golden
+     Country*, title ids 0100E95004039001..9006 and 0100E95004039063), of either release ([Releases](#releases));
+   - their `prod.keys`, only for XCI and NSP files: a .nup is unencrypted ([A .nup package](#a-nup-package));
    - the game language, from the languages the chosen game files have text for ([Game languages](#game-languages)),
      and the install folder.
 3. Waits for the setup, one time. The window shows each step and its progress.
@@ -172,6 +172,28 @@ A full first install from the base game, 3.0.1 and all seven add-ons took about 
 
 A cancelled or failed setup resumes from the last finished step (`xc2-install.json`).
 
+## A .nup package
+
+A `.nup` ([a55uka/nup](https://github.com/a55uka/nup), the format RecompLauncher prefers for Switch games) holds the
+game unencrypted: the base game, its updates and its add-on content in one file, made with the NUP tool from an extracted
+game or from the player's own NSP or XCI files and keys. The setup reads it without keys (`tools/xc2_nup.py`, judged by
+its contents, not its extension): `--base` names it, and `--update` names a second .nup when the first holds the base
+game alone. The base game's ExeFS and the newest update's are checked against the expected hashes as for NSP files, the
+RomFS is the base game's files with the update's laid over them, written as `romfs/romfs.bin` with its `index.json`, and
+each add-on package goes into `aoc/<index>/`. A .nup with an NSP or XCI as the other game file is refused.
+
+That RomFS image is not Nintendo's layout, so its SHA-256 is not the one `tools/data` records. It is checked by its
+files instead: `romfs.files_sha256` in the expected file is the SHA-256 over the path, size and SHA-256 of every file,
+which the setup reads from the .nup's own table before writing and checks against every file as it writes it. A release
+whose expected file has no `files_sha256` refuses a .nup with a plain message. Neither release's is recorded yet, and
+they must be before the next release: `tools/make_release.py` stops while `recomplauncher.json` offers a .nup and
+either expected file lacks it. Someone with the game records it once per release from a verified merged RomFS:
+
+```
+.venv-py314\Scripts\python tools\romfs_files_digest.py --romfs build\extracted\v301\romfs --write tools\data\expected-xc2-3.0.1.json
+.venv-py314\Scripts\python tools\romfs_files_digest.py --romfs build\extracted\v300jp\romfs --write tools\data\expected-xc2-jp-3.0.0.json
+```
+
 ## Game languages
 
 The two releases have text in different languages, and the game shows a black screen in a language its files lack, such
@@ -199,11 +221,14 @@ warns (`warn.lang_fonts_unchecked`); if the game asks for a system font that is 
   languages, with the release named under it. Without an update the list is the base game's (no Korean).
 - Check: the language must be one the game files have (`check.lang_not_in_game`); without `--lang` a first install
   gets en-US, or ja when the files have no English.
+- Updates keep the language lines already in `xc2.ini`, including Automatic (an empty or absent `lang`), unless a
+  language is explicitly selected. The window defaults to "Keep current game language" for an installed folder.
+  If the configuration is missing, the recorded installer language initializes it.
 - Cleanup: the languages of the installed RomFS go into `xc2.ini` as `game_langs` and into `xc2-install.json` as
   `languages`. The in-game menu offers only those, and the runtime turns a language outside them (XC2_LANG, or the
   Windows locale when it is unset) into en-US, else the first of them (`runtime/ov_system.c` `ov_language`).
-- An install recorded with nl, pt, pt-BR or ru gets its release's default on update; zh-Hans and zh-Hant become zh-CN
-  and zh-TW.
+- When initializing a missing configuration, recorded nl, pt, pt-BR or ru give way to the release's default;
+  zh-Hans and zh-Hant become zh-CN and zh-TW.
 
 ## Command line
 
@@ -226,7 +251,8 @@ with that release's `--toolchain` and `--ninja`.
   `installer/text/en.json` holds their English text. The human-readable log goes to `<temp>/logs/`.
 - `--progress-lines` (`events.LauncherReporter`): stdout carries `progress <0 to 1> <text>` lines instead of JSON, the
   format of RecompLauncher's setup step (`recomplauncher.json`, `prepare`), and an error is one line on stderr. A first
-  install without `--lang` gets en-US, or ja on the Japanese release; an update keeps the recorded language. `--dlc` may be repeated
+  install without `--lang` gets en-US, or ja on the Japanese release; an update keeps the existing configuration's
+  language, using the recorded one only when the configuration is missing. `--dlc` may be repeated
   (`--dlc=FILE` once per add-on). In the AppImage, `AppRun -m installer ...` runs the module with the bundled Python
   and no window, the same arguments as `python\python.exe -m installer ...` in the Windows release.
 - Exit codes: 0 done, 1 failed, 2 bad command line, 3 cancelled. The window cancels with Ctrl+Break to the
@@ -316,8 +342,10 @@ bin/                  xc2_xlate, ninja, libSDL3.so.0
 
 [RecompLauncher](https://recomplauncher.com) installs this setup from the GitHub release and runs it for the player.
 `recomplauncher.json` sits at the top of the zip and at the root of the AppImage (`tools/make_release.py`
-`build_sources`). It asks the player for the base game, the update, the add-on content and `prod.keys` (the launcher
-keeps its own copy of the keys), then runs the setup without a window:
+`build_sources`). It asks the player for the base game (a .nup first, or an XCI or NSP), the update, the add-on
+content and `prod.keys` (a file picked for this game, asked for only while an XCI or NSP is picked; RecompLauncher 0.95
+and later), then runs the setup without a window. A .nup that holds the update or add-on content fills those rows, and
+their arguments are left out:
 
 ```
 python\python.exe -m installer --progress-lines --base=... --update=... --keys=... --dlc=... --dest=<release folder>\game

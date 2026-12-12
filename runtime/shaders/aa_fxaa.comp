@@ -1,0 +1,119 @@
+// Post-process anti-aliasing of the tone-mapped 3D picture (runtime/vk_aa.c, XC2_AA=fxaa), before the HUD goes on top.
+// A fast approximate anti-aliasing filter written for this project after the published description of the method: find
+// pixels whose luma contrast with their neighbours is high, decide whether the edge through them runs across or along
+// the rows, walk along it both ways until the luma pair no longer matches, and sample across the edge by how far the
+// pixel sits from the nearer end. A smaller blend toward the 3x3 average smooths edges thinner than a pixel.
+//
+// The source is a copy of the game's picture, larger than the part the game drew in under dynamic resolution or a
+// render scale: every tap is clamped into the drawn rectangle (size), so nothing outside it bleeds in. The picture is
+// stored gamma encoded (8-bit UNORM), which is what the luma comparisons want. Alpha stays the centre pixel's: the
+// Blade binding and resonance screens blend the 3D picture with it (vk_fsr3.c record_upscale).
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D src;           // linear filtering, clamped to the edge
+layout(set = 0, binding = 1, rgba8) uniform writeonly image2D dst;
+
+layout(push_constant) uniform Params {
+    ivec2 size;      // the drawn rectangle, from (0, 0)
+    vec2 texel;      // 1 / the source image's extent
+} pc;
+
+const float EDGE_ABS = 0.0312;   // contrast below this is never an edge (dark areas)
+const float EDGE_REL = 0.125;    // nor below this share of the brightest luma around
+const float SUBPIX = 0.75;       // weight of the sub-pixel blend
+const int STEPS = 12;
+const float STEP_LEN[STEPS] = float[](1.0, 1.0, 1.0, 1.0, 1.0, 1.5, 2.0, 2.0, 2.0, 2.0, 4.0, 8.0);
+
+vec2 lo, hi;   // the centres of the drawn rectangle's corner pixels, in texture coordinates
+
+vec4 tap(vec2 uv) { return textureLod(src, clamp(uv, lo, hi), 0.0); }
+
+float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+float luma_at(vec2 uv) { return luma(tap(uv).rgb); }
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= pc.size.x || p.y >= pc.size.y) return;
+    lo = 0.5 * pc.texel;
+    hi = (vec2(pc.size) - 0.5) * pc.texel;
+    vec2 uv = (vec2(p) + 0.5) * pc.texel;
+    vec2 t = pc.texel;
+
+    vec4 centre = tap(uv);
+    float lc = luma(centre.rgb);
+    // y grows down the picture: "up" is the row before
+    float lu = luma_at(uv + vec2(0, -t.y)), ld = luma_at(uv + vec2(0, t.y));
+    float ll = luma_at(uv + vec2(-t.x, 0)), lr = luma_at(uv + vec2(t.x, 0));
+    float lmin = min(lc, min(min(lu, ld), min(ll, lr)));
+    float lmax = max(lc, max(max(lu, ld), max(ll, lr)));
+    float range = lmax - lmin;
+    if (range < max(EDGE_ABS, lmax * EDGE_REL)) {
+        imageStore(dst, p, centre);
+        return;
+    }
+    float lul = luma_at(uv + vec2(-t.x, -t.y)), lur = luma_at(uv + vec2(t.x, -t.y));
+    float ldl = luma_at(uv + vec2(-t.x, t.y)), ldr = luma_at(uv + vec2(t.x, t.y));
+
+    // Sub-pixel blend: how far the centre stands out from the weighted 3x3 average, relative to the local contrast
+    float avg = (2.0 * (lu + ld + ll + lr) + lul + lur + ldl + ldr) / 12.0;
+    float sub = clamp(abs(avg - lc) / range, 0.0, 1.0);
+    sub = smoothstep(0.0, 1.0, sub);
+    sub = sub * sub * SUBPIX;
+
+    // An edge along the rows changes luma from row to row: compare the second differences across and along
+    float across_rows = 2.0 * abs(lu + ld - 2.0 * lc) + abs(lur + ldr - 2.0 * lr) + abs(lul + ldl - 2.0 * ll);
+    float across_cols = 2.0 * abs(ll + lr - 2.0 * lc) + abs(lul + lur - 2.0 * lu) + abs(ldl + ldr - 2.0 * ld);
+    bool along_rows = across_rows >= across_cols;
+
+    // The neighbour on the far side of the edge: the one whose luma differs more from the centre
+    float l_neg = along_rows ? lu : ll, l_pos = along_rows ? ld : lr;
+    float g_neg = abs(l_neg - lc), g_pos = abs(l_pos - lc);
+    float across = along_rows ? t.y : t.x;   // signed step toward that neighbour
+    float l_pair;                            // average luma of the centre and that neighbour
+    float grad;
+    if (g_neg >= g_pos) {
+        across = -across;
+        l_pair = 0.5 * (l_neg + lc);
+        grad = g_neg;
+    } else {
+        l_pair = 0.5 * (l_pos + lc);
+        grad = g_pos;
+    }
+
+    // Walk along the edge, half a pixel toward the far side, both ways until the luma pair changes
+    vec2 e = uv;
+    if (along_rows) e.y += 0.5 * across; else e.x += 0.5 * across;
+    vec2 dir = along_rows ? vec2(t.x, 0.0) : vec2(0.0, t.y);
+    float limit = 0.25 * grad;
+    vec2 un = e - dir, up = e + dir;
+    float dn = luma_at(un) - l_pair, dp = luma_at(up) - l_pair;
+    bool done_n = abs(dn) >= limit, done_p = abs(dp) >= limit;
+    for (int i = 1; i < STEPS && !(done_n && done_p); i++) {
+        if (!done_n) {
+            un -= dir * STEP_LEN[i];
+            dn = luma_at(un) - l_pair;
+            done_n = abs(dn) >= limit;
+        }
+        if (!done_p) {
+            up += dir * STEP_LEN[i];
+            dp = luma_at(up) - l_pair;
+            done_p = abs(dp) >= limit;
+        }
+    }
+    float dist_n = along_rows ? uv.x - un.x : uv.y - un.y;
+    float dist_p = along_rows ? up.x - uv.x : up.y - uv.y;
+    bool nearer_n = dist_n < dist_p;
+    float dist = min(dist_n, dist_p);
+    float span = dist_n + dist_p;
+    // Blend across only when the centre is on the side of the edge that the nearer end bends toward
+    bool centre_below = lc - l_pair < 0.0;
+    bool end_below = (nearer_n ? dn : dp) < 0.0;
+    float edge = end_below != centre_below ? 0.5 - dist / span : 0.0;
+
+    float amount = max(edge, sub);
+    vec2 s = uv;
+    if (along_rows) s.y += amount * across; else s.x += amount * across;
+    imageStore(dst, p, vec4(tap(s).rgb, centre.a));
+}

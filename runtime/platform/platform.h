@@ -100,6 +100,7 @@ static inline uint64_t plat_scaled(PlatScale s, uint64_t t) {
     return t * s.q + (uint64_t)(((unsigned __int128)t * s.f) >> 64);
 }
 void plat_sleep_ns(uint64_t ns);          // returns no earlier than ns later; overshoot well under 1 ms
+void plat_sleep_until(uint64_t abstime_ns);   // plat_sleep_ns to an absolute (plat_now_ns) deadline: a deschedule before the call cannot add a full interval
 // Sleeps about ns on the OS's high-resolution timer without spinning: wakes up to PLAT_WAIT_LATE_NS late, never early.
 void plat_wait_ns(uint64_t ns);
 #ifdef _WIN32
@@ -201,8 +202,10 @@ int plat_code_write(void *dst, const void *src, size_t n);
 // gets the end of the run of pages in the same state, at most limit.
 int plat_mem_state(uint64_t addr, uint64_t limit, uint64_t *end);
 // The pages of a watched reservation written since the last reset, up to max page addresses into pages, in address
-// order; reset: those reported start over as unwritten. UINT64_MAX when writes to the range are not tracked.
-uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t max, int reset);
+// order; reset: those reported start over as unwritten. UINT64_MAX when writes to the range are not tracked (or
+// nothing could be read). *complete (when non-NULL) is 0 when the scan stopped short: the pages returned are
+// still valid (their bits were reset and must be consumed) but the rest of the range was not scanned.
+uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t max, int reset, int *complete);
 // A write that faulted on a read-only page at addr goes to fn first; fn returns 1 when it made the page writable and
 // the write should run again, 0 to let the fault go on (to the crash handler). One hook per process.
 void plat_mem_fault_hook(int (*fn)(uint64_t addr));
@@ -211,16 +214,35 @@ void plat_mem_fault_hook(int (*fn)(uint64_t addr));
 _Noreturn void plat_reexec(void);
 
 // A crash in this executable's own code (an access violation, an illegal instruction, a division by zero, a stack
-// overflow) goes to fn, which reports it and must end the process. Faults in other modules (drivers) are left to the
-// OS. The write-fault hook above runs first.
+// overflow) goes to fn, which reports it and must end the process. A fault in another module (a driver, a system DLL)
+// goes to fn only when nothing handles it: Windows gives a DLL's own handlers the first chance, so fn sees it from the
+// unhandled-exception filter; Linux has no such chance, so fn sees it at once. abort() goes to fn too (code 0, what
+// "abort"). The write-fault hook above runs first.
+#define PLAT_CRASH_FRAMES 48
 typedef struct {
     const char *what;          // "access violation", "illegal instruction", ...
     uint32_t code;             // the Windows exception code or the signal number
-    uintptr_t rip, offset;     // the faulting instruction, and its offset in the executable
+    uintptr_t rip, offset;     // the faulting instruction, and its offset in the executable (or in module)
     int access;                // the data access that faulted: 0 read, 1 write, 8 execute; -1 when not an access
     uint64_t addr;             // its address when access >= 0
+    const char *module;        // NULL: the fault is in this executable; else the file name of the module it is in
+    int has_regs;              // regs holds the faulting thread's registers
+    uint64_t regs[17];         // rax rcx rdx rbx rsp rbp rsi rdi r8-r15 rflags, at the fault
+    int nframes;               // the host call stack from the fault, frames[0] = rip (unwound by the platform)
+    uintptr_t frames[PLAT_CRASH_FRAMES];
+    void *os;                  // Windows: the EXCEPTION_POINTERS (plat_crash_dump); NULL elsewhere or for abort
 } PlatCrash;
 void plat_crash_hook(void (*fn)(const PlatCrash *c));
+// The calling thread's host call stack, return addresses from its caller outwards, at most max; the count.
+int plat_backtrace(uintptr_t *out, int max);
+// The file name (no folder) of the loaded module that holds addr, and its load address; 0 when none does.
+int plat_module_at(uintptr_t addr, char *name, size_t cap, uintptr_t *base);
+// The calling thread's name as the OS knows it ("" when it has none).
+void plat_thread_name(char *out, size_t cap);
+// Writes a minidump of this process to path for the crash c (Windows: dbghelp's MiniDumpWriteDump with the thread
+// stacks, the memory they point to and the extra ranges [lo, hi) given; elsewhere nothing). Runs the write on a fresh
+// thread, so a crash on an exhausted stack still gets one. 1 when the file was written.
+int plat_crash_dump(const char *path, const PlatCrash *c, const uint64_t (*ranges)[2], int nranges);
 int plat_mem_read(uint64_t addr, void *out, size_t n);    // copies n bytes, 0 instead of faulting on unmapped memory
 int plat_mem_readable(uint64_t addr, uint64_t n);         // every page of [addr, addr + n) can be read; no fault
 void *plat_aligned_alloc(size_t size, size_t align);      // free with plat_aligned_free; NULL on failure
@@ -323,6 +345,13 @@ int plat_file_fsync(PlatFile *f);                         // the file's data to 
 int plat_temp_dir(char *out, size_t cap);                 // the user's temporary directory, no trailing separator
 int plat_exe_path(char *out, size_t cap);                 // path of the running executable; 0 on failure
 uintptr_t plat_exe_base(void);                            // where the executable is loaded
+// The executable's functions from its unwind table (Windows .pdata, Linux .eh_frame_hdr): fn gets each one's
+// [lo, hi) as offsets from plat_exe_base, in ascending order. Returns how many; 0 without a table. A function without an
+// unwind entry (a leaf that needs no frame) is not listed.
+size_t plat_exe_functions(void (*fn)(void *ctx, uint32_t lo, uint32_t hi), void *ctx);
+// The same from an .eh_frame_hdr section mapped at hdr in an image loaded at base (platform/eh_frame.c; any OS).
+size_t plat_eh_frame_functions(const uint8_t *hdr, uintptr_t base, void (*fn)(void *ctx, uint32_t lo, uint32_t hi),
+                               void *ctx);
 // The module (executable or library) holding code address addr: its file name without directories into name, its load
 // address into *base. 0 when none.
 int plat_module_of(uintptr_t addr, char *name, size_t cap, uintptr_t *base);

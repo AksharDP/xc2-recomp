@@ -106,9 +106,14 @@ typedef struct VkExec {
     uint32_t fbl_mask;                   // attachments of the open pass in that layout: bit i colour i, bit 8 depth
     uint32_t fb_dirty;                   // attachments of the open pass written by a draw or clear since the pass began
                                          // or the last in-pass barrier
-    const void *fb_fs;                   // feedback_scan's memo: fragment shader, texture bind serial, pass serial
-    uint32_t fb_serial, fb_pass, fb_sampled, fb_loaded;   // fb_sampled, fb_loaded: what feedback_scan found
-    uint32_t fb_gen;                     // vk_texture_slots_gen of that scan
+    // feedback_scan's memo (4 entries, direct-mapped by fragment shader): what a scan found, keyed by shader,
+    // texture bind serial and pass serial, with the slot tokens of its resource slots read before that scan,
+    // so a slots_gen bump from unrelated registrations does not force a rescan (vk_exec_draw.c).
+    struct {
+        const void *fs;
+        uint32_t tex_serial, pass_serial, gen, sampled, loaded;
+        uint64_t ttok[128], itok[32];
+    } fb[4];
     uint32_t tex_serial, pass_serial;    // bumped by every texture or image bind and pass begin
     VkImage snap_of[8], snap[8];         // this draw's targets it reads itself and their copies (feedback_snapshot)
     uint32_t snap_img;                   // bit i: snap[i] may be bound as a storage image
@@ -171,10 +176,20 @@ void vk_exec_targets_describe(VkExec *ex, char *buf, size_t cap);
 // AMD FSR 3.1 in place of the game's temporal resolve and final stretch (vk_fsr3.c): vk_fsr3_note follows the picture
 // through a draw about to be made in the open pass and arms the pass; vk_fsr3_resolve records FSR once that pass ended.
 // VK_FSR3_RESOLVE waits for the end of the pass; VK_FSR3_UPSCALE ends it at the next draw (prepare_draw), as the rest of
-// the pass, the HUD, goes over FSR's result.
-enum { VK_FSR3_RESOLVE = 1, VK_FSR3_UPSCALE };
+// the pass, the HUD, goes over FSR's result. VK_FSR3_BYPASS waits for the pass end too and
+// replaces only the displayed temporal result with the raw scene when game TAA is off. VK_FSR3_AA, on the tone map's pass
+// of a frame FSR does not take, runs the post-process anti-aliasing (XC2_AA) on its target once the pass ends.
+enum { VK_FSR3_RESOLVE = 1, VK_FSR3_UPSCALE, VK_FSR3_BYPASS, VK_FSR3_AA };
 void vk_fsr3_note(VkExec *ex);
 void vk_fsr3_resolve(VkExec *ex);
+// A draw prepare_draw skipped (its pipeline still building, ...). The anti-aliasing waits for the tone map after a resolve;
+// if the tone map itself is skipped, a later draw that reads the same picture must not be taken for it.
+void vk_fsr3_skipped(void);
+
+// Post-process anti-aliasing of the tone-mapped 3D picture (vk_aa.c). vk_aa_wanted: XC2_AA asks for it.
+// vk_aa_record: filters the drawn rectangle rw x rh of the pass's colour target 0; 0 when it was not recorded.
+int vk_aa_wanted(void);
+int vk_aa_record(VkExec *ex, uint32_t rw, uint32_t rh);
 
 // XC2_TRACE=gfx: replay counters of the current frame, logged and reset at each present (vk_exec_frame_log).
 typedef struct {
