@@ -326,11 +326,35 @@ void main() { target = colour + vec4(float(material) * 0.0); }
         check_geometry(a, env, driver, vertex, fragment)
 
 
+def compile_pair(a, env, name, vertex, fragment):
+    """Compiles a vertex and fragment source to BUILD/<name>.vert.spv and BUILD/<name>.frag.spv."""
+    for stage, source in (("vert", vertex), ("frag", fragment)):
+        src = BUILD / f"{name}.{stage}"
+        src.write_text(source)
+        run(a.glslang, "-V", "--target-env", env, src, "-o", BUILD / f"{name}.{stage}.spv")
+    return BUILD / f"{name}.vert.spv", BUILD / f"{name}.frag.spv"
+
+
+def geometry_status(driver, go, vs, fs, vo, fo, *limits):
+    return subprocess.run([str(driver), "--geometry", str(go), str(vs), str(fs), str(vo), str(fo), *map(str, limits)],
+                          capture_output=True).returncode
+
+
 def check_geometry(a, env, driver, vertex, fragment):
     """Geometry mode, for GPUs without fragment shader barycentrics: a generated geometry stage hands the fragment
     stage the three vertices' values as flat arrays. The same interpolation checks run on its fragment stage."""
     vo, go, fo = BUILD / "geom-out.vert.spv", BUILD / "geom-out.geom.spv", BUILD / "geom-out.frag.spv"
-    out = run(driver, "--geometry", go, BUILD / "vert.spv", BUILD / "frag.spv", vo, fo).stdout.strip()
+    # A flat input the repair leaves alone takes the provoking vertex's value, which a pass-through geometry stage
+    # cannot identify (Vulkan may hand it the triangle's vertices rotated): geometry mode declines such a pair.
+    assert geometry_status(driver, go, BUILD / "vert.spv", BUILD / "frag.spv", vo, fo) == 3
+    # The geometry pair passes a noperspective input through at location 1 instead of the flat int.
+    flat_in = "layout(location=1) flat in int material;"
+    tint_vertex = vertex.replace("layout(location=1) flat out int material;", "layout(location=1) noperspective out vec4 tint;") \
+                        .replace("material = gl_VertexIndex;", "tint = position;")
+    tint_fragment = fragment.replace(flat_in, "layout(location=1) noperspective in vec4 tint;") \
+                            .replace("float(material) * 0.0", "tint.x * 0.0")
+    gv, gf = compile_pair(a, env, "geom", tint_vertex, tint_fragment)
+    out = run(driver, "--geometry", go, gv, gf, vo, fo).stdout.strip()
     assert out == "repaired inputs: 1", out
     for module in (vo, go, fo):
         run(a.validator, "--target-env", env, module)
@@ -338,8 +362,13 @@ def check_geometry(a, env, driver, vertex, fragment):
     assert not any(op == 71 and x[1] == 5285 for op, x in f), "geometry mode must not use PerVertexKHR"
     assert not any(op == 17 and x[0] == 5284 for op, x in f), "geometry mode must not need fragment barycentrics"
     routes = geometry_locations(go)
-    # The flat int at location 1 is passed through where it was; the colour and the clip positions move to arrays.
+    # The input at location 1 is passed through where it was; the colour and the clip positions move to arrays.
     assert routes.get(1) == 1, routes
+    g = list(instructions(words(go)))
+    tint_out = [x[0] for op, x in g if op == 71 and x[1:] == [30, 1] and
+                any(op2 == 59 and y[1] == x[0] and y[2] == 3 for op2, y in g)]
+    assert tint_out and any(op == 71 and x[0] == tint_out[0] and x[1] == 13 for op, x in g), \
+        "the passed input keeps NoPerspective on the geometry stage's output"
     values = [[.25, .5, .75, 1.], [.5, 1., 1.5, 2.], [1., 2., 3., 4.]]
     for viewport in ([0., 720., 1280., -720.], [17., 971., 1920., -1080.], [0., 0., 640., 360.]):
         for positions in ([[-2., -2., 0., 1.], [2., -2., 0., 1.], [0., 2., 0., 2.]],
@@ -351,27 +380,43 @@ def check_geometry(a, env, driver, vertex, fragment):
     # A clip distance the vertex stage writes would be dropped by the geometry stage: geometry mode declines the pair,
     # the barycentric mode still repairs it.
     clip = BUILD / "clip.vert"
-    clip.write_text(vertex.replace("material = gl_VertexIndex;", "material = gl_VertexIndex; gl_ClipDistance[0] = position.x;")
+    clip.write_text(tint_vertex.replace("tint = position;", "tint = position; gl_ClipDistance[0] = position.x;")
                     .replace("void main()", "out float gl_ClipDistance[1];\nvoid main()"))
     run(a.glslang, "-V", "--target-env", env, clip, "-o", BUILD / "clip.vert.spv")
-    declined = subprocess.run([str(driver), "--geometry", str(go), str(BUILD / "clip.vert.spv"), str(BUILD / "frag.spv"),
-                               str(vo), str(fo)], capture_output=True)
-    assert declined.returncode == 3, declined.stdout
-    assert run(driver, BUILD / "clip.vert.spv", BUILD / "frag.spv", vo, fo).stdout.strip() == "repaired inputs: 1"
+    assert geometry_status(driver, go, BUILD / "clip.vert.spv", gf, vo, fo) == 3
+    assert run(driver, BUILD / "clip.vert.spv", gf, vo, fo).stdout.strip() == "repaired inputs: 1"
+    # The same through a copy of the clip distance's pointer, which no access chain roots at the output variable.
+    # Glslang never copies a pointer, so the vertex stage is assembled.
+    copy_clip = BUILD / "copy-clip.vert.spvasm"
+    copy_clip.write_text(CLIP_POINTER_COPY_VERTEX)
+    run(a.assembler, "--target-env", env, copy_clip, "-o", copy_clip.with_suffix(".spv"))
+    run(a.validator, "--target-env", env, copy_clip.with_suffix(".spv"))
+    _, plain = compile_pair(a, env, "plain", vertex, fragment.replace(flat_in + "\n", "")
+                            .replace(" + vec4(float(material) * 0.0)", ""))
+    assert geometry_status(driver, go, copy_clip.with_suffix(".spv"), plain, vo, fo) == 3
     # A fragment stage reading the primitive id needs the geometry stage to write it: geometry mode declines.
     primitive = BUILD / "primitive.frag"
-    primitive.write_text(fragment.replace("float(material)", "float(material + gl_PrimitiveID)"))
+    primitive.write_text(tint_fragment.replace("tint.x * 0.0", "tint.x * 0.0 + float(gl_PrimitiveID)"))
     run(a.glslang, "-V", "--target-env", env, primitive, "-o", BUILD / "primitive.frag.spv")
-    declined = subprocess.run([str(driver), "--geometry", str(go), str(BUILD / "vert.spv"), str(BUILD / "primitive.frag.spv"),
-                               str(vo), str(fo)], capture_output=True)
-    assert declined.returncode == 3, declined.stdout
-    # Three locations per array: with 32 components (8 locations) the flat int keeps 1, the colour takes 2-4 and the
-    # clip positions 5-7; with 28 there is no room left and the pass declines.
-    assert subprocess.run([str(driver), "--geometry", str(go), str(BUILD / "vert.spv"), str(BUILD / "frag.spv"),
-                           str(vo), str(fo), "32"], capture_output=True).returncode == 0
-    assert subprocess.run([str(driver), "--geometry", str(go), str(BUILD / "vert.spv"), str(BUILD / "frag.spv"),
-                           str(vo), str(fo), "28"], capture_output=True).returncode == 3
-    print(env, "geometry mode: clip distance, primitive id and location budget regressions passed")
+    assert geometry_status(driver, go, gv, BUILD / "primitive.frag.spv", vo, fo) == 3
+    # Three locations per array: with 32 components (8 locations) the passed input keeps 1, the colour takes 2-4 and
+    # the clip positions 5-7; with 28 there is no room left and the pass declines.
+    assert geometry_status(driver, go, gv, gf, vo, fo, 32) == 0
+    assert geometry_status(driver, go, gv, gf, vo, fo, 28) == 3
+    # Location indices have their own limit: a passed input at location 20 fits 128 components everywhere, but a
+    # geometry stage with 64 input components has locations 0-15 only.
+    high_vertex = tint_vertex.replace("location=1) noperspective", "location=20) noperspective")
+    high_fragment = tint_fragment.replace("location=1) noperspective", "location=20) noperspective")
+    hv, hf = compile_pair(a, env, "high", high_vertex, high_fragment)
+    assert geometry_status(driver, go, hv, hf, vo, fo, 128, 128) == 0
+    assert geometry_status(driver, go, hv, hf, vo, fo, 128, 64) == 3
+    # A passed input decorated Sample keeps the decoration, which needs the SampleRateShading capability.
+    sv, sf = compile_pair(a, env, "sample", tint_vertex.replace("noperspective out", "sample out"),
+                          tint_fragment.replace("noperspective in", "sample in"))
+    assert geometry_status(driver, go, sv, sf, vo, fo) == 0
+    run(a.validator, "--target-env", env, go)
+    print(env, "geometry mode: flat input, clip distance (direct and copied pointer), primitive id, location budget, "
+          "location index and sample regressions passed")
 
 
 POINTER_COPY_VERTEX = """OpCapability Shader
@@ -423,6 +468,45 @@ OpDecorate %o Location 0
 %y = OpLoad %v4 %b
 %sum = OpFAdd %v4 %x %y
 OpStore %o %sum
+OpReturn
+OpFunctionEnd
+"""
+
+# A vertex stage that writes a clip distance only through a copy of the clip distance array's pointer.
+CLIP_POINTER_COPY_VERTEX = """OpCapability Shader
+OpCapability ClipDistance
+OpMemoryModel Logical GLSL450
+OpEntryPoint Vertex %main "main" %position %pos %clip %colour
+OpDecorate %position Location 0
+OpDecorate %pos BuiltIn Position
+OpDecorate %clip BuiltIn ClipDistance
+OpDecorate %colour Location 0
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%float = OpTypeFloat 32
+%v4 = OpTypeVector %float 4
+%uint = OpTypeInt 32 0
+%int = OpTypeInt 32 1
+%u1 = OpConstant %uint 1
+%i0 = OpConstant %int 0
+%clip_t = OpTypeArray %float %u1
+%pin = OpTypePointer Input %v4
+%pout = OpTypePointer Output %v4
+%pclip = OpTypePointer Output %clip_t
+%pfloat = OpTypePointer Output %float
+%position = OpVariable %pin Input
+%pos = OpVariable %pout Output
+%clip = OpVariable %pclip Output
+%colour = OpVariable %pout Output
+%main = OpFunction %void None %fn
+%l = OpLabel
+%p = OpLoad %v4 %position
+OpStore %pos %p
+OpStore %colour %p
+%x = OpCompositeExtract %float %p 0
+%copy = OpCopyObject %pclip %clip
+%c0 = OpAccessChain %pfloat %copy %i0
+OpStore %c0 %x
 OpReturn
 OpFunctionEnd
 """

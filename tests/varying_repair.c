@@ -1,5 +1,5 @@
 // Standalone driver for the shader-pair pass; all test shaders are synthetic.
-// varying_repair [--geometry GS_OUT] VS FS VS_OUT FS_OUT [LIMIT]
+// varying_repair [--geometry GS_OUT] VS FS VS_OUT FS_OUT [LIMIT [GEOMETRY_IN]]
 #include "../runtime/vk_varying.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,15 +21,17 @@ static int write_words(const char *path, const uint32_t *w, size_t n) {
 int main(int argc, char **argv) {
     const char *geometry = NULL;
     if (argc > 2 && !strcmp(argv[1], "--geometry")) geometry = argv[2], argc -= 2, argv += 2;
-    if (argc != 5 && argc != 6) return 2;
+    if (argc < 5 || argc > 7) return 2;
     size_t vn = 0, fn = 0, nv = 0, nf = 0, ng = 0;
     uint32_t *v = read_words(argv[1], &vn), *f = read_words(argv[2], &fn), *vo = NULL, *fo = NULL, *go = NULL;
     if (!v || !f) { free(v); free(f); return 2; }
     // The optional fifth argument is the component limit of every stage (default 128, the usual device value).
-    unsigned limit = argc == 6 ? (unsigned)atoi(argv[5]) : 128;
+    // The optional sixth is the geometry stage's input components alone (its location limit is a quarter of it).
+    unsigned limit = argc >= 6 ? (unsigned)atoi(argv[5]) : 128;
+    unsigned geometry_in = argc == 7 ? (unsigned)atoi(argv[6]) : limit;
     int count;
     if (geometry) {
-        VkVaryingLimits l = {limit, limit, limit, limit, 1024};
+        VkVaryingLimits l = {limit, limit, geometry_in, limit, 1024};
         count = vk_varying_rewrite_geometry(v, vn, f, fn, &l, &vo, &nv, &go, &ng, &fo, &nf);
     } else {
         count = vk_varying_rewrite(v, vn, f, fn, limit, limit, &vo, &nv, &fo, &nf);

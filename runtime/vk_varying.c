@@ -373,8 +373,18 @@ static int shape(const Module *m, uint32_t t, unsigned *kind, unsigned *count) {
 }
 
 // 1 when the vertex stage stores to a clip or cull distance, the layer or the viewport index: a geometry stage that
-// drops them would change what is clipped or where it is drawn. A store to the whole gl_PerVertex block counts.
+// drops them would change what is clipped or where it is drawn. A store to the whole gl_PerVertex block counts, and so
+// does any use of such an output's pointer that the access-chain walk below cannot follow (pointer_escapes: a copied
+// pointer, OpCopyMemory into it, a select, a phi or a call argument).
 static int writes_clip_state(const Module *v) {
+    for (uint32_t i = 1; i < v->bound; i++) {
+        const Id *d = &v->id[i];
+        if (d->op != VARIABLE || d->storage != OUTPUT) continue;
+        uint32_t t = value_type(v, i);
+        int clip = d->builtin == CLIPDISTANCE || d->builtin == CULLDISTANCE || d->builtin == LAYER ||
+                   d->builtin == VIEWPORTINDEX || (t < v->bound && v->id[t].op == STRUCT && v->id[t].clip_members);
+        if (clip && pointer_escapes(v, i)) return 1;
+    }
     for (size_t at = v->first_function; at < v->n; at += v->w[at] >> 16) {
         const uint32_t *s = v->w + at;
         if ((s[0] & 65535) != STORE || (s[0] >> 16) < 3) continue;
@@ -421,7 +431,11 @@ static int plan_geometry(Pair *p, unsigned fragment_components, unsigned geometr
         for (unsigned k = 0; k < p->n; k++) repaired |= p->vary[k].old == i;
         if (repaired) continue;
         unsigned kind, count, vkind, vcount;
-        if (d->interp & (I_COMPONENT | I_PERVERTEX) || !shape(f, value_type(f, i), &kind, &count) || used >> d->loc & 1)
+        // A flat input takes the provoking vertex's value. Vulkan lets a geometry stage receive a triangle's vertices
+        // rotated (winding kept), so the pass-through stage cannot tell which vertex provoked the original triangle:
+        // a pair with a flat input the repair leaves alone keeps its original path. Integer inputs are always flat.
+        if (d->interp & (I_COMPONENT | I_PERVERTEX | I_FLAT) || !shape(f, value_type(f, i), &kind, &count) || kind ||
+            used >> d->loc & 1)
             return 0;
         int found = 0;
         for (uint32_t j = 1; j < v->bound; j++) {
@@ -436,6 +450,15 @@ static int plan_geometry(Pair *p, unsigned fragment_components, unsigned geometr
     }
     unsigned limit = fragment_components < geometry_out ? fragment_components : geometry_out;
     unsigned locations = limit / 4 < 32 ? limit / 4 : 32;
+    // Location indices have their own limit, a quarter of the stage's components: the geometry stage reads the clip
+    // position at the spare location, each repaired input at its own and each passed input at its own, and writes
+    // each passed input back at that location.
+    unsigned in_locations = geometry_in / 4;
+    if (p->location >= in_locations) return 0;
+    for (unsigned k = 0; k < p->n; k++)
+        if (f->id[p->vary[k].old].loc >= in_locations) return 0;
+    for (unsigned k = 0; k < p->npass; k++)
+        if (p->pass[k].loc >= in_locations || p->pass[k].loc >= locations) return 0;
     uint32_t *base[33];
     for (unsigned k = 0; k < p->n; k++) base[k] = &p->vary[k].base;
     base[p->n] = &p->position_base;
@@ -674,7 +697,7 @@ static int rewrite(Pair *p, Module *m, int fragment, Words *out) {
 // ---- geometry mode: the pass-through geometry stage
 
 enum { G_VOID = 19, G_FUNCTION_TYPE = 33, G_FUNCTION_END = 56, G_EMIT = 218, G_END_PRIMITIVE = 219,
-       G_CAP_GEOMETRY = 2, G_MODEL = 14, G_STAGE = 3, G_TRIANGLES = 22, G_INVOCATIONS = 0, G_STRIP = 29, G_VERTICES = 26 };
+       G_CAP_GEOMETRY = 2, G_CAP_SAMPLE_RATE = 35, G_MODEL = 14, G_STAGE = 3, G_TRIANGLES = 22, G_INVOCATIONS = 0, G_STRIP = 29, G_VERTICES = 26 };
 
 typedef struct {
     Words ann, types, vars, body;
@@ -786,6 +809,11 @@ static int geometry_stage(const Pair *p, Words *out) {
     append(out, header, 5);
     E(out, CAP, 1);   // Shader
     E(out, CAP, G_CAP_GEOMETRY);
+    // A passed input decorated Sample keeps the decoration on its output, which needs SampleRateShading. The device
+    // has it: the fragment stage already declares that input.
+    int sample = 0;
+    for (unsigned k = 0; k < p->npass; k++) sample |= (p->pass[k].interp & I_SAMPLE) != 0;
+    if (sample) E(out, CAP, G_CAP_SAMPLE_RATE);
     E(out, G_MODEL, 0, 1);   // Logical, GLSL450
     Words entry = {0};
     uint32_t head[2] = {G_STAGE, main_fn}, name[2] = {0, 0};
