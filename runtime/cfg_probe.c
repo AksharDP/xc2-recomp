@@ -161,6 +161,13 @@ int probe_cfg(void) {
     static const char rbase[] = "[audio]\n# volume = 100\n[input]\nmotion = 0\n";
     static const char *const vol[] = {"VOLUME"};
     plat_setenv("XC2_VOLUME", NULL);
+    static const char bom_ini[] = "\xEF\xBB\xBFvolume = 40\r\n# caf\xC3\xA9\r\n";
+    static const char bom_keep[] = "\xEF\xBB\xBF# caf\xC3\xA9\r\n";
+    CHECK(plat_file_write(path, bom_ini, sizeof bom_ini - 1) && cfg_load(path), "load a first-line setting after a BOM");
+    CHECK(cfg_reset(vol, 1) == 1 && cfg_save_to(path), "reset the first setting after a BOM");
+    got = plat_file_read(path, &got_n);
+    CHECK(got && got_n == sizeof bom_keep - 1 && !memcmp(got, bom_keep, got_n), "reset keeps the BOM and following comment");
+    free(got);
     CHECK(plat_file_write(path, rbase, sizeof rbase - 1), "write the reset ini");
     CHECK(cfg_load(path) == 1, "load the reset ini");
     cfg_set("XC2_VOLUME", "40");
