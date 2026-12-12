@@ -162,7 +162,9 @@ static const CfgMeta metas[] = {
     {"VK_VALIDATION", "0", "0|1", RESTART}, {"VK_DYN_VERTEX", "", "0|1", RESTART},
     {"VK_DYN_A2C", "", "0|1", RESTART},
     {"VK_SUBGROUP_PIN", "1", "0|1", RESTART},
-    {"VARYING_REPAIR", "1", "0|1", RESTART},   // cloud-sea interpolation repair (vk_varying.c), where the GPU can
+    {"VARYING_REPAIR", "1", "0|1|geometry", RESTART},   // cloud-sea interpolation repair (vk_varying.c): through
+                                                         // fragment shader barycentrics, else (or with geometry) a
+                                                         // generated geometry stage
     // diagnostics
     {"TRACE", "", NULL, RESTART}, {"FLIGHT", "0", "0|1", RESTART}, {"FLIGHT_SPIKE_MS", "100", "0..60000", RESTART},
     {"HID_TRACE", "0", "0|1", RESTART},
