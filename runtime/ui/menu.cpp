@@ -615,6 +615,9 @@ static void tab_screen(float scale) {
     opt_toggle("XC2_HUD_CENTER", UI_MENU_HUD_CENTER, UI_MENU_HUD_CENTER_DESC);   // resolution.c wide_hud
     row_render_scale();
     opt_toggle("XC2_GAME_TAA", UI_MENU_GAME_TAA, UI_MENU_GAME_TAA_DESC);
+    int shadow_patch = rt_patch_set("xc2halfshadow");
+    if (shadow_patch >= 0 && !rt_patch_held(shadow_patch))
+        opt_toggle("XC2_HALF_SHADOWS", UI_MENU_HALF_SHADOWS, UI_MENU_HALF_SHADOWS_DESC);
     int sharpen_patch = rt_patch_set("xc2nosh");
     if (sharpen_patch >= 0 && !rt_patch_held(sharpen_patch))
         opt_toggle("XC2_NO_GAME_SHARPEN", UI_MENU_NO_GAME_SHARPEN, UI_MENU_NO_GAME_SHARPEN_DESC);
