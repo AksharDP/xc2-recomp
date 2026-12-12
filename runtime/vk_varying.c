@@ -2,7 +2,10 @@
 // Behaviour reference: Eden shader_recompiler/ir_opt/position_varying_pass.cpp BarycentricVaryingPass,
 // PR 4575, head 22263170810a93c1df30a10bab15d068fc55a189 (Amicuchu, John).
 // Independently implemented at the SPIR-V boundary: Ryujinx's separately translated stages stay unchanged.
-// SPV_KHR_fragment_shader_barycentric supplies raw vertex values, not the host's interpolated weights.
+// SPV_KHR_fragment_shader_barycentric supplies raw vertex values, not the host's interpolated weights. A GPU without it
+// (Intel's Windows driver) gets the same values from a generated geometry stage instead (vk_varying_rewrite_geometry):
+// that stage sees the triangle's three vertices before clipping and hands each vertex's values to every fragment as
+// flat arrays, which the fragment stage reads where it would read the per-vertex inputs.
 #include "vk_varying.h"
 #include <stdlib.h>
 #include <string.h>
@@ -16,7 +19,11 @@ enum { EXT = 10, IMPORT = 11, EXTINST = 12, ENTRY = 15, MODE = 16, CAP = 17,
        INPUT = 1, OUTPUT = 3, PRIVATE = 6, UNIFORM = 2,
        BUILTIN = 11, NOPERSPECTIVE = 13, FLAT = 14, CENTROID = 16, SAMPLE = 17,
        LOCATION = 30, COMPONENT = 31, OFFSET = 35, BLOCK = 2, SET = 34, BINDING = 33,
-       POSITION = 0, FRAGCOORD = 15, VIEWPORTINDEX = 10, PERVERTEX = 5285, BARYCENTRIC = 5284 };
+       POSITION = 0, FRAGCOORD = 15, VIEWPORTINDEX = 10, PERVERTEX = 5285, BARYCENTRIC = 5284,
+       CLIPDISTANCE = 3, CULLDISTANCE = 4, LAYER = 9, FRONTFACING = 17, SAMPLEID = 18, SAMPLEPOSITION = 19,
+       SAMPLEMASK = 20, HELPERINVOCATION = 23 };
+// Id.interp: the interpolation decorations of an interface variable, which a geometry stage repeats on its outputs.
+enum { I_FLAT = 1, I_NOPERSPECTIVE = 2, I_CENTROID = 4, I_SAMPLE = 8, I_COMPONENT = 16, I_PERVERTEX = 32 };
 
 typedef struct { uint32_t *p; size_t n, cap; int failed; } Words;
 static int reserve(Words *b, size_t n) {
@@ -65,8 +72,9 @@ static void string_inst(Words *b, unsigned op, const char *s) {
 }
 
 typedef struct {
-    unsigned op, storage, count, flags;
+    unsigned op, storage, count, flags, interp;
     uint32_t type, element, loc, builtin, member, root, descriptor_set, binding;
+    uint32_t clip_members;   // a struct: bit i, member i is ClipDistance or CullDistance (members 0-31)
     size_t at;
 } Id;
 typedef struct {
@@ -121,9 +129,13 @@ static int parse(Module *m, const uint32_t *w, size_t n, unsigned stage) {
             if (p[2] == BINDING && len == 4) d->binding = p[3];
             if (p[2] == NOPERSPECTIVE || p[2] == FLAT || p[2] == CENTROID || p[2] == SAMPLE || p[2] == COMPONENT || p[2] == PERVERTEX)
                 d->flags = 1;
+            d->interp |= p[2] == FLAT ? I_FLAT : p[2] == NOPERSPECTIVE ? I_NOPERSPECTIVE : p[2] == CENTROID ? I_CENTROID :
+                         p[2] == SAMPLE ? I_SAMPLE : p[2] == COMPONENT ? I_COMPONENT : p[2] == PERVERTEX ? I_PERVERTEX : 0;
         }
         if (op == MEMBER && len >= 5 && p[1] < m->bound && p[3] == BUILTIN && p[4] == POSITION)
             m->id[p[1]].builtin = POSITION, m->id[p[1]].member = p[2];
+        if (op == MEMBER && len >= 5 && p[1] < m->bound && p[2] < 32 && p[3] == BUILTIN && (p[4] == CLIPDISTANCE || p[4] == CULLDISTANCE))
+            m->id[p[1]].clip_members |= 1u << p[2];
         // A Location on a block member is not seen by plan's location mask, so a new varying could overlap it.
         if (op == MEMBER && len >= 5 && p[3] == LOCATION) m->member_location = 1;
         if (op == BOOL && len == 2 && p[1] < m->bound) m->bool_t = p[1];
@@ -193,7 +205,11 @@ static uint32_t indexed_load(Module *m, Words *b, uint32_t ptr_type, uint32_t ty
     uint32_t p = fresh(m); E(b, ACCESS, ptr_type, p, var, index); return load(m, b, type, p);
 }
 
-typedef struct { uint32_t old, type, array_var, private_ptr, input_ptr; unsigned count; } Varying;
+// base: geometry mode, the first of the three locations of the flat array the fragment stage reads the values from.
+typedef struct { uint32_t old, type, array_var, private_ptr, input_ptr, base; unsigned count; } Varying;
+// A fragment input the repair leaves alone. In geometry mode the geometry stage passes it through from the vertex
+// stage: kind 0 float, 1 signed and 2 unsigned 32-bit integer, count its components, interp its decorations.
+typedef struct { uint32_t loc; unsigned kind, count, interp; } Passed;
 typedef struct {
     Module v, f;
     Varying vary[32]; unsigned n;
@@ -202,6 +218,9 @@ typedef struct {
     uint32_t *root, *private_ptr;
     Words fbody;
     uint32_t v_index, v_output_ptr;
+    int geometry;                          // the per-vertex values come from a geometry stage, as flat arrays
+    uint32_t position_base;                // geometry mode: the clip positions' flat array, three locations from here
+    Passed pass[32]; unsigned npass;
 } Pair;
 
 // InterpolateAtCentroid/Sample/Offset need an Input pointer: an input they read keeps its original path, since
@@ -336,6 +355,101 @@ static int plan(Pair *p, unsigned vertex_components, unsigned fragment_component
     return 1;
 }
 
+// The shape of a 32-bit scalar or vector type: kind 0 float, 1 signed and 2 unsigned integer. 0 for anything else.
+static int shape(const Module *m, uint32_t t, unsigned *kind, unsigned *count) {
+    if (!t || t >= m->bound) return 0;
+    const Id *d = &m->id[t];
+    *count = 1;
+    if (d->op == VECTOR) {
+        if (d->count < 2 || d->count > 4) return 0;
+        *count = d->count, t = d->element;
+        if (!t || t >= m->bound) return 0;
+        d = &m->id[t];
+    }
+    const uint32_t *s = m->w + d->at;
+    if (d->op == FLOAT && s[2] == 32) return *kind = 0, 1;
+    if (d->op == INT && s[2] == 32) return *kind = s[3] ? 1 : 2, 1;
+    return 0;
+}
+
+// 1 when the vertex stage stores to a clip or cull distance, the layer or the viewport index: a geometry stage that
+// drops them would change what is clipped or where it is drawn. A store to the whole gl_PerVertex block counts.
+static int writes_clip_state(const Module *v) {
+    for (size_t at = v->first_function; at < v->n; at += v->w[at] >> 16) {
+        const uint32_t *s = v->w + at;
+        if ((s[0] & 65535) != STORE || (s[0] >> 16) < 3) continue;
+        uint32_t q = s[1], first = 0;
+        for (unsigned depth = 0; q < v->bound && (v->id[q].op == ACCESS || v->id[q].op == INACCESS) && depth < 64; depth++) {
+            first = q;
+            q = v->id[q].root;
+        }
+        if (q >= v->bound || v->id[q].op != VARIABLE || v->id[q].storage != OUTPUT) continue;
+        uint32_t b = v->id[q].builtin;
+        if (b == CLIPDISTANCE || b == CULLDISTANCE || b == LAYER || b == VIEWPORTINDEX) return 1;
+        uint32_t t = value_type(v, q);
+        if (t >= v->bound || v->id[t].op != STRUCT || !v->id[t].clip_members) continue;
+        if (!first || (v->w[v->id[first].at] >> 16) < 5) return 1;
+        uint32_t index = v->w[v->id[first].at + 4];
+        if (index >= v->bound || v->id[index].op != CONSTANT) return 1;
+        uint32_t member = v->w[v->id[index].at + 3];
+        if (member >= 32 || v->id[t].clip_members >> member & 1) return 1;
+    }
+    return 0;
+}
+
+// Geometry mode, after plan: the fragment stage must read nothing a pass-through geometry stage cannot hand it, and
+// every array the repair adds needs three free locations. Each repaired input and the clip position get a flat array
+// of three; the inputs the repair leaves alone keep their locations and are passed through from the vertex stage.
+static int plan_geometry(Pair *p, unsigned fragment_components, unsigned geometry_in, unsigned geometry_out,
+                         unsigned geometry_total) {
+    Module *v = &p->v, *f = &p->f;
+    if (writes_clip_state(v)) return 0;
+    uint32_t used = 0;
+    p->npass = 0;
+    for (uint32_t i = 1; i < f->bound; i++) {
+        Id *d = &f->id[i];
+        if (d->op != VARIABLE || d->storage != INPUT) continue;
+        if (d->loc >= 32) {
+            // Built-ins the rasterizer makes are fine; one the geometry stage would have to write (primitive id,
+            // layer, viewport index, clip distances, point coordinates) or an input block without a location is not.
+            uint32_t b = d->builtin;
+            if (b != FRAGCOORD && b != FRONTFACING && b != SAMPLEID && b != SAMPLEPOSITION && b != SAMPLEMASK &&
+                b != HELPERINVOCATION) return 0;
+            continue;
+        }
+        int repaired = 0;
+        for (unsigned k = 0; k < p->n; k++) repaired |= p->vary[k].old == i;
+        if (repaired) continue;
+        unsigned kind, count, vkind, vcount;
+        if (d->interp & (I_COMPONENT | I_PERVERTEX) || !shape(f, value_type(f, i), &kind, &count) || used >> d->loc & 1)
+            return 0;
+        int found = 0;
+        for (uint32_t j = 1; j < v->bound; j++) {
+            const Id *o = &v->id[j];
+            if (o->op == VARIABLE && o->storage == OUTPUT && o->loc == d->loc && !(o->interp & I_COMPONENT) &&
+                shape(v, value_type(v, j), &vkind, &vcount) && vkind == kind && vcount == count) found = 1;
+        }
+        if (!found) return 0;
+        used |= 1u << d->loc;
+        p->pass[p->npass++] = (Passed){.loc = d->loc, .kind = kind, .count = count,
+                                       .interp = d->interp & (I_FLAT | I_NOPERSPECTIVE | I_CENTROID | I_SAMPLE)};
+    }
+    unsigned limit = fragment_components < geometry_out ? fragment_components : geometry_out;
+    unsigned locations = limit / 4 < 32 ? limit / 4 : 32;
+    uint32_t *base[33];
+    for (unsigned k = 0; k < p->n; k++) base[k] = &p->vary[k].base;
+    base[p->n] = &p->position_base;
+    for (unsigned k = 0, l = 0; k <= p->n; k++) {
+        while (l + 3 <= locations && (used >> l & 7)) l++;
+        if (l + 3 > locations) return 0;
+        *base[k] = l, used |= 7u << l, l += 3;
+    }
+    unsigned arrays = 12 * (p->n + 1), passed = 4 * p->npass;
+    unsigned fragment = builtin_components(f, INPUT) + (p->coord ? 0 : 4) + passed + arrays;
+    unsigned out = 4 + passed + arrays, in = 4 + 4 * p->n + passed;
+    return fragment <= fragment_components && out <= geometry_out && 3 * out <= geometry_total && in <= geometry_in;
+}
+
 static void declare(Pair *p) {
     Module *v = &p->v, *f = &p->f;
     if (!v->uint_t) { v->uint_t = fresh(v); E(&v->declarations, INT, v->uint_t, 32, 0); }
@@ -352,8 +466,10 @@ static void declare(Pair *p) {
     uint32_t ptr = pointer(f, INPUT, array);
     p->position_in = fresh(f);
     E(&f->declarations, VARIABLE, ptr, p->position_in, INPUT);
-    E(&f->annotations, DECORATE, p->position_in, LOCATION, p->location);
-    E(&f->annotations, DECORATE, p->position_in, PERVERTEX);
+    // Barycentric mode reads the vertices' own outputs; geometry mode reads flat arrays the geometry stage fills.
+    unsigned per_vertex = p->geometry ? FLAT : PERVERTEX;
+    E(&f->annotations, DECORATE, p->position_in, LOCATION, p->geometry ? p->position_base : p->location);
+    E(&f->annotations, DECORATE, p->position_in, per_vertex);
     if (!p->coord) {
         ptr = pointer(f, INPUT, f->vec4); p->coord = fresh(f);
         E(&f->declarations, VARIABLE, ptr, p->coord, INPUT);
@@ -378,8 +494,8 @@ static void declare(Pair *p) {
         ptr = pointer(f, INPUT, array);
         a->array_var = fresh(f);
         E(&f->declarations, VARIABLE, ptr, a->array_var, INPUT);
-        E(&f->annotations, DECORATE, a->array_var, LOCATION, f->id[a->old].loc);
-        E(&f->annotations, DECORATE, a->array_var, PERVERTEX);
+        E(&f->annotations, DECORATE, a->array_var, LOCATION, p->geometry ? a->base : f->id[a->old].loc);
+        E(&f->annotations, DECORATE, a->array_var, per_vertex);
         a->private_ptr = pointer(f, PRIVATE, a->type);
         a->input_ptr = pointer(f, INPUT, a->type);
         p->root[a->old] = a->old;
@@ -478,9 +594,9 @@ static int rewrite(Pair *p, Module *m, int fragment, Words *out) {
     append(out, w, 5);
     size_t at = 5;
     while (at < m->n && (w[at] & 65535) == CAP) { unsigned n = w[at] >> 16; append(out, w + at, n); at += n; }
-    if (fragment) E(out, CAP, BARYCENTRIC);
+    if (fragment && !p->geometry) E(out, CAP, BARYCENTRIC);
     while (at < m->n && (w[at] & 65535) == EXT) { unsigned n = w[at] >> 16; append(out, w + at, n); at += n; }
-    if (fragment) string_inst(out, EXT, "SPV_KHR_fragment_shader_barycentric");
+    if (fragment && !p->geometry) string_inst(out, EXT, "SPV_KHR_fragment_shader_barycentric");
     if (fragment && !m->glsl) {
         m->glsl = fresh(m);
         const char *s = "GLSL.std.450"; uint32_t args[5] = {m->glsl, 0, 0, 0, 0};
@@ -555,27 +671,179 @@ static int rewrite(Pair *p, Module *m, int fragment, Words *out) {
     return 1;
 }
 
-int vk_varying_rewrite(const uint32_t *vs, size_t vn, const uint32_t *fs, size_t fn,
-                       unsigned vertex_components, unsigned fragment_components,
-                       uint32_t **vout, size_t *vwords, uint32_t **fout, size_t *fwords) {
+// ---- geometry mode: the pass-through geometry stage
+
+enum { G_VOID = 19, G_FUNCTION_TYPE = 33, G_FUNCTION_END = 56, G_EMIT = 218, G_END_PRIMITIVE = 219,
+       G_CAP_GEOMETRY = 2, G_MODEL = 14, G_STAGE = 3, G_TRIANGLES = 22, G_INVOCATIONS = 0, G_STRIP = 29, G_VERTICES = 26 };
+
+typedef struct {
+    Words ann, types, vars, body;
+    uint32_t next, scalar[3], vec[3][5], arr[3][5], three;
+    uint32_t ptr[64][3]; unsigned nptr;   // storage class, type, pointer id
+} Gs;
+static uint32_t g_type(Gs *g, unsigned kind, unsigned count) {
+    if (count == 1) return g->scalar[kind];
+    if (!g->vec[kind][count]) { g->vec[kind][count] = g->next++; E(&g->types, VECTOR, g->vec[kind][count], g->scalar[kind], count); }
+    return g->vec[kind][count];
+}
+static uint32_t g_array(Gs *g, unsigned kind, unsigned count) {
+    if (!g->arr[kind][count]) {
+        uint32_t element = g_type(g, kind, count);
+        g->arr[kind][count] = g->next++;
+        E(&g->types, ARRAY, g->arr[kind][count], element, g->three);
+    }
+    return g->arr[kind][count];
+}
+static uint32_t g_pointer(Gs *g, uint32_t storage, uint32_t type) {
+    for (unsigned i = 0; i < g->nptr; i++)
+        if (g->ptr[i][0] == storage && g->ptr[i][1] == type) return g->ptr[i][2];
+    uint32_t id = g->next++;
+    E(&g->types, POINTER, id, storage, type);
+    if (g->nptr < 64) g->ptr[g->nptr][0] = storage, g->ptr[g->nptr][1] = type, g->ptr[g->nptr++][2] = id;
+    return id;
+}
+static uint32_t g_variable(Gs *g, Words *iface, uint32_t storage, uint32_t type, uint32_t location) {
+    uint32_t id = g->next++;
+    E(&g->vars, VARIABLE, g_pointer(g, storage, type), id, storage);
+    if (location != UINT32_MAX) E(&g->ann, DECORATE, id, LOCATION, location);
+    append(iface, &id, 1);
+    return id;
+}
+static void g_interp(Gs *g, uint32_t id, unsigned interp) {
+    if (interp & I_FLAT) E(&g->ann, DECORATE, id, FLAT);
+    if (interp & I_NOPERSPECTIVE) E(&g->ann, DECORATE, id, NOPERSPECTIVE);
+    if (interp & I_CENTROID) E(&g->ann, DECORATE, id, CENTROID);
+    if (interp & I_SAMPLE) E(&g->ann, DECORATE, id, SAMPLE);
+}
+
+// Triangles in, the same triangle out, vertex by vertex in the input order (winding and provoking vertex unchanged).
+// Each vertex gets its position and the inputs the repair leaves alone; every vertex also gets, as flat arrays, the
+// three vertices' clip positions and repaired values. The stage reads the clip position the rewritten vertex stage
+// writes at its spare location, not gl_in, so it declares no gl_PerVertex input block to match the vertex stage's.
+static int geometry_stage(const Pair *p, Words *out) {
+    Gs g = {.next = 1};
+    Words iface = {0};
+    uint32_t main_fn = g.next++, void_t = g.next++, fn_t = g.next++;
+    g.scalar[0] = g.next++, g.scalar[1] = g.next++, g.scalar[2] = g.next++, g.three = g.next++;
+    E(&g.types, G_VOID, void_t);
+    E(&g.types, G_FUNCTION_TYPE, fn_t, void_t);
+    E(&g.types, FLOAT, g.scalar[0], 32);
+    E(&g.types, INT, g.scalar[1], 32, 1);
+    E(&g.types, INT, g.scalar[2], 32, 0);
+    E(&g.types, CONSTANT, g.scalar[2], g.three, 3);
+    uint32_t vec4 = g_type(&g, 0, 4), positions = g_array(&g, 0, 4);
+    uint32_t position = g_variable(&g, &iface, OUTPUT, vec4, UINT32_MAX);
+    E(&g.ann, DECORATE, position, BUILTIN, POSITION);
+    uint32_t position_in = g_variable(&g, &iface, INPUT, positions, p->location);
+    uint32_t position_out = g_variable(&g, &iface, OUTPUT, positions, p->position_base);
+    g_interp(&g, position_out, I_FLAT);
+    uint32_t vin[32], vout[32], vtype[32], pin[32], pout[32], ptype[32];
+    for (unsigned k = 0; k < p->n; k++) {
+        const Varying *a = &p->vary[k];
+        vtype[k] = g_array(&g, 0, a->count);
+        vin[k] = g_variable(&g, &iface, INPUT, vtype[k], p->f.id[a->old].loc);
+        vout[k] = g_variable(&g, &iface, OUTPUT, vtype[k], a->base);
+        g_interp(&g, vout[k], I_FLAT);
+    }
+    for (unsigned k = 0; k < p->npass; k++) {
+        const Passed *a = &p->pass[k];
+        ptype[k] = g_type(&g, a->kind, a->count);
+        pin[k] = g_variable(&g, &iface, INPUT, g_array(&g, a->kind, a->count), a->loc);
+        pout[k] = g_variable(&g, &iface, OUTPUT, ptype[k], a->loc);
+        g_interp(&g, pout[k], a->interp);
+    }
+    Words *b = &g.body;
+    E(b, FUNCTION, void_t, main_fn, 0, fn_t);
+    E(b, LABEL, g.next++);
+    uint32_t all_positions = g.next++, values[32], passed[32];
+    E(b, LOAD, positions, all_positions, position_in);
+    for (unsigned k = 0; k < p->n; k++) {
+        values[k] = g.next++;
+        E(b, LOAD, vtype[k], values[k], vin[k]);
+    }
+    for (unsigned k = 0; k < p->npass; k++) {
+        passed[k] = g.next++;
+        E(b, LOAD, g_array(&g, p->pass[k].kind, p->pass[k].count), passed[k], pin[k]);
+    }
+    for (unsigned i = 0; i < 3; i++) {
+        uint32_t x = g.next++;
+        E(b, EXTRACT, vec4, x, all_positions, i);
+        E(b, STORE, position, x);
+        E(b, STORE, position_out, all_positions);
+        for (unsigned k = 0; k < p->n; k++) E(b, STORE, vout[k], values[k]);
+        for (unsigned k = 0; k < p->npass; k++) {
+            uint32_t y = g.next++;
+            E(b, EXTRACT, ptype[k], y, passed[k], i);
+            E(b, STORE, pout[k], y);
+        }
+        E(b, G_EMIT);
+    }
+    E(b, G_END_PRIMITIVE);
+    E(b, RETURN);
+    E(b, G_FUNCTION_END);
+
+    uint32_t header[5] = {0x07230203, 0x00010000, 0, 0, 0};
+    append(out, header, 5);
+    E(out, CAP, 1);   // Shader
+    E(out, CAP, G_CAP_GEOMETRY);
+    E(out, G_MODEL, 0, 1);   // Logical, GLSL450
+    Words entry = {0};
+    uint32_t head[2] = {G_STAGE, main_fn}, name[2] = {0, 0};
+    memcpy(name, "main", 4);
+    append(&entry, head, 2), append(&entry, name, 2), append(&entry, iface.p, iface.n);
+    if (!entry.failed) inst(out, ENTRY, entry.p, entry.n);
+    E(out, MODE, main_fn, G_TRIANGLES);
+    E(out, MODE, main_fn, G_INVOCATIONS, 1);
+    E(out, MODE, main_fn, G_STRIP);
+    E(out, MODE, main_fn, G_VERTICES, 3);
+    append(out, g.ann.p, g.ann.n), append(out, g.types.p, g.types.n), append(out, g.vars.p, g.vars.n);
+    append(out, g.body.p, g.body.n);
+    int ok = !entry.failed && !iface.failed && !g.ann.failed && !g.types.failed && !g.vars.failed && !g.body.failed &&
+             !out->failed && g.nptr < 64;
+    if (ok) out->p[3] = g.next;
+    free(entry.p), free(iface.p), free(g.ann.p), free(g.types.p), free(g.vars.p), free(g.body.p);
+    return ok;
+}
+
+static int rewrite_pair(const uint32_t *vs, size_t vn, const uint32_t *fs, size_t fn, const unsigned limits[6],
+                        int geometry, uint32_t **vout, size_t *vwords, uint32_t **gout, size_t *gwords,
+                        uint32_t **fout, size_t *fwords) {
     *vout = *fout = NULL; *vwords = *fwords = 0;
-    Pair p = {0}; Words v = {0}, f = {0}; int result = 0, parsed;
+    if (gout) *gout = NULL, *gwords = 0;
+    Pair p = {.geometry = geometry}; Words v = {0}, f = {0}, gs = {0}; int result = 0, parsed;
     if ((parsed = parse(&p.v, vs, vn, 0)) <= 0 || (parsed = parse(&p.f, fs, fn, 4)) <= 0) {
         result = parsed < 0 ? -1 : 0;
         goto done;
     }
-    if (!plan(&p, vertex_components, fragment_components)) goto done;
+    if (!plan(&p, limits[0], limits[1])) goto done;
+    if (geometry && !plan_geometry(&p, limits[1], limits[2], limits[3], limits[4])) goto done;
     // From here on the pair is transformable: a failure is an allocation failure, which a later call may not hit.
     result = -1;
     p.root = calloc(p.f.bound, sizeof *p.root), p.private_ptr = calloc(p.f.bound, sizeof *p.private_ptr);
     if (!p.root || !p.private_ptr) goto done;
     declare(&p);
     if (!rewrite(&p, &p.v, 0, &v) || !rewrite(&p, &p.f, 1, &f)) goto done;
+    if (geometry && !geometry_stage(&p, &gs)) goto done;
     *vout = v.p, *vwords = v.n, *fout = f.p, *fwords = f.n;
+    if (geometry) *gout = gs.p, *gwords = gs.n, gs.p = NULL;
     v.p = f.p = NULL; result = (int)p.n;
 done:
-    free(p.v.id), free(p.f.id), free(p.root), free(p.private_ptr), free(v.p), free(f.p);
+    free(p.v.id), free(p.f.id), free(p.root), free(p.private_ptr), free(v.p), free(f.p), free(gs.p);
     free(p.v.annotations.p), free(p.v.declarations.p), free(p.f.annotations.p), free(p.f.declarations.p);
     free(p.fbody.p);
     return result;
+}
+
+int vk_varying_rewrite(const uint32_t *vs, size_t vn, const uint32_t *fs, size_t fn,
+                       unsigned vertex_components, unsigned fragment_components,
+                       uint32_t **vout, size_t *vwords, uint32_t **fout, size_t *fwords) {
+    const unsigned limits[6] = {vertex_components, fragment_components};
+    return rewrite_pair(vs, vn, fs, fn, limits, 0, vout, vwords, NULL, NULL, fout, fwords);
+}
+
+int vk_varying_rewrite_geometry(const uint32_t *vs, size_t vn, const uint32_t *fs, size_t fn, const VkVaryingLimits *l,
+                                uint32_t **vout, size_t *vwords, uint32_t **gout, size_t *gwords,
+                                uint32_t **fout, size_t *fwords) {
+    const unsigned limits[6] = {l->vertex_out, l->fragment_in, l->geometry_in, l->geometry_out, l->geometry_total};
+    return rewrite_pair(vs, vn, fs, fn, limits, 1, vout, vwords, gout, gwords, fout, fwords);
 }

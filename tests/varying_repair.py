@@ -49,13 +49,31 @@ def f32(x):
     return struct.unpack("<f", struct.pack("<f", x))[0]
 
 
-def evaluate(path, viewport, positions, attributes):
-    """Execute the generated SPIR-V arithmetic, not a reimplementation of the repair formula."""
+def geometry_locations(path):
+    """The generated geometry stage's routing: each output location to the input location whose value it stores."""
+    ops = list(instructions(words(path)))
+    location = {a[0]: a[2] for op, a in ops if op == 71 and a[1] == 30}
+    loaded = {a[1]: a[2] for op, a in ops if op == 61}
+    extracted = {a[1]: a[2] for op, a in ops if op == 81}
+    routes = {}
+    for op, a in ops:
+        if op == 62 and a[0] in location:
+            source = loaded.get(extracted.get(a[1], a[1]))
+            if source in location:
+                routes[location[a[0]]] = location[source]
+    return routes
+
+
+def evaluate(path, viewport, positions, attributes, routes=None):
+    """Execute the generated SPIR-V arithmetic, not a reimplementation of the repair formula. routes: geometry mode,
+    the fragment stage's flat array locations to the vertex stage's locations (geometry_locations)."""
     ops = list(instructions(words(path)))
     decorations = {}
     for op, a in ops:
         if op == 71:
             decorations.setdefault(a[0], {})[a[1]] = a[2:]
+    arrays = {a[0] for op, a in ops if op == 28}
+    pointee = {a[0]: a[2] for op, a in ops if op == 32}
     memory, value, types, private = {}, {}, {}, set()
     for op, a in ops:
         if op in (21, 22):
@@ -65,14 +83,17 @@ def evaluate(path, viewport, positions, attributes):
         elif op == 59 and a[2] != 7:
             var, storage = a[1:3]
             d = decorations.get(var, {})
+            per_vertex = 5285 in d or (routes is not None and 14 in d and pointee.get(a[0]) in arrays)
             if storage == 6:
                 private.add(var)
             elif storage == 2 and d.get(33) == [0]:
                 memory[var] = [viewport]
             elif storage == 1 and d.get(11) == [15]:
                 memory[var] = [viewport[0] + viewport[2] * .6, viewport[1] + viewport[3] * .4, .5, 1.]
-            elif storage == 1 and 5285 in d:
+            elif storage == 1 and per_vertex:
                 location = d[30][0]
+                if routes is not None:
+                    location = routes[location]
                 memory[var] = attributes.get(location, positions)
             value[var] = (var, ())
     generated_stores = 0
@@ -302,6 +323,55 @@ void main() { target = colour + vec4(float(material) * 0.0); }
         for out in (vo, fo):
             run(a.validator, "--target-env", env, out)
         print(env, "copied input pointer regression passed")
+        check_geometry(a, env, driver, vertex, fragment)
+
+
+def check_geometry(a, env, driver, vertex, fragment):
+    """Geometry mode, for GPUs without fragment shader barycentrics: a generated geometry stage hands the fragment
+    stage the three vertices' values as flat arrays. The same interpolation checks run on its fragment stage."""
+    vo, go, fo = BUILD / "geom-out.vert.spv", BUILD / "geom-out.geom.spv", BUILD / "geom-out.frag.spv"
+    out = run(driver, "--geometry", go, BUILD / "vert.spv", BUILD / "frag.spv", vo, fo).stdout.strip()
+    assert out == "repaired inputs: 1", out
+    for module in (vo, go, fo):
+        run(a.validator, "--target-env", env, module)
+    f = list(instructions(words(fo)))
+    assert not any(op == 71 and x[1] == 5285 for op, x in f), "geometry mode must not use PerVertexKHR"
+    assert not any(op == 17 and x[0] == 5284 for op, x in f), "geometry mode must not need fragment barycentrics"
+    routes = geometry_locations(go)
+    # The flat int at location 1 is passed through where it was; the colour and the clip positions move to arrays.
+    assert routes.get(1) == 1, routes
+    values = [[.25, .5, .75, 1.], [.5, 1., 1.5, 2.], [1., 2., 3., 4.]]
+    for viewport in ([0., 720., 1280., -720.], [17., 971., 1920., -1080.], [0., 0., 640., 360.]):
+        for positions in ([[-2., -2., 0., 1.], [2., -2., 0., 1.], [0., 2., 0., 2.]],
+                          [[-10000., -10000., 0., 1.], [10000., -10000., 0., 1.], [0., 10000., 0., -.5]]):
+            actual = evaluate(fo, viewport, positions, {0: values}, routes)[0]
+            expected = oracle(positions, [.2, -.2], values)
+            assert max(abs(x - y) for x, y in zip(actual, expected)) < 2e-5, (actual, expected)
+    print(env, "geometry mode: SPIR-V validation, routing and numerical interpolation passed")
+    # A clip distance the vertex stage writes would be dropped by the geometry stage: geometry mode declines the pair,
+    # the barycentric mode still repairs it.
+    clip = BUILD / "clip.vert"
+    clip.write_text(vertex.replace("material = gl_VertexIndex;", "material = gl_VertexIndex; gl_ClipDistance[0] = position.x;")
+                    .replace("void main()", "out float gl_ClipDistance[1];\nvoid main()"))
+    run(a.glslang, "-V", "--target-env", env, clip, "-o", BUILD / "clip.vert.spv")
+    declined = subprocess.run([str(driver), "--geometry", str(go), str(BUILD / "clip.vert.spv"), str(BUILD / "frag.spv"),
+                               str(vo), str(fo)], capture_output=True)
+    assert declined.returncode == 3, declined.stdout
+    assert run(driver, BUILD / "clip.vert.spv", BUILD / "frag.spv", vo, fo).stdout.strip() == "repaired inputs: 1"
+    # A fragment stage reading the primitive id needs the geometry stage to write it: geometry mode declines.
+    primitive = BUILD / "primitive.frag"
+    primitive.write_text(fragment.replace("float(material)", "float(material + gl_PrimitiveID)"))
+    run(a.glslang, "-V", "--target-env", env, primitive, "-o", BUILD / "primitive.frag.spv")
+    declined = subprocess.run([str(driver), "--geometry", str(go), str(BUILD / "vert.spv"), str(BUILD / "primitive.frag.spv"),
+                               str(vo), str(fo)], capture_output=True)
+    assert declined.returncode == 3, declined.stdout
+    # Three locations per array: with 32 components (8 locations) the flat int keeps 1, the colour takes 2-4 and the
+    # clip positions 5-7; with 28 there is no room left and the pass declines.
+    assert subprocess.run([str(driver), "--geometry", str(go), str(BUILD / "vert.spv"), str(BUILD / "frag.spv"),
+                           str(vo), str(fo), "32"], capture_output=True).returncode == 0
+    assert subprocess.run([str(driver), "--geometry", str(go), str(BUILD / "vert.spv"), str(BUILD / "frag.spv"),
+                           str(vo), str(fo), "28"], capture_output=True).returncode == 3
+    print(env, "geometry mode: clip distance, primitive id and location budget regressions passed")
 
 
 POINTER_COPY_VERTEX = """OpCapability Shader
