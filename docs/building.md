@@ -181,7 +181,8 @@ Requirements:
   `VK_EXT_extended_dynamic_state` and `VK_EXT_extended_dynamic_state2` and their feature bits.
   Both paths also need `VK_KHR_swapchain`, `VK_KHR_push_descriptor`, `VK_EXT_depth_clip_control`
   and the features in `runtime/vk_require.h`, including subgroup ballot, shuffle and vote operations
-  declared by the current translator. `VK_EXT_external_memory_host` is optional; without it,
+  declared by the current translator. Setup and runtime require subgroup support in vertex, geometry,
+  fragment and compute shaders. `VK_EXT_external_memory_host` is optional; without it,
   CPU-visible pools use shadow storage. The unresolved write-back race in issue #115 still applies.
 - Packages on Arch:
 

@@ -3,7 +3,8 @@
 // installer refuses exactly the GPUs the game would skip and names what each one lacks.
 //
 // Required: Vulkan 1.2 with rendering/synchronization/dynamic-state extensions, or Vulkan 1.3 core;
-// the extensions in vk_require_ext; the features vk_require_features_missing lists; subgroup ballot, shuffle and vote;
+// the extensions in vk_require_ext; the features vk_require_features_missing lists; subgroup ballot, shuffle and vote
+// in vertex, geometry, fragment and compute shaders;
 // a queue family with graphics and compute. Presenting to the game's window is checked by the game alone.
 // VK_EXT_external_memory_host is optional: with it the CPU-visible pools are imported guest memory, without it they are
 // host-visible copies kept in step with guest memory (shadow storage, runtime/vk_memory.c), as on Linux.
@@ -36,7 +37,7 @@ static const char *const vk_require_ext[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK
                                              VK_EXT_DEPTH_CLIP_CONTROL_EXTENSION_NAME};
 #define VK_REQUIRE_EXT_COUNT ((int)(sizeof vk_require_ext / sizeof *vk_require_ext))
 
-#define VK_REQUIRE_MISSING_MAX 24
+#define VK_REQUIRE_MISSING_MAX 32
 
 // On Vulkan 1.2 these extensions provide the commands promoted to core 1.3.
 static const char *const vk_require_path_ext[] = {
@@ -213,6 +214,16 @@ static inline void vk_require_check_api(const VkRequireProcs *p, VkPhysicalDevic
         };
         for (size_t i = 0; i < sizeof required / sizeof *required; i++)
             if (!(subgroup.supportedOperations & required[i].bit)) vk_require_note(r, required[i].name);
+        // The translator can emit subgroup instructions in each pipeline stage
+        // used by vk_pipeline.c. Operation flags alone can cover compute only.
+        const struct { VkShaderStageFlagBits bit; const char *name; } stages[] = {
+            {VK_SHADER_STAGE_COMPUTE_BIT, "compute subgroup support"},
+            {VK_SHADER_STAGE_VERTEX_BIT, "vertex subgroup support"},
+            {VK_SHADER_STAGE_GEOMETRY_BIT, "geometry subgroup support"},
+            {VK_SHADER_STAGE_FRAGMENT_BIT, "fragment subgroup support"},
+        };
+        for (size_t i = 0; i < sizeof stages / sizeof stages[0]; i++)
+            if (!(subgroup.supportedStages & stages[i].bit)) vk_require_note(r, stages[i].name);
     } else if (api_ok) vk_require_note(r, "vkGetPhysicalDeviceProperties2");
     uint32_t nq = 0;
     p->queues(pd, &nq, NULL);

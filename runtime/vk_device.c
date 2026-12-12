@@ -200,8 +200,8 @@ static int pick_device(void) {
         if (!req.usable) {
             char why[512];
             size_t k = 0;
-            for (int m = 0; m < req.n_missing && m < VK_REQUIRE_MISSING_MAX; m++)
-                k += (size_t)snprintf(why + k, k < sizeof why ? sizeof why - k : 0, "%s%s", m ? ", " : "", req.missing[m]);
+            for (int m = 0; m < req.n_missing && m < VK_REQUIRE_MISSING_MAX && k < sizeof why; m++)
+                k += (size_t)snprintf(why + k, sizeof why - k, "%s%s", m ? ", " : "", req.missing[m]);
             rt_log("vk: gpu %u skipped: lacks %s", i, why);
             continue;
         }

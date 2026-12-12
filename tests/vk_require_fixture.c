@@ -7,6 +7,8 @@
 static uint32_t actual_api, selected_api;
 static int missing_extension = -1, missing_feature = -1, feature_queries, have_queue = 1;
 static int hide_path_extensions;
+static VkShaderStageFlags stages = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT |
+                                   VK_SHADER_STAGE_GEOMETRY_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 static int missing_subgroup = -1, property_queries;
 static const VkSubgroupFeatureFlags subgroup_bits[] = {
     VK_SUBGROUP_FEATURE_BALLOT_BIT, VK_SUBGROUP_FEATURE_SHUFFLE_BIT, VK_SUBGROUP_FEATURE_VOTE_BIT};
@@ -31,6 +33,7 @@ static VKAPI_ATTR void VKAPI_CALL properties2(VkPhysicalDevice pd, VkPhysicalDev
     VkPhysicalDeviceSubgroupProperties *subgroup = p->pNext;
     assert(subgroup && subgroup->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES);
     assert(subgroup->pNext == NULL);
+    subgroup->supportedStages = stages;
     subgroup->subgroupSize = 32;
     subgroup->supportedOperations = VK_SUBGROUP_FEATURE_BASIC_BIT;
     for (int i = 0; i < 3; i++)
@@ -190,6 +193,18 @@ int main(void) {
         for (missing_subgroup = 0; missing_subgroup < 3; missing_subgroup++)
             expect_missing(check(VK_API_VERSION_1_3), subgroup_names[missing_subgroup]);
         missing_subgroup = -1;
+        VkShaderStageFlags all = stages;
+        stages = VK_SHADER_STAGE_COMPUTE_BIT;
+        assert(!check(VK_API_VERSION_1_3).usable);
+        stages = all & ~VK_SHADER_STAGE_VERTEX_BIT;
+        expect_missing(check(VK_API_VERSION_1_3), "vertex subgroup support");
+        stages = all & ~VK_SHADER_STAGE_GEOMETRY_BIT;
+        expect_missing(check(VK_API_VERSION_1_3), "geometry subgroup support");
+        stages = all & ~VK_SHADER_STAGE_FRAGMENT_BIT;
+        expect_missing(check(VK_API_VERSION_1_3), "fragment subgroup support");
+        stages = all & ~VK_SHADER_STAGE_COMPUTE_BIT;
+        expect_missing(check(VK_API_VERSION_1_3), "compute subgroup support");
+        stages = all;
     }
     // Promoted commands need no extension names on the core 1.3 path.
     hide_path_extensions = 1;
