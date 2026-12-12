@@ -417,6 +417,13 @@ class CheckLanguageTest(unittest.TestCase):
         self.assertEqual(e.exception.id, 'check.lang_missing')
 
 
+def cancel_window_timers(root):
+    # Each test owns a separate Tk interpreter. Cancel pending Tcl timers,
+    # including ttk progress animation, before another test runs its event loop.
+    for timer in root.tk.call('after', 'info'):
+        root.tk.call('after', 'cancel', timer)
+
+
 class LanguageWindowTest(unittest.TestCase):
     """installer/gui.py: the language list follows the chosen game files (with a stand-in for the probe process) and
     the install folder's recorded language."""
@@ -435,6 +442,7 @@ class LanguageWindowTest(unittest.TestCase):
         except tk.TclError:
             self.skipTest('no display')
         self.addCleanup(self.root.destroy)
+        self.addCleanup(cancel_window_timers, self.root)
         self.root.withdraw()
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -465,6 +473,23 @@ class LanguageWindowTest(unittest.TestCase):
     def finish(self, probe, languages):
         probe.result = {'type': 'languages', 'languages': languages, 'release': 'r'}
         self.app.poll_probe()
+
+    def test_replacing_a_pending_read_keeps_one_poll_timer(self):
+        def polls():
+            return [timer for timer in self.root.tk.call('after', 'info')
+                    if 'poll_probe' in self.root.tk.call('after', 'info', timer)[0]]
+
+        self.choose('us.nsp')
+        self.choose('jp.nsp')
+        self.assertEqual(len(self.made), 2)
+        self.assertEqual(len(polls()), 1)
+        from installer import gui
+        self.root.after(gui.POLL_MS + 10)
+        self.root.update()  # still waiting for the second read
+        self.assertEqual(len(polls()), 1)
+        self.finish(self.made[-1], self.JP)
+        self.assertEqual(polls(), [])
+        self.assertEqual(self.app.languages, self.JP)
 
     def test_returning_to_the_files_shown_drops_the_other_read(self):
         self.choose('us.nsp')
@@ -552,6 +577,7 @@ class UpdateBannerTest(unittest.TestCase):
         def destroy():
             if not self.destroyed:
                 self.destroyed.append(True)
+                cancel_window_timers(self.root)
                 real_destroy()
         self.root.destroy = destroy
         self.addCleanup(destroy)

@@ -103,6 +103,8 @@ class App:
         self.probe_for = None            # the inputs the shown languages are of (guilogic.probe_inputs)
         self.probe_for_dest = None       # after a failed read: the install folder whose recorded languages show
         self.probe_after = None
+        self.probe_poll_after = None
+        root.bind('<Destroy>', self.stop_probe_timers, add='+')
         self.probe_status = ('ui.langs_hint', {})   # the line under the language box: (text id, params)
         self.probe_done_status = self.probe_status   # that line for probe_for, put back when its files are chosen again
         self.screen = None
@@ -382,16 +384,31 @@ class App:
 
     # ---- the languages of the game files ---------------------------------------------------------------------------
 
-    def queue_probe(self, *_):
+    def stop_probe_timers(self, event):
+        if event.widget is self.root:
+            self.cancel_probe_start()
+            self.cancel_probe_poll()
+
+    def cancel_probe_start(self):
         if self.probe_after is not None:
             self.root.after_cancel(self.probe_after)
+            self.probe_after = None
+
+    def cancel_probe_poll(self):
+        if self.probe_poll_after is not None:
+            self.root.after_cancel(self.probe_poll_after)
+            self.probe_poll_after = None
+
+    def queue_probe(self, *_):
+        self.cancel_probe_start()
         self.probe_after = self.root.after(PROBE_DELAY_MS, self.start_probe)
 
     def start_probe(self):
         """Read the languages of the chosen game files, unless they are the ones already shown or being read."""
-        self.probe_after = None
+        self.cancel_probe_start()
         inputs = self.current_inputs()
         if inputs is None:
+            self.cancel_probe_poll()
             self.probe, self.probe_for = None, None
             self.set_languages(self.recorded_languages(), ('ui.langs_hint', {}))
             self.probe_done_status = self.probe_status
@@ -400,6 +417,7 @@ class App:
         if inputs == self.probe_for and self.probe_for_dest in (None, dest):
             # back to the files shown: a read of other files started since is dropped
             if self.probe is not None:
+                self.cancel_probe_poll()
                 self.probe = None
                 self.probe_status = self.probe_done_status
                 self.fill_languages()
@@ -409,14 +427,17 @@ class App:
         self.probe = LanguageProbe(self.layout.python, inputs, cwd=self.layout.root)
         self.probe_status = ('ui.langs_checking', {})
         self.fill_languages()
-        self.root.after(POLL_MS, self.poll_probe)
+        # An outstanding poll reads self.probe, so it will follow the replacement.
+        if self.probe_poll_after is None:
+            self.probe_poll_after = self.root.after(POLL_MS, self.poll_probe)
 
     def poll_probe(self):
+        self.cancel_probe_poll()
         probe = self.probe
         if probe is None:
             return
         if not probe.done():
-            self.root.after(POLL_MS, self.poll_probe)
+            self.probe_poll_after = self.root.after(POLL_MS, self.poll_probe)
             return
         self.probe = None
         if probe.inputs != self.current_inputs():   # the fields changed while it ran; their own read is queued
