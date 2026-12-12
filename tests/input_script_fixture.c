@@ -1,6 +1,7 @@
 // Exercise the production scheduler with deterministic clocks and no SDL or game files.
 #include <assert.h>
 #include <stdint.h>
+#include <string.h>
 #include "input_script.h"
 
 static int logs;
@@ -17,6 +18,17 @@ static uint64_t poll(ScriptEv *events, int count, uint64_t tick, int64_t world_u
     return buttons & ~(1ull << 15);
 }
 int main(void) {
+    char name[32];
+    int timed;
+    double at;
+    const char *args = input_script_parse_head("  \t@26.5 LSTICK 0 32767 900", 0, &timed, &at, name);
+    assert(args && timed && at == 26.5 && !strcmp(name, "LSTICK") && !strcmp(args, " 0 32767 900"));
+    args = input_script_parse_head("\xEF\xBB\xBF@4500 A 200", 1, &timed, &at, name);
+    assert(args && timed && at == 4500 && !strcmp(name, "A") && !strcmp(args, " 200"));
+    args = input_script_parse_head("\xEF\xBB\xBF  300 B", 1, &timed, &at, name);
+    assert(args && !timed && at == 300 && !strcmp(name, "B") && !*args);
+    assert(!input_script_parse_head("  \t", 0, &timed, &at, name));
+    assert(!input_script_parse_head("\xEF\xBB\xBF@20 X", 0, &timed, &at, name));
     ScriptEv mixed[] = {
         {.at = 300, .hold = 4, .bit = 0},
         {.at = 25000000, .hold = 50000, .bit = 2, .timed = 1},

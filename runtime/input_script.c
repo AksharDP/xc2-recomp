@@ -1,4 +1,15 @@
 #include "input_script.h"
+#include <stdio.h>
+#include <string.h>
+
+const char *input_script_parse_head(const char *line, int first, int *timed, double *at, char name[32]) {
+    if (first && !strncmp(line, "\xEF\xBB\xBF", 3)) line += 3;
+    line += strspn(line, " \t");
+    *timed = line[0] == '@';
+    int off = 0;
+    if (sscanf(line + *timed, "%lf %31s%n", at, name, &off) < 2 || *at < 0) return NULL;
+    return line + *timed + off;
+}
 
 void input_script_apply(ScriptEv *events, int count, uint64_t frame, uint64_t tick, int64_t world_us,
                         uint64_t *buttons, int32_t left[2], int32_t right[2], int *capture, ScriptLog log) {
