@@ -38,7 +38,7 @@ static VkCtx fixture_context;
 VkCtx *vk_ctx(void) { return &fixture_context; }
 void vk_queue_lock(void) {}
 void vk_queue_unlock(void) {}
-VKAPI_ATTR VkResult VKAPI_CALL vkDeviceWaitIdle(VkDevice device) { (void)device; return VK_SUCCESS; }
+VkResult vk_device_wait_idle(VkDevice device) { (void)device; return VK_SUCCESS; }
 // No timeline here: nothing has completed. vk_mem_shutdown's collect_locked reads it after it marks every dead
 // resource done (tl 0), so 0 still frees them.
 uint64_t vk_sync_fence_done(void) { return 0; }
