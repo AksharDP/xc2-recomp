@@ -608,7 +608,8 @@ int cfg_save_to(const char *path) {
     Out o = {0};
     for (int i = 0; i < nl; i++) {
         if (drop[i]) {
-            // the line leaves the file; keys inserted after it still need a line ending before them
+            // The UTF-8 marker belongs to the file, even when Reset removes its first setting.
+            if (i == 0 && lines[i].n >= 3 && !memcmp(lines[i].s, "\xEF\xBB\xBF", 3)) put(&o, lines[i].s, 3);
         } else if (replace[i] >= 0) {
             // keep the line's indentation and key spelling, put the new value after " = "
             const char *s = lines[i].s;
