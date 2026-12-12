@@ -151,9 +151,12 @@ static void tex_gen_bump(uint64_t addr) {
 }
 
 static int material_anisotropy;
+static float material_lod_bias;
 static volatile int32_t tex_ready;
 static void tex_init(void *p) {
     (void)p;
+    double bias = cfg_double("XC2_MATERIAL_LOD_BIAS");
+    if (bias >= -2 && bias <= 2) material_lod_bias = (float)bias;
     int af = cfg_int("XC2_ANISOTROPY");
     if (af == 1 || af == 2 || af == 4 || af == 8 || af == 16) material_anisotropy = af;
     __atomic_store_n(&tex_ready, 1, __ATOMIC_RELEASE);
@@ -2151,12 +2154,14 @@ static VkSampler make_sampler(VkCtx *c, const samp_par *d) {
     if (mf <= NVN_MIN_FILTER_LINEAR) si.maxLod = si.minLod + 0.25f;   // not mipmapped: stay on the base level
     if (si.maxLod < si.minLod) si.maxLod = si.minLod;
     float lim = c->props.limits.maxSamplerLodBias;
-    si.mipLodBias = fmaxf(-lim, fminf(lim, d->lod_bias));
-    // Keep the original descriptor for scene bias, point reads and cache identity.
-    float aniso = d->aniso;
-    if (material_anisotropy && aniso > 1 && !d->cmp_mode && !d->reduction &&
-        si.minFilter == VK_FILTER_LINEAR && si.magFilter == VK_FILTER_LINEAR && mf > NVN_MIN_FILTER_LINEAR)
-        aniso = (float)material_anisotropy;
+    // Test the original material descriptor even when the user turns anisotropy off.
+    float aniso = d->aniso, bias = d->lod_bias;   // includes any scene bias from FSR
+    if (aniso > 1 && !d->cmp_mode && !d->reduction &&
+        si.minFilter == VK_FILTER_LINEAR && si.magFilter == VK_FILTER_LINEAR && mf > NVN_MIN_FILTER_LINEAR) {
+        if (material_anisotropy) aniso = (float)material_anisotropy;
+        if (material_lod_bias) bias += material_lod_bias;
+    }
+    si.mipLodBias = fmaxf(-lim, fminf(lim, bias));
     if (aniso > 1) {
         si.anisotropyEnable = VK_TRUE;
         si.maxAnisotropy = fminf(aniso, c->props.limits.maxSamplerAnisotropy);
