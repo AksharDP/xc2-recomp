@@ -167,6 +167,7 @@ static int pick_device(void) {
     const char *e = cfg_get("XC2_GPU_INDEX");   // no fixed default: the best device when unset
     int want = e && *e ? atoi(e) : -1;
     const char *name = cfg_get("XC2_GPU_NAME");
+    int aliases = cfg_bool("XC2_VK_KHR_DISPATCH");
     int best = -1, best_score = -1, best_import = 0;
     for (uint32_t i = 0; i < n; i++) {
         VkPhysicalDeviceProperties p;
@@ -176,12 +177,12 @@ static int pick_device(void) {
         if (want >= 0 && (int)i != want) continue;
         if (name && *name && !name_has(p.deviceName, name)) continue;
         VkRequireResult req;
-        vk_require_check(&k_require_procs, pd[i], &req);
+        vk_require_check_mode(&k_require_procs, pd[i], &req, aliases);
         if (!req.usable) {
             char why[512];
             size_t k = 0;
-            for (int m = 0; m < req.n_missing && m < VK_REQUIRE_MISSING_MAX; m++)
-                k += (size_t)snprintf(why + k, k < sizeof why ? sizeof why - k : 0, "%s%s", m ? ", " : "", req.missing[m]);
+            for (int m = 0; m < req.n_missing && m < VK_REQUIRE_MISSING_MAX && k < sizeof why; m++)
+                k += (size_t)snprintf(why + k, sizeof why - k, "%s%s", m ? ", " : "", req.missing[m]);
             rt_log("vk: gpu %u skipped: lacks %s", i, why);
             continue;
         }
@@ -317,9 +318,8 @@ static int create_device(void) {
     // negotiation still requires 1.3; this switch alone does not make an older driver usable.
     int extension_dispatch = cfg_bool("XC2_VK_KHR_DISPATCH");
     if (extension_dispatch) {
-        const char *needed[] = {VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME, VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME,
-                                VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME, VK_EXT_EXTENDED_DYNAMIC_STATE_2_EXTENSION_NAME};
-        for (size_t i = 0; i < sizeof needed / sizeof needed[0]; i++) {
+        const char *const *needed = vk_dispatch_ext;
+        for (size_t i = 0; i < VK_DISPATCH_EXT_COUNT; i++) {
             if (!has_ext(ep, ne, needed[i])) {
                 rt_log("vk: XC2_VK_KHR_DISPATCH needs %s", needed[i]);
                 free(ep);

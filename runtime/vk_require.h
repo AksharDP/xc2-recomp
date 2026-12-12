@@ -76,9 +76,17 @@ static inline int vk_require_has(const VkExtensionProperties *e, uint32_t n, con
     return 0;
 }
 
+// Core dispatch needs none of these aliases. In forced mode the first two
+// are enabled explicitly and the dynamic states by OPTIONAL_EXT.
+static const char *const vk_dispatch_ext[] = {
+    VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME, VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME,
+    VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME, VK_EXT_EXTENDED_DYNAMIC_STATE_2_EXTENSION_NAME,
+};
+#define VK_DISPATCH_EXT_COUNT (sizeof vk_dispatch_ext / sizeof *vk_dispatch_ext)
+
 // Fills r for one device. The features of a device below Vulkan 1.3 are not queried: their 1.2 and 1.3 structures
 // need that version, and such a device is refused for its version already.
-static inline void vk_require_check(const VkRequireProcs *p, VkPhysicalDevice pd, VkRequireResult *r) {
+static inline void vk_require_check_mode(const VkRequireProcs *p, VkPhysicalDevice pd, VkRequireResult *r, int aliases) {
     memset(r, 0, sizeof *r);
     VkPhysicalDeviceProperties props;
     p->props(pd, &props);
@@ -93,14 +101,34 @@ static inline void vk_require_check(const VkRequireProcs *p, VkPhysicalDevice pd
         if (!vk_require_has(e, ne, vk_require_ext[i])) vk_require_note(r, vk_require_ext[i]);
     r->host_import = vk_require_has(e, ne, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
     int clip_ext = vk_require_has(e, ne, VK_EXT_DEPTH_CLIP_CONTROL_EXTENSION_NAME);
+    int query_states = aliases && api_ok;
+    if (aliases) {
+        for (size_t i = 0; i < VK_DISPATCH_EXT_COUNT; i++) {
+            if (!vk_require_has(e, ne, vk_dispatch_ext[i])) {
+                vk_require_note(r, vk_dispatch_ext[i]);
+                query_states = 0;
+            }
+        }
+    }
     free(e);
+    if (query_states && !p->features2) vk_require_note(r, "vkGetPhysicalDeviceFeatures2");
     if (api_ok && p->features2) {
         VkPhysicalDeviceDepthClipControlFeaturesEXT clip = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_CONTROL_FEATURES_EXT};
         VkPhysicalDeviceVulkan13Features f13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
                                                 .pNext = clip_ext ? &clip : NULL};
         VkPhysicalDeviceVulkan12Features f12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &f13};
         VkPhysicalDeviceFeatures2 f2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &f12};
+        VkPhysicalDeviceExtendedDynamicState2FeaturesEXT eds2 = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_2_FEATURES_EXT};
+        VkPhysicalDeviceExtendedDynamicStateFeaturesEXT eds = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT, .pNext = &eds2};
+        if (query_states) {
+            eds2.pNext = f13.pNext;
+            f13.pNext = &eds;
+        }
         p->features2(pd, &f2);
+        if (query_states && !eds.extendedDynamicState) vk_require_note(r, "extendedDynamicState");
+        if (query_states && !eds2.extendedDynamicState2) vk_require_note(r, "extendedDynamicState2");
         const char *names[VK_REQUIRE_MISSING_MAX];
         int n = vk_require_features_missing(&f2.features, &f12, &f13, &clip, names, VK_REQUIRE_MISSING_MAX);
         for (int i = 0; i < n && i < VK_REQUIRE_MISSING_MAX; i++)
@@ -119,6 +147,10 @@ static inline void vk_require_check(const VkRequireProcs *p, VkPhysicalDevice pd
     }
     if (!gc) vk_require_note(r, "a graphics and compute queue family");
     r->usable = r->n_missing == 0;
+}
+
+static inline void vk_require_check(const VkRequireProcs *p, VkPhysicalDevice pd, VkRequireResult *r) {
+    vk_require_check_mode(p, pd, r, 0);
 }
 
 #endif

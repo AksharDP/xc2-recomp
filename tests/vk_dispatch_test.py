@@ -46,6 +46,14 @@ class DispatchTest(unittest.TestCase):
             missing('Vulkan headers required')
         cls.includes = ['-I', str(ROOT / 'runtime'), '-I', str(vma), '-I', str(vulkan)]
 
+    def test_device_eligibility_before_ranking(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / ('eligibility.exe' if os.name == 'nt' else 'eligibility')
+            subprocess.run([self.cc, '-std=c17', '-Wall', '-Wextra', '-Werror', *self.includes,
+                            str(ROOT / 'tests/vk_dispatch_require_fixture.c'), '-o', str(exe)],
+                           check=True, timeout=60)
+            subprocess.run([str(exe)], check=True, timeout=10)
+
     def test_recorder_uses_dispatch_in_direct_and_replay_calls(self):
         # Compile the actual recorder, including its token-pasted direct and
         # replay calls. No core 1.3 command import may bypass the dispatch table.
