@@ -1,5 +1,8 @@
 // Windows implementation of platform.h: CreateThread, QueryPerformanceCounter, high-resolution waitable timers,
 // SRW locks and condition variables.
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0602   // GetCurrentThreadStackLimits requires Windows 8 or newer.
+#endif
 #include <intrin.h>
 #include <io.h>
 #include <signal.h>

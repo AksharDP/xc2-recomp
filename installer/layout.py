@@ -153,6 +153,8 @@ def release_translator(root):
 
 FSR_DLLS = ('amd_fidelityfx_loader_vk.dll', 'amd_fidelityfx_upscaler_vk.dll', 'amd_fidelityfx_framegeneration_vk.dll',
             'amd_fidelityfx_vk.dll')
+STREAMLINE_DLLS = ('sl.interposer.dll', 'sl.common.dll', 'sl.dlss.dll', 'sl.dlss_g.dll',
+                   'sl.reflex.dll', 'sl.pcl.dll', 'nvngx_dlss.dll', 'nvngx_dlssg.dll', 'NvLowLatencyVk.dll')
 
 
 def dev_fsr_dlls(root):
@@ -165,14 +167,20 @@ def dev_fsr_dlls(root):
     return tuple(found.values())
 
 
+def dev_streamline_dlls(root):
+    """NVIDIA Streamline / DLSS / Reflex libraries from build/streamline-dlls if present."""
+    d = root / 'build' / 'streamline-dlls'
+    return tuple(d / n for n in STREAMLINE_DLLS if (d / n).is_file())
+
+
 def release_dlls(root):
-    """The DLLs xc2.exe loads: SDL3 and Opus, the C++ runtime of the llvm-mingw it is linked with, and AMD's FSR SDK
-    libraries (the loader, the upscaler and the frame generation effect). Those only when present: the game runs without
-    them, and an older setup used as tools_fallback lacks them."""
+    """The DLLs xc2.exe loads: SDL3 and Opus, the C++ runtime of the llvm-mingw it is linked with, AMD's FSR SDK
+    libraries, and NVIDIA's Streamline / DLSS / Reflex libraries when present."""
     fsr = tuple(root / 'bin' / n for n in FSR_DLLS if (root / 'bin' / n).is_file())
+    sl = tuple(root / 'bin' / n for n in STREAMLINE_DLLS if (root / 'bin' / n).is_file())
     return (root / 'bin' / 'SDL3.dll', root / 'bin' / 'libopus-0.dll',
             *(root / 'llvm' / 'bin' / n for n in ('libc++.dll', 'libunwind.dll', 'libwinpthread-1.dll')),
-            *fsr)
+            *fsr, *sl)
 
 
 def release_layout(root):
@@ -222,7 +230,7 @@ def dev_layout(root):
         runtime=root / 'runtime', runtime_lib=root / 'build' / 'install-rtlib' / 'libxc2rt.a',
         ninja=UCRT / ('ninja' + EXE),
         xlate=root / 'build' / 'xlate' / ('xc2_xlate' + EXE),
-        dlls=(*sorted((deps / 'bin').glob('*.dll')), *dev_fsr_dlls(root)),
+        dlls=(*sorted((deps / 'bin').glob('*.dll')), *dev_fsr_dlls(root), *dev_streamline_dlls(root)),
         ini_example=root / 'xc2.ini.example', temp=root / 'build' / 'install-temp')
 
 

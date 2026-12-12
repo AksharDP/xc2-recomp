@@ -169,7 +169,7 @@
 # render_scale = game
 # Post-process anti-aliasing of the 3D scene, before the interface is drawn: off, fxaa (lighter, softens a little) or
 # smaa (SMAA 1x: sharper, a little more GPU time). Meant for game_taa = 0 (the
-# game's temporal anti-aliasing off), works on top of it too; not applied while AMD FSR's temporal upscaling (fsr3)
+# game's temporal anti-aliasing off), works on top of it too; not applied while AMD FSR or NVIDIA DLSS temporal upscaling
 # takes the frame. Window scaling with FSR 1 (upscaler) does not affect it. A change in the settings menu (F1) takes
 # effect at once; an edit of this file at the next start.
 # aa = off
@@ -192,9 +192,26 @@
 # (no_game_sharpen), so it is off by default. Changes take effect at once.
 # fsr_sharpness = 0
 # AMD FSR Frame Generation: an interpolated frame between two drawn ones, so the display runs at about twice the frame
-# rate. Needs fsr3 = 1; sensible only with fps_limit at about half the display rate. Off by default. Changes take effect
-# at once. Like FSR it uses AMD's library where that runs, else what is built into the game.
+# rate. Use fsr3 = 1 or dlss = 1 and set fps_limit near half the display rate. With DLSS the built-in FSR frame
+# generator keeps Streamline in the presentation path. With AMD FSR the external library is preferred when available.
 # frame_gen = 0
+# NVIDIA DLSS Super Resolution / DLAA (Windows, NVIDIA RTX GPU, Streamline DLLs next to the game): replaces the game's
+# temporal anti-aliasing and scaling; uses DLAA when render_scale = 100 and DLSS otherwise. Changes take effect at once.
+# Keep game_taa = 1 for either temporal upscaler. The menu switches between FSR and DLSS.
+# dlss = 0
+# DLSS quality preset: auto (follows render_scale), dlaa (100), ultra_quality (75), quality (67), balanced (58),
+# performance (50), or ultra_performance (33). Changes take effect at once; render_scale matches the preset on restart.
+# dlss_quality = auto
+# DLSS neural model preset: K (Transformer v1 default), M / L (Transformer 2), J, E / F (lightweight CNN), or default
+# (driver per-mode selection). Changes take effect at once.
+# dlss_model = K
+# NVIDIA DLSS Frame Generation (Windows, NVIDIA RTX 40+ GPU): off, 2x (on), 3x / 4x (RTX 50+ Multi Frame Generation),
+# or dynamic (Dynamic MFG when supported, otherwise auto FG). Requires dlss = 1 or fsr3 = 1 for scene inputs and
+# automatically enables NVIDIA Reflex. Changes take effect at once.
+# dlss_fg = off
+# NVIDIA Reflex Low Latency (Windows, NVIDIA GTX 900+ GPU): off, on, or boost (keeps GPU clocks elevated). Off by
+# default; kept on automatically whenever dlss_fg is active. Changes take effect at once.
+# reflex = off
 # Picture shape when the window's differs from the game resolution's (a 16:9 game on a 16:10 screen): keep (its
 # proportions, with black bars) or stretch (over the whole window). Changes take effect at once.
 # picture_fit = keep

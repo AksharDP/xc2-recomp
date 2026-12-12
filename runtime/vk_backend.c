@@ -32,6 +32,7 @@
 #include "nvn_api.h"
 #include "vk.h"
 #include "vk_exec.h"
+#include "vk_sl.h"
 #include "platform/platform.h"
 
 #define WEAK __attribute__((weak))
@@ -49,7 +50,7 @@ static void stop_at_frame(uint64_t presented) {
     if (stop != ~0ull && presented + 1 >= stop) gfx_exit_saved("XC2_STOP_FRAME reached");
 }
 
-typedef struct { VkImage image; VkFormat format; int w, h, has_crop, crop[4]; uint64_t frame, at, queued, value, seq; VkFsrFrame fsr; } PresentJob;
+typedef struct { VkImage image; VkFormat format; int w, h, has_crop, crop[4]; uint64_t frame, at, queued, value, seq, sl_frame; VkFsrFrame fsr; } PresentJob;
 
 static PlatMutex pl = PLAT_MUTEX_INIT;
 static PlatCond pcv = PLAT_COND_INIT;   // job queued, job taken, job submitted
@@ -105,6 +106,7 @@ static void present_main(void *arg) {
         plat_mutex_unlock(&pl);
         if (flight_on) vk_thumbs_frame(j.frame);
         vk_fsr3_frame_show(&j.fsr);
+        vk_sl_set_present_frame(j.sl_frame);
         int pair = vk_present_blit_pair(j.image, VK_IMAGE_LAYOUT_GENERAL, j.format, j.w, j.h, j.has_crop ? j.crop : NULL);
         plat_mutex_lock(&pl);
         blit_seq = j.seq;   // the game's image of this present is free to write once its blit is queued
@@ -122,7 +124,7 @@ static void present_main(void *arg) {
         if (pair) {
             present_pair(&j, f);
         } else {
-            if (!vk_fg_active()) wait_until(j.at);   // the library paces its own two presents (vk_fg.c)
+            if (!vk_fg_active() && !vk_sl_dlssg_active()) wait_until(j.at);
             last_gen = 0;   // the next generated picture starts the spacing anew
         }
         uint64_t t1 = kern_now_ns();
@@ -184,8 +186,9 @@ static void present_image(const tex_t *t, const int crop[4], uint64_t at_ns, uin
         return;
     }
     PresentJob j = {.image = img->image, .format = img->format, .w = (int)img->width, .h = (int)img->height, .frame = frame,
-                    .at = at_ns, .queued = queued, .value = value};
+                    .at = at_ns, .queued = queued, .value = value, .sl_frame = vk_sl_replay_frame()};
     vk_fsr3_frame_take(&j.fsr);   // this frame's depth, motion and HUD-less scene, for frame generation at the present
+    if (j.fsr.valid && j.fsr.fresh && j.fsr.sl_frame_id) j.sl_frame = j.fsr.sl_frame_id;
     if (crop) {
         j.has_crop = 1;
         for (int i = 0; i < 4; i++) j.crop[i] = crop[i];
@@ -209,7 +212,7 @@ static void present_image(const tex_t *t, const int crop[4], uint64_t at_ns, uin
 enum { RI_SUBMIT, RI_PRESENT, RI_RELEASE };
 typedef struct {
     int kind, n, has_crop, crop[4];
-    uint64_t value, submit_no, at, queued;
+    uint64_t value, submit_no, at, queued, sl_frame;
     uint64_t *h;
     void *mcap, *ucap;  // RI_SUBMIT: the submit-time captures (vk_mem_capture, vk_usnap_capture)
     const void **progs; // RI_SUBMIT: the programs its replay may read (vk_usnap_programs, a copy); nprogs -1: any
@@ -275,11 +278,16 @@ uint64_t gfx_replayed_submits(void) {
     return v;
 }
 
-static uint64_t submit_sync(const uint64_t *handles, int n) {
+static uint64_t submit_sync(const uint64_t *handles, int n, uint64_t sl_frame) {
     vk_sync_start();
     vk_present_drain();
     vk_texture_new_submit();
-    return vk_sync_submit(handles, n);
+    // The simulation may already be on the next frame. Use the frame ID saved at submission for markers.
+    vk_sl_set_replay_frame(sl_frame);
+    vk_sl_marker(VK_SL_MARKER_RENDER_START, sl_frame);
+    uint64_t f = vk_sync_submit(handles, n);
+    vk_sl_marker(VK_SL_MARKER_RENDER_END, sl_frame);
+    return f;
 }
 
 // XC2_WAIT_SITES=1 (diagnostics): the replay thread's busy time, by item kind, logged every 2 s.
@@ -334,7 +342,7 @@ static void replay_main(void *arg) {
         plat_mutex_unlock(&rl);
         if (it.kind == RI_SUBMIT) {
             if (it.n) vk_exec_captures(it.mcap, it.ucap);
-            uint64_t f = submit_sync(it.h, it.n);
+            uint64_t f = submit_sync(it.h, it.n, it.sl_frame);
             if (f != it.value)
                 rt_fatal("vk: replayed submission signalled %llu, queued as %llu", (unsigned long long)f,
                          (unsigned long long)it.value);
@@ -347,6 +355,7 @@ static void replay_main(void *arg) {
             uint64_t frame = __atomic_add_fetch(&gfx_counters.frames, 1, __ATOMIC_RELAXED);
             vk_capture_frame(frame);
             stop_at_frame(frame);
+            vk_sl_set_replay_frame(it.sl_frame);
             present_image(it.tex, it.has_crop ? it.crop : NULL, it.at, it.queued, frame, it.value);
             free((void *)it.tex);
         }
@@ -470,6 +479,7 @@ static void vk_be_present(const tex_t *t, const int crop[4], uint64_t at_ns) {
         vk_capture_frame(frame);
         stop_at_frame(frame);
         perf_present(frame);   // before vk_exec_frame_log, which resets the frame's exec counts the flight recorder reads
+        vk_sl_set_replay_frame(vk_sl_current_frame());
         present_image(t, crop, at_ns, kern_now_ns(), frame, 0);
         return;
     }
@@ -492,7 +502,8 @@ static void vk_be_present(const tex_t *t, const int crop[4], uint64_t at_ns) {
     tex_t *copy = malloc(sizeof *copy);
     if (!copy) rt_fatal("vk: out of memory (replay queue)");
     memcpy(copy, t, sizeof *copy);
-    ReplayItem it = {.kind = RI_PRESENT, .tex = copy, .at = at_ns, .queued = kern_now_ns()};
+    ReplayItem it = {.kind = RI_PRESENT, .tex = copy, .at = at_ns, .queued = kern_now_ns(),
+                     .sl_frame = vk_sl_current_frame()};
     if (crop) {
         it.has_crop = 1;
         for (int i = 0; i < 4; i++) it.crop[i] = crop[i];
@@ -770,12 +781,13 @@ static uint64_t vk_be_submit(const uint64_t *handles, int n) {
     void *mcap = n ? vk_mem_capture() : NULL, *ucap = n ? vk_usnap_capture(mcap, handles, n) : NULL;
     if (!gfx_replay_async()) {
         if (n) vk_exec_captures(mcap, ucap);
-        uint64_t f = submit_sync(handles, n);
+        uint64_t f = submit_sync(handles, n, vk_sl_current_frame());
         plat_mutex_unlock(&cap_lock);
         flight_bound();
         return f;
     }
-    ReplayItem it = {.kind = RI_SUBMIT, .n = n, .submit_no = nvn_submit_count(), .mcap = mcap, .ucap = ucap};
+    ReplayItem it = {.kind = RI_SUBMIT, .n = n, .submit_no = nvn_submit_count(), .mcap = mcap, .ucap = ucap,
+                     .sl_frame = vk_sl_current_frame()};
     if (n) {   // copied before the queue: the replay frees the capture
         const void *const *pl;
         it.nprogs = vk_usnap_programs(ucap, &pl);

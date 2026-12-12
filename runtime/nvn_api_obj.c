@@ -17,6 +17,7 @@
 #include "nvn_api.h"
 #include "nvn_hmap.h"
 #include "nvn_tex.h"
+#include "vk_sl.h"
 #include "platform/platform.h"
 
 // ---------- Descriptor pools
@@ -782,6 +783,9 @@ NVN_API(nvnWindowAcquireTexture) {
         s->fenced = 3;
         s->fence = 0;
     }
+    uint64_t sl_fid = vk_sl_frame_begin();
+    vk_sl_reflex_sleep(sl_fid);
+    vk_sl_marker(VK_SL_MARKER_SIM_START, sl_fid);
     work_start = kern_now_ns();
     ret_x(c, NVN_WINDOW_ACQUIRE_TEXTURE_RESULT_SUCCESS);
 }
@@ -793,6 +797,7 @@ NVN_API(nvnWindowAcquireTexture) {
 NVN_API(nvnQueuePresentTexture) {
     win_t *o = arg_p(c, 1);
     int idx = (int)arg_x(c, 2);
+    vk_sl_marker(VK_SL_MARKER_SIM_END, vk_sl_current_frame());
     movie_tick(c);   // ov_movie.c: hand over decoded movie frames that are due; needs the core, so before the wait
     NVN_BLOCKING();
     if (o->magic != NVN_WIN_MAGIC || idx < 0 || idx >= o->ntex || idx >= 4 || !o->tex[idx])
