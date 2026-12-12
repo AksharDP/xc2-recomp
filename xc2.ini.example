@@ -19,7 +19,7 @@
 
 [performance]
 # The keys of this section and of [diagnostics] are for testing and troubleshooting, and take effect at the next start.
-# The Advanced tab of the settings menu (F1) shows all of them except zstd_native and zstd_check.
+# The Advanced tab of the settings menu (F1) shows all of them except freeze_idle, zstd_native and zstd_check.
 
 # Scheduling.
 # A thread waiting for a virtual core interrupts the owner when it runs game code: 1 = on, 2 = priority inheritance
@@ -28,9 +28,6 @@
 # Replay NVN submissions on their own thread, at most one frame behind the game (1 = on, 0 = off). Adds up to a frame of
 # latency. Unset: on where the VRAM mirrors copy what the GPU reads at submit time, else off.
 # replay_async = 1
-# Submissions a guest-memory region must go without writes before the runtime marks it read-only to skip
-# write-watch queries. Set 0 to disable this optimization when comparing frame pacing. Read at launch.
-# freeze_idle = 60
 # 1 (default) counts only presents toward the frame bound: the game queues a present once the replay thread has handled the
 # one before it, at most one frame ahead. 0 counts texture releases too, so the bound stops holding after the first release
 # and the game may run ahead by up to XC2_FLIGHT_MAX values (about three frames) and the replay queue. Takes effect after a restart.
@@ -82,6 +79,10 @@
 # memory = auto
 # A new texture created over a live texture's memory starts with that content instead of empty.
 # tex_alias = 1
+# Submissions a 2 MiB guest-memory region must go without writes before the runtime marks it read-only, so the
+# write-watch queries skip it until it is written again; 0 turns this off. On an Iris Xe at 720p, one scene, 0 raised
+# the 1 % low from about 20 to 25 fps at the same average. Read at launch.
+# freeze_idle = 60
 # Host zstd decoder in place of the game's (0 = the game's), and a check that decodes every call both ways and logs
 # the differences (1 = on; slow).
 # zstd_native = 1
