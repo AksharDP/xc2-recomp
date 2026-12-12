@@ -267,8 +267,11 @@ static uint64_t ft_frame(uint64_t frame, uint64_t now, uint64_t d) {
     // seen (its start-up stalls are seconds long, and the game shows no title until it is over). Without the XC2 build
     // (kind -1) nothing is left out. The first present counts as a sighting too.
     static int title_seen;
-    int kind = frame_menu_kind();
-    if (kind == 1) title_seen = 1;
+    // Continue can leave the title before its backdrop reaches state 2. The screen
+    // still marks the end of boot even when an event is playing over it.
+    int title_up;
+    int kind = frame_menu_kind(&title_up);
+    if (title_up) title_seen = 1;
     if (!summary_t0) {   // the first present starts the period; there is no interval yet
         summary_t0 = now;
         ft.t0 = now;
