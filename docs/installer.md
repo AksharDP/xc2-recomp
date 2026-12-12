@@ -197,8 +197,10 @@ either expected file lacks it. Someone with the game records it once per release
 ## Game languages
 
 **Game language** in the F1 menu sets the text language. On the Americas and Europe release, install the Japanese
-voice pack DLC and select Japanese in the game's own sound settings. You can keep the text in any installed
-language, including Korean with update 3.0.1. The voice pack does not add Japanese to the F1 text list.
+voice pack DLC and open the sound settings under **Options** on the game's title screen.
+With Korean text, look for **보이스 언어** and change **영어** (English) to **일본어** (Japanese).
+You can keep the text in any installed language, including Korean with update 3.0.1.
+The voice pack does not add Japanese to the F1 text list.
 
 The two releases have text in different languages, and the game shows a black screen in a language its files lack, such
 as Russian (GitHub issue 107): it turns the language into the folder of its text (`bdat/<folder>` in `bf2.arh`) without
