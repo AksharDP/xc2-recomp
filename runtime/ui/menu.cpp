@@ -423,10 +423,11 @@ static void list_gpus(VkInstance inst) {
     g_gpu_n = (int)n;
 }
 
-// Window sizes: the common 16:9 sizes, then the 21:9 and 32:9 ones of the game resolution (row_output_res), each when
+// Window sizes: the common 16:9 sizes, then the 21:9, 32:9 and 48:9 sizes of the game resolution (row_output_res), each when
 // it fits the monitor; the 1920x1080 default and the current size always.
 static const int kSizes[][2] = {{1280, 720},  {1366, 768},  {1600, 900},  {1920, 1080}, {2560, 1440}, {3200, 1800},
-                                {3840, 2160}, {2560, 1080}, {3440, 1440}, {3840, 1600}, {3840, 1080}, {5120, 1440}};
+                                {3840, 2160}, {2560, 1080}, {3440, 1440}, {3840, 1600}, {3840, 1080}, {5120, 1440},
+                                {3840, 720},  {5120, 960},  {5760, 1080}, {7680, 1440}};
 enum { MAX_SIZES = sizeof kSizes / sizeof *kSizes + 1 };
 
 static void row_window_size(void) {
@@ -458,13 +459,14 @@ static void row_window_size(void) {
     opt_choice_list("XC2_WINDOW_SIZE", UI_MENU_WINDOW_SIZE, pv, pn, n, UI_MENU_WINDOW_SIZE_DESC);
 }
 
-// The game resolution (resolution.c): 16:9 sizes from the game's own 1280x720 up, then the common 21:9 and 32:9
+// The game resolution (resolution.c): 16:9 sizes from the game's own 1280x720 up, then common 21:9, 32:9 and 48:9
 // monitor sizes (the scene widens; the interface keeps a 16:9 area at the left unless the next row, XC2_HUD_CENTER,
 // fits it to the frame: resolution.c wide_hud); another value set in xc2.ini shows as it is.
 static void row_output_res(void) {
     // 1280x720: XC2's own, also the Steam Deck's (letterboxed in its 1280x800 screen, XC2_PICTURE_FIT)
     static const char *const vals[] = {"1280x720",  "1600x900",  "1920x1080", "2560x1440", "3200x1800", "3840x2160",
-                                       "2560x1080", "3440x1440", "3840x1600", "3840x1080", "5120x1440"};
+                                       "2560x1080", "3440x1440", "3840x1600", "3840x1080", "5120x1440",
+                                       "3840x720",  "5120x960",  "5760x1080", "7680x1440"};
     enum { N = sizeof vals / sizeof *vals };
     char shown[N][32];
     const char *names[N];
