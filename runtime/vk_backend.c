@@ -518,6 +518,7 @@ static int vk_be_pool_init(pool_t *p) { vk_sync_start(); return vk_pool_init(p);
 // Submit-time captures (vk_be_submit) name the mirrored pools' records: a pool is finalized with the capture lock held,
 // after the queued submissions have used their captures, so none is taken or queued with a record that goes.
 static PlatMutex cap_lock = PLAT_MUTEX_INIT;
+static uint64_t last_capture_fence;
 
 static void vk_be_pool_fini(pool_t *p) {
     vk_sync_start();
@@ -769,6 +770,22 @@ static void flight_bound(void) {
     if (ahead > done + (uint64_t)max) vk_sync_fence_wait(ahead - (uint64_t)max, UINT64_MAX);
 }
 
+static void wait_capture_writeback(void) {
+    if (last_capture_fence > vk_sync_fence_done() && !vk_sync_fence_wait(last_capture_fence, 200000000ull)) {
+        static int warned;
+        if (!warned) rt_log("vk: mirror write-back pending after 200 ms, keeping in-flight ranges protected");
+        warned = 1;
+    }
+}
+
+static uint64_t finish_capture_submit(uint64_t submitted, int guard) {
+    if (guard == 2) wait_capture_writeback();
+    if (guard) last_capture_fence = submitted;
+    plat_mutex_unlock(&cap_lock);
+    flight_bound();
+    return submitted;
+}
+
 // Everything the GPU reads from guest memory for a submission is copied here, in the game's submit call (the mirrors'
 // written pages, the uniform ranges it binds: vk_mem_capture, vk_usnap_capture), under the capture lock so captures
 // follow queue order, and handed to the replay with it: the game rewrites vertex, storage and uniform data for its next
@@ -778,13 +795,15 @@ static void flight_bound(void) {
 static uint64_t vk_be_submit(const uint64_t *handles, int n) {
     vk_sync_start();
     plat_mutex_lock(&cap_lock);
-    void *mcap = n ? vk_mem_capture() : NULL, *ucap = n ? vk_usnap_capture(mcap, handles, n) : NULL;
+    static int guard = -1;
+    if (guard < 0) guard = cfg_int("XC2_MIRROR_WRITEBACK_GUARD");
+    int capture_guard = n > 0 && vk_mirror_on && vk_mem_snapshots() ? guard : 0;
+    if (capture_guard == 1) wait_capture_writeback();
+    void *mcap = n ? vk_mem_capture() : NULL;
+    void *ucap = n ? vk_usnap_capture(mcap, handles, n) : NULL;
     if (!gfx_replay_async()) {
         if (n) vk_exec_captures(mcap, ucap);
-        uint64_t f = submit_sync(handles, n, vk_sl_current_frame());
-        plat_mutex_unlock(&cap_lock);
-        flight_bound();
-        return f;
+        return finish_capture_submit(submit_sync(handles, n, vk_sl_current_frame()), capture_guard);
     }
     ReplayItem it = {.kind = RI_SUBMIT, .n = n, .submit_no = nvn_submit_count(), .mcap = mcap, .ucap = ucap,
                      .sl_frame = vk_sl_current_frame()};
@@ -801,10 +820,7 @@ static uint64_t vk_be_submit(const uint64_t *handles, int n) {
         if (!it.h) rt_fatal("vk: out of memory (replay queue)");
         memcpy(it.h, handles, sizeof *it.h * (size_t)n);
     }
-    uint64_t v = replay_enqueue(&it);
-    plat_mutex_unlock(&cap_lock);
-    flight_bound();
-    return v;
+    return finish_capture_submit(replay_enqueue(&it), capture_guard);
 }
 static void vk_be_finish(void) { vk_sync_start(); replay_drain(DR_FINISH); vk_present_drain(); vk_sync_finish(); }
 static int replay_check(void) {
@@ -942,6 +958,7 @@ void vk_backend_shutdown(void) {
     gfx_exit_log();
     vk_present_drain();
     vk_sync_shutdown();
+    last_capture_fence = 0;
     vk_mem_shutdown();
     vk_shutdown();
 }

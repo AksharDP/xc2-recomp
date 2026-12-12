@@ -32,6 +32,9 @@
 # one before it, at most one frame ahead. 0 counts texture releases too, so the bound stops holding after the first release
 # and the game may run ahead by up to XC2_FLIGHT_MAX values (about three frames) and the replay queue. Takes effect after a restart.
 # frame_bound = 1
+# For mirrored pools with snapshots, 2 queues the current submission before waiting for the previous write-back.
+# Use 1 to wait before capture or 0 to disable this wait. Restart after changing this setting.
+# mirror_writeback_guard = 2
 # Presentation pacing. grid (default): each frame goes out at its slot of the frame limit, and a frame that misses its slot
 # goes out at once. buffer: the game may work on a frame two periods before its slot (one frame more latency), so a frame
 # that runs long still lands on the grid; the grid period follows the game's average work per frame when the scene cannot
