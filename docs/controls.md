@@ -89,7 +89,7 @@ The stick direction bits (`StickLLeft` to `StickRDown`) are derived from the sti
 
 ## Scripted input
 
-`XC2_INPUT_SCRIPT=<file>` replays presses. It is ORed with real input and still applies under `XC2_INPUT=none`. One event per line, `#` starts a comment:
+`XC2_INPUT_SCRIPT=<file>` replays presses. It is ORed with real input and still applies under `XC2_INPUT=none`. Use one event per line. Leading spaces and tabs and an optional UTF-8 BOM at the start of the file are accepted. `#` starts a comment.
 
 ```
 <frame> <button> [hold_frames]            # A B X Y L R ZL ZR PLUS MINUS LEFT UP RIGHT DOWN LCLICK RCLICK CAPTURE; hold defaults to 4
