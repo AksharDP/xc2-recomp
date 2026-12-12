@@ -679,3 +679,12 @@ site xc2jit main 7e45b0 sha:2c5c87ebbcaa8bf9 b94c0d29
 # shader variant and uploads neutral coefficients (1, 0), keeping the rest of the pass.
 set xc2nosh XC2_NO_GAME_SHARPEN 0
 site xc2nosh main 7f6df8 sha:e07972a3d836791d 1e2703e8 1e202108
+
+# xc2halfshadow: halve the side of the three cascades. Start at 512 instead of 1024
+# (+0x5864, +0xb9a4, +0x11ae4) and convert the scene's requested size with seven
+# fractional bits instead of eight before the per-frame comparison at +0x789510.
+# Forcing the size only at allocation makes +0x789620 rebuild the maps every frame.
+# The separate 256 map is untouched.
+set xc2halfshadow XC2_HALF_SHADOWS 0
+site xc2halfshadow main 7a1d10 sha:d7860b0cb1d713bf 52804009
+site xc2halfshadow main 7894ec sha:ac97b14e8b800390 1e18e408

@@ -621,6 +621,9 @@ static void tab_screen(float scale) {
     opt_choice_list("XC2_ANISOTROPY", UI_MENU_ANISOTROPY, af_values, af_names, 6, UI_MENU_ANISOTROPY_DESC);
     opt_slider("XC2_MATERIAL_LOD_BIAS", UI_MENU_MATERIAL_LOD_BIAS, -2, 2, UI_MENU_MATERIAL_LOD_BIAS_DESC, 0.25f, "%.2f");
     opt_toggle("XC2_GAME_TAA", UI_MENU_GAME_TAA, UI_MENU_GAME_TAA_DESC);
+    int shadow_patch = rt_patch_set("xc2halfshadow");
+    if (shadow_patch >= 0 && !rt_patch_held(shadow_patch))
+        opt_toggle("XC2_HALF_SHADOWS", UI_MENU_HALF_SHADOWS, UI_MENU_HALF_SHADOWS_DESC);
     int sharpen_patch = rt_patch_set("xc2nosh");
     if (sharpen_patch >= 0 && !rt_patch_held(sharpen_patch))
         opt_toggle("XC2_NO_GAME_SHARPEN", UI_MENU_NO_GAME_SHARPEN, UI_MENU_NO_GAME_SHARPEN_DESC);
