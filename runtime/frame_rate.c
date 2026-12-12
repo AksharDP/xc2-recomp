@@ -194,6 +194,11 @@ void frame_step_init(void) {
                "intervals, at most 1/15 s)");
         return;
     }
+    // xc2qte can run without xc2fps. Its divisor is then one stock 30 fps tick.
+    if (xc2_game && rt_patch_enabled(rt_patch_set("xc2qte"))) {
+        const float tick = 1.0f;
+        memcpy((uint8_t *)rt_patch_page() + 0x4c, &tick, sizeof tick);
+    }
     int fps60 = rt_patch_set("fps60"), realtime = rt_patch_set("realtime"), cloth = rt_patch_set("cloth");
     if (realtime < 0) {
         rt_log("frame rate: no patch table, shipping 30 fps whole-vsync steps");
