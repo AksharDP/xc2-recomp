@@ -79,28 +79,27 @@ static void script_load(void) {
         char *h = strchr(line, '#');
         if (h) *h = 0;
         char name[32];
-        double at;
+        uint64_t at;
         int timed;
         const char *args = input_script_parse_head(line, ln == 1, &timed, &at, name);
         if (!args) continue;
-        double unit = timed ? 1000.0 : 1.0;   // ms to us, or presents
-        ScriptEv e = {.at = (uint64_t)(at * unit + 0.5), .hold = timed ? 66667 : 4, .bit = -1, .timed = timed};
+        ScriptEv e = {.at = at, .bit = -1, .timed = timed};
         long a, b;
-        double c;
         if (!strcmp(name, "LSTICK") || !strcmp(name, "RSTICK")) {
-            int n = sscanf(args, "%ld %ld %lf", &a, &b, &c);
+            int off = 0;
+            int n = sscanf(args, "%ld %ld%n", &a, &b, &off);
             if (n < 2) { rt_log("input: script line %d: %s needs x y [hold]", ln, name); continue; }
             e.stick = name[0] == 'L' ? 1 : 2; e.x = (int32_t)a; e.y = (int32_t)b;
-            if (n >= 3 && c > 0) e.hold = (uint64_t)(c * unit + 0.5);
+            args += off;
             snprintf(e.text, sizeof e.text, "%s %d %d", name, e.x, e.y);
         } else {
             for (size_t i = 0; i < sizeof script_buttons / sizeof *script_buttons; i++)
                 if (!strcmp(name, script_buttons[i].name)) e.bit = script_buttons[i].bit;
             if (!strcmp(name, "CAPTURE")) e.bit = SCRIPT_CAPTURE;
             if (e.bit < 0) { rt_log("input: script line %d: unknown button %s", ln, name); continue; }
-            if (sscanf(args, "%lf", &c) == 1 && c > 0) e.hold = (uint64_t)(c * unit + 0.5);
             snprintf(e.text, sizeof e.text, "%s", name);
         }
+        if (!input_script_hold(args, timed, &e.hold)) continue;
         if (script_n == cap) {
             cap = cap ? cap * 2 : 32;
             script_ev = realloc(script_ev, (size_t)cap * sizeof *script_ev);
