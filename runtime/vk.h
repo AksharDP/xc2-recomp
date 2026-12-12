@@ -1,6 +1,8 @@
 // Vulkan-internal header of the graphics layer. Host code only; the guest never sees it.
 #pragma once
 #include <vulkan/vulkan.h>
+#include "vk_dispatch.h"
+#define vkQueueSubmit2 vk_api.QueueSubmit2
 #include <stdint.h>
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wnullability-completeness"
@@ -10,11 +12,13 @@
 #include "nvn_obj.h"   // pool_t, tex_t, view_t, samp_par, NVNcopyRegion (memory and textures block)
 #include "gfx.h"       // GfxShader, GfxShaderRes, GfxShaderAnswers (pipelines block)
 
-// Required (device choice fails without them): vk_require.h lists them (Vulkan 1.3, VK_KHR_swapchain,
-// VK_KHR_push_descriptor, VK_EXT_depth_clip_control and ten features); the installer's host check uses the same list.
+// Required (device choice fails without them): vk_require.h lists the API, extensions and features;
+// the installer's host check uses the same list.
 // Optional (flag set in VkCtx when enabled): the has_* members.
 typedef struct VkCtx {
     VkInstance instance;
+    uint32_t instance_api_version;         // loader version requested at instance creation, capped at 1.3
+    uint32_t api_version;                  // minimum of the selected device and instance API versions
     VkPhysicalDevice phys;
     VkDevice device;
     VkPhysicalDeviceProperties props;

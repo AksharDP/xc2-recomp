@@ -8,7 +8,7 @@
 //     vk_exec_draw.c ssbo_info binds the rounded-down address, so shader writes reach guest memory instead of a copy.
 //   - no graphics pipeline library with fast linking (XC2_GPL=0 forces it; the default on AMD's RDNA 1/2 driver):
 //     vk_caps.gpl = 0, the extension stays disabled, and pipelines are built whole.
-//   - no 32-lane pin (no subgroupSizeControl, 32 outside min..max, or XC2_VK_SUBGROUP_PIN=0): stages run at the
+//   - no 32-lane pin (Vulkan 1.2, no subgroupSizeControl, 32 outside min..max, or XC2_VK_SUBGROUP_PIN=0): stages run at the
 //     device's subgroupSize (SPIR-V 1.3 without a required size) and the translator is told that size.
 //     XC2_VK_SUBGROUP=<n> pins n instead of 32 where the driver allows it.
 // The defaults (Float64, no storage rounding, 32 everywhere) leave the shader cache keys as they were (gfx_shader.c).
@@ -80,18 +80,22 @@ static void driver_version(char *o, size_t n, uint32_t vendor, uint32_t v) {
 }
 
 void vk_caps_init(VkCtx *c) {
+    int core13 = c->api_version >= VK_API_VERSION_1_3;
     VkPhysicalDeviceLimits *l = &c->props.limits;
     VkPhysicalDeviceDriverProperties drv = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
     VkPhysicalDeviceSubgroupProperties sg = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES, .pNext = &drv};
     VkPhysicalDeviceVulkan13Properties p13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES, .pNext = &sg};
     VkPhysicalDevicePushDescriptorPropertiesKHR pd = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR,
-                                                      .pNext = &p13};
+                                                      .pNext = core13 ? (void *)&p13 : (void *)&sg};
     VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &pd};
     vkGetPhysicalDeviceProperties2(c->phys, &p2);
     VkPhysicalDeviceProvokingVertexFeaturesEXT pvf = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT};
     VkPhysicalDeviceVulkan13Features f13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
                                             .pNext = c->has_provoking_vertex ? &pvf : NULL};
-    VkPhysicalDeviceFeatures2 f2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &f13};
+    // The 1.2 path uses the implementation's subgroup size; no size-control extension
+    // is enabled, and Vulkan13 query structures must not enter its chains.
+    VkPhysicalDeviceFeatures2 f2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+                                    .pNext = core13 ? (void *)&f13 : (c->has_provoking_vertex ? (void *)&pvf : NULL)};
     vkGetPhysicalDeviceFeatures2(c->phys, &f2);
     uint32_t ne = 0;
     vkEnumerateDeviceExtensionProperties(c->phys, NULL, &ne, NULL);
@@ -103,7 +107,7 @@ void vk_caps_init(VkCtx *c) {
     vk_caps.sbuf_align = l->minStorageBufferOffsetAlignment > 4 ? (uint32_t)l->minStorageBufferOffsetAlignment : 0;
 
     uint32_t want = env_u32("XC2_VK_SUBGROUP", 32);
-    int pin = f13.subgroupSizeControl && cfg_bool("XC2_VK_SUBGROUP_PIN") && p13.minSubgroupSize <= want &&
+    int pin = core13 && f13.subgroupSizeControl && cfg_bool("XC2_VK_SUBGROUP_PIN") && p13.minSubgroupSize <= want &&
               want <= p13.maxSubgroupSize;
     vk_caps.sg_size = want;
     vk_caps.sg_pin_stages = pin ? p13.requiredSubgroupSizeStages : 0;

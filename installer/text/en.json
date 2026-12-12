@@ -48,7 +48,7 @@
  "check.windows_old": "This is Windows {version}; the game needs Windows 10 or 11.",
  "check.vulkan_missing": "No Vulkan driver is installed. Install the latest driver for your graphics card.",
  "check.vulkan_no_device": "Vulkan finds no graphics card. Install the latest driver for your graphics card.",
- "check.vulkan_too_old": "The game needs a graphics card with Vulkan 1.3; found: {devices}. Update the graphics driver.",
+ "check.vulkan_too_old": "The game needs a graphics card with Vulkan 1.2 or newer and the required extensions and features; found: {devices}. Update the graphics driver.",
  "check.vulkan_unusable": "No graphics card has everything the game needs. What each one lacks: {devices}. A newer graphics driver may add it.",
  "check.inputs_needed": "The game files are needed: choose the base game, the 3.0.1 update and prod.keys.",
  "check.input_missing": "File not found ({input}): {path}",

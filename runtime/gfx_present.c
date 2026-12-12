@@ -906,7 +906,7 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
     const char *menu_shot = NULL;
     int overlay;
     MenuTarget mt = {c->instance, c->phys, c->device, c->gfx_family, c->gfx_queue, g_sc_fmt, g_sc_ext.width,
-                     g_sc_ext.height, cw, ch, g_scaler};
+                     g_sc_ext.height, cw, ch, g_scaler, c->api_version};
     if (pass == 2) {   // what the first pass laid out is drawn again, unless a rebuild in between changed the swapchain
         menu_shot = g_pair.menu_shot;
         overlay = g_sc_view[idx] && g_pair.overlay && g_pair.fmt == g_sc_fmt && g_pair.ext.width == g_sc_ext.width &&
