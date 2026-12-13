@@ -101,7 +101,6 @@ int vk_sl_handle_win32_msg(uint32_t msg) { (void)msg; return 0; }
 #include "streamline/sl_dlss_g.h"
 #include "streamline/sl_helpers.h"
 #include "streamline/sl_helpers_vk.h"
-#include "streamline/sl_matrix_helpers.h"
 #include "streamline/sl_pcl.h"
 #include "streamline/sl_reflex.h"
 
@@ -445,8 +444,13 @@ static void build_constants(sl::Constants &c, uint32_t rw, uint32_t rh, float ne
     proj[1] = sl::float4{0.0f, f, 0.0f, 0.0f};
     proj[2] = sl::float4{0.0f, 0.0f, q, 1.0f};
     proj[3] = sl::float4{0.0f, 0.0f, -nz * q, 0.0f};
+    // The inverse of proj in closed form. Its x and y scales invert directly; the z/w block [[q, 1], [-nz*q, 0]] has
+    // determinant nz*q, so its inverse is [[0, -1/(nz*q)], [1, 1/nz]].
     sl::float4x4 inv_proj{};
-    sl::matrixFullInvert(inv_proj, proj);
+    inv_proj[0] = sl::float4{aspect / f, 0.0f, 0.0f, 0.0f};
+    inv_proj[1] = sl::float4{0.0f, 1.0f / f, 0.0f, 0.0f};
+    inv_proj[2] = sl::float4{0.0f, 0.0f, 0.0f, -1.0f / (nz * q)};
+    inv_proj[3] = sl::float4{0.0f, 0.0f, 1.0f, 1.0f / nz};
 
     sl::float4x4 ident{};
     ident[0] = sl::float4{1.0f, 0.0f, 0.0f, 0.0f};
