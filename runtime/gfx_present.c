@@ -1005,7 +1005,10 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
     uint64_t sl_frame = 0;
     if (!gen) {
         sl_frame = vk_sl_ensure_present_frame(have && fr.fresh && fr.sl_frame_id ? fr.sl_frame_id : vk_sl_present_frame());
-        if (vk_sl_dlssg_active()) prepare_dlssg(cb, have ? &fr : NULL, fgrect, sl_frame);
+        // The HUD-less scene covers the whole picture. A cropped present shows only part of it, so DLSS-G would pair a
+        // full-frame input with a cropped output; such a frame goes without interpolation, as the built-in generator's.
+        int whole = !cx && !cy && cw == w && ch == h;
+        if (vk_sl_dlssg_active()) prepare_dlssg(cb, have && whole ? &fr : NULL, fgrect, sl_frame);
     }
     // FSR (XC2_UPSCALER) when the picture's rectangle is larger than the crop; else the bilinear blit
     int fsr = general && vk_fsr_record(cb, slot, src, fmt, w, h, rect, dst, to[0], to[1], (uint32_t)to[2], (uint32_t)to[3]);
