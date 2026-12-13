@@ -27,8 +27,9 @@ unsigned cfg_version(void);
 int cfg_from_env(const char *name);
 // 1 when the player set name (the environment or xc2.ini), 0 when cfg_get gives a device profile's default or NULL.
 int cfg_is_set(const char *name);
-// The device profile in use, "deck" or "desktop" (XC2_DEVICE_PROFILE, else what the machine is).
+// The active device profile. Only an explicit selection enables compact memory defaults.
 const char *cfg_device_profile(void);
+int cfg_compact(void);
 // Writes the keys cfg_set changed since the last save into the ini file next to xc2.exe (xc2.ini, or the xcx.ini that
 // was read in its place; cfg_save_to: the file at path).
 // Only those lines change: the last line of a changed key gets the new value (an empty value clears all active

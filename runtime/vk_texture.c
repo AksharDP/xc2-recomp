@@ -548,7 +548,8 @@ static void sweep_released(void) {
         bytes += released_cpu_backed_bytes(c, e);
 
     unsigned dropped = 0;
-    for (Tex *e = rel_head; e && bytes > RELEASED_LOW_MEMORY_BYTES && dropped < RELEASED_SWEEP_LIMIT;) {
+    uint64_t target = cfg_compact() ? (1ull << 20) : RELEASED_LOW_MEMORY_BYTES;
+    for (Tex *e = rel_head; e && bytes > target && dropped < RELEASED_SWEEP_LIMIT;) {
         Tex *next = e->rel_next;
         uint64_t size = released_cpu_backed_bytes(c, e);
         if (size) {
