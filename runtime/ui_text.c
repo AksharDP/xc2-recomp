@@ -155,6 +155,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_MODE_DOCKED] = "Docked", [UI_MENU_MODE_HANDHELD] = "Handheld",
 
     [UI_MENU_VOLUME] = "Volume", [UI_MENU_VOLUME_DESC] = "Master volume of the game.",
+    [UI_MENU_AUDIO_DEVICE] = "Output device", [UI_MENU_SYSTEM_OUTPUT] = "System default",
+    [UI_MENU_AUDIO_DEVICE_DESC] = "Choose an audio output for the next start. If it is unavailable, the game tries the system default.",
 
     [UI_MENU_MOTION] = "Motion controls", [UI_MENU_MOTION_DESC] = "Aiming with the controller's gyroscope.",
     [UI_MENU_RUMBLE_STRENGTH] = "Vibration strength",
@@ -496,6 +498,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_MODE_DOCKED] = "底座模式", [UI_MENU_MODE_HANDHELD] = "掌机模式",
 
     [UI_MENU_VOLUME] = "主音量", [UI_MENU_VOLUME_DESC] = "游戏总音量大小。",
+    [UI_MENU_AUDIO_DEVICE] = "输出设备", [UI_MENU_SYSTEM_OUTPUT] = "系统默认",
+    [UI_MENU_AUDIO_DEVICE_DESC] = "选择下次启动时使用的音频输出设备。如果该设备不可用，游戏将尝试使用系统默认设备。",
 
     [UI_MENU_MOTION] = "体感瞄准", [UI_MENU_MOTION_DESC] = "使用手柄陀螺仪进行视角/体感控制。",
     [UI_MENU_RUMBLE_STRENGTH] = "震动强度",
@@ -816,6 +820,8 @@ static const char *const text_zh_hant[UI_TEXT_COUNT] = {
     [UI_MENU_MODE_DOCKED] = "底座模式", [UI_MENU_MODE_HANDHELD] = "掌機模式",
 
     [UI_MENU_VOLUME] = "音量", [UI_MENU_VOLUME_DESC] = "遊戲主音量大小。",
+    [UI_MENU_AUDIO_DEVICE] = "輸出裝置", [UI_MENU_SYSTEM_OUTPUT] = "系統預設",
+    [UI_MENU_AUDIO_DEVICE_DESC] = "選擇下次啟動時使用的音訊輸出裝置。如果該裝置無法使用，遊戲會嘗試使用系統預設裝置。",
 
     [UI_MENU_MOTION] = "體感操作", [UI_MENU_MOTION_DESC] = "使用手把陀螺儀進行控制。",
     [UI_MENU_RUMBLE_STRENGTH] = "震動強度",

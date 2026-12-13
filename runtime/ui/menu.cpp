@@ -23,6 +23,7 @@
 #include "ui/option_rows.h"
 
 extern "C" {
+#include "audio_output.h"
 #include "cfg.h"
 #include "fsr_state.h"
 #include "input.h"
@@ -652,9 +653,16 @@ static void tab_game(float scale) {
     opt_end();
 }
 
+static int output_count = -1;
 static void tab_sound(float scale) {
     opt_begin("##sound", scale);
     opt_slider("XC2_VOLUME", UI_MENU_VOLUME, 0, 100, UI_MENU_VOLUME_DESC, 5, "%.0f %%");
+    static char outputs[AUDIO_OUTPUT_MAX][AUDIO_OUTPUT_NAME];
+    if (output_count < 0) output_count = audio_output_names(outputs);
+    const char *values[AUDIO_OUTPUT_MAX+1] = {"default"};
+    const char *names[AUDIO_OUTPUT_MAX+1] = {menu_text(UI_MENU_SYSTEM_OUTPUT)};
+    for (int i = 0; i < output_count; ++i) values[i+1] = names[i+1] = outputs[i];
+    opt_choice_list("XC2_AUDIO_DEVICE", UI_MENU_AUDIO_DEVICE, values, names, output_count+1, UI_MENU_AUDIO_DEVICE_DESC);
     opt_end();
 }
 
@@ -1406,6 +1414,7 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
     list_gpus(t->instance);
     ImGuiIO &io = ImGui::GetIO();
     int reset = g_reset.exchange(0);
+    if (reset) output_count = -1;
     if (reset) {
         io.ClearInputKeys();
         io.ClearInputMouse();
