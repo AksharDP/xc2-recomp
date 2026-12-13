@@ -110,11 +110,15 @@ int main(int argc, char **argv) {
     OK(vmaMapMemory(c.vma, host, &data));
     F.rw = W; F.rh = H; F.near_z = 0.1f; F.far_z = 100; F.fov = 1;
     if (!rtao_ready(&c, 1)) return 1;
-    for (int frame = 0; frame < 7; ++frame) {
+    uint8_t regular[N*4], event[N*4];
+    for (int frame = 0; frame < 11; ++frame) {
         // An odd-sized render rectangle uses only part of the allocated FSR images.
         if (frame == 3) { F.rw = W - 19; F.rh = H - 11; }
         unsigned effects = frame < 4 ? 1 : frame == 4 ? 2 : frame == 5 ? 4 : 7;
+        // Same geometry under regular lighting, twice as an event, then back to gameplay.
+        if (frame == 7 || frame == 8) effects |= 8u;
         if (frame >= 4) { F.rw = W; F.rh = H; }
+        if (frame == 10) { F.rw = W-7; F.rh = H-5; effects = 15; }
         memset(data, 200, N*4);
         for (int i = 0; i < N; ++i) {
             float x = (2*(i%W) + 1 - W) * tanf(0.5f) / H;
@@ -153,6 +157,10 @@ int main(int argc, char **argv) {
             uint8_t *p = (uint8_t *)data + 4*i;
             if (p[3] != 200) return 1;
             if (frame >= 4) {
+                if (frame == 10 && (i%W >= F.rw || i/W >= F.rh)) {
+                    if (p[0] != (i%W >= W/2 ? 255 : 80)) return 1;
+                    continue;
+                }
                 if (i%W < W/2 - 4 && p[0] > p[1] + 1) ++red;
                 continue;
             }
@@ -163,6 +171,13 @@ int main(int argc, char **argv) {
         if (frame >= 4) {
             printf("effects %u: %d pixels receiving red light\n", effects, red);
             if (red < 100) return 1;
+            if (frame == 6) memcpy(regular, data, sizeof regular);
+            if (frame == 7) {
+                if (!memcmp(regular, data, sizeof regular)) return 1;
+                memcpy(event, data, sizeof event);
+            }
+            if (frame == 8 && memcmp(event, data, sizeof event)) return 1;
+            if (frame == 9 && memcmp(regular, data, sizeof regular)) return 1;
             continue;
         }
         printf("frame %d: %d shaded pixels\n", frame, dark);

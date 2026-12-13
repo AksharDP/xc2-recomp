@@ -6,7 +6,7 @@ layout(push_constant) uniform Camera {
     uint effects;
 } pc;
 
-const uint AO = 1u, REFLECTIONS = 2u, GI = 4u;
+const uint AO = 1u, REFLECTIONS = 2u, GI = 4u, EVENT = 8u;
 // The acceleration structure reads only xyz. Save the unmodified scene colour alongside it
 // before any invocation writes the output image, so secondary rays cannot race other pixels.
 struct Vertex { vec3 xyz; uint rgb; };

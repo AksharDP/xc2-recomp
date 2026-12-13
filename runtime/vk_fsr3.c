@@ -986,6 +986,9 @@ static void record_upscale(VkExec *ex) {
     image_layout(cb, F.img[IMG_COLOUR][0], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     copy_picture(cb, F.tone, F.img[IMG_COLOUR][0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, NULL);
     unsigned effects = vk_ray_effects();
+    // In-engine dialogue has depth. Decoded movies do not. Leave their original grading intact.
+    if (effects && movie_playing()) effects = 0;
+    if (effects && frame_menu_kind() == 2) effects |= 8u;
     if (effects && rtao_ready(vk_ctx(), effects)) {
         image_layout(cb, F.img[IMG_COLOUR][0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
         rtao_record(cb, effects);

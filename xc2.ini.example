@@ -201,6 +201,8 @@
 # or reduce frame rate. Unsupported devices keep the normal picture.
 # With FSR and any effect enabled, automatic selection prefers a GPU with ray queries, including
 # compatible NVIDIA RTX and AMD Radeon devices. Set gpu_index to keep a specific adapter.
+# In-engine event close-ups soften contact shading and glare, and take more diffuse samples.
+# Pre-rendered movies are excluded. Regular field dialogue may use the gameplay lighting.
 # rtao = 0
 # Reflections use approximate surface reflectivity. Off-screen objects are missing.
 # rt_reflections = 0
