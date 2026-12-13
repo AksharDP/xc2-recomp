@@ -1300,9 +1300,13 @@ void vk_sl_dlssg_disable_present(uint64_t frame_id) {
     sl::DLSSGOptions gopt{};
     fill_dlssg_options(gopt, sl::DLSSGMode::eOff, 1, S.hudless_fmt, VK_FORMAT_R32_SFLOAT, S.hudless_fmt, S.hudless_w,
                        S.hudless_h, 0, 0, 0, 0, false, true);
-    S.pSlDLSSGSetOptions(sl::ViewportHandle{}, gopt);
-    S.last_dlssg_mode = sl::DLSSGMode::eOff;
-    S.last_dlssg_opt_frame = frame_id;
+    // Off is remembered only once Streamline took it; after a refusal the next frame without inputs asks again.
+    if (S.pSlDLSSGSetOptions(sl::ViewportHandle{}, gopt) == sl::Result::eOk) {
+        S.last_dlssg_mode = sl::DLSSGMode::eOff;
+        S.last_dlssg_opt_frame = frame_id;
+    } else {
+        warn_bit(11, "slDLSSGSetOptions (disable) failed");
+    }
     bool consts_done = false;
     sl::FrameToken *tok = token_for(frame_id, &consts_done);
     if (tok && S.pSlSetConstants && !consts_done) {
