@@ -9,6 +9,25 @@ vec3 derivative(vec3 a, vec3 b) {
     return abs(a.z) < abs(b.z) ? a : b;
 }
 
+layout(std430, binding=1) readonly buffer Mesh { Vertex vertices[]; };
+
+// Return approximate linear incident light and distance. Misses carry no light.
+vec4 traceScene(vec3 origin, vec3 dir, float bias, float reach) {
+    rayQueryEXT q;
+    rayQueryInitializeEXT(q, scene, gl_RayFlagsOpaqueEXT, 255, origin, bias, dir, reach);
+    while (rayQueryProceedEXT(q)) {}
+    if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionTriangleEXT)
+        return vec4(0, 0, 0, reach);
+    float dist = rayQueryGetIntersectionTEXT(q, true);
+    if ((pc.effects & (GI | REFLECTIONS)) == 0u) return vec4(0, 0, 0, dist);
+    int k = 3 * rayQueryGetIntersectionPrimitiveIndexEXT(q, true);
+    vec2 uv = rayQueryGetIntersectionBarycentricsEXT(q, true);
+    vec3 a = unpackUnorm4x8(vertices[k].rgb).rgb;
+    vec3 b = unpackUnorm4x8(vertices[k+1].rgb).rgb;
+    vec3 c = unpackUnorm4x8(vertices[k+2].rgb).rgb;
+    return vec4((1-uv.x-uv.y)*a*a + uv.x*b*b + uv.y*c*c, dist);
+}
+
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(p, pc.size))) return;
@@ -22,18 +41,39 @@ void main() {
     if (dot(n,v) > 0) n = -n;
     vec3 t = normalize(dx), b = cross(n,t);
     float bias = max(0.005, v.z * 0.002);
+    vec3 origin = v + n*bias;
+    float fade = 1.0 - smoothstep(30.0, 60.0, v.z);
     float occ = 0;
-    // A stable cosine-weighted pattern avoids a new noise sequence at every frame.
-    for (int i=0; i<6; ++i) {
-        float r = (float(i) + 0.5) / 6.0, angle = float(i) * 2.399963;
-        vec3 dir = sqrt(1-r)*n + sqrt(r)*(cos(angle)*t + sin(angle)*b);
-        rayQueryEXT q;
-        rayQueryInitializeEXT(q, scene, gl_RayFlagsOpaqueEXT, 255, v + n*bias, bias, dir, 0.65);
-        while (rayQueryProceedEXT(q)) {}
-        if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionTriangleEXT)
-            occ += 1.0 - smoothstep(0.0, 0.65, rayQueryGetIntersectionTEXT(q, true));
+    vec3 indirect = vec3(0);
+    if ((pc.effects & (AO | GI)) != 0u) {
+        // Share six cosine-weighted rays between contact occlusion and diffuse colour transfer.
+        float reach = (pc.effects & GI) != 0u ? 6.0 : 0.65;
+        for (int i=0; i<6; ++i) {
+            float r = (float(i) + 0.5) / 6.0, angle = float(i) * 2.399963;
+            vec3 dir = sqrt(1-r)*n + sqrt(r)*(cos(angle)*t + sin(angle)*b);
+            vec4 hit = traceScene(origin, dir, bias, reach);
+            occ += 1.0 - smoothstep(0.0, 0.65, hit.w);
+            indirect += hit.rgb * (1.0 - smoothstep(0.0, 6.0, hit.w));
+        }
     }
     vec4 c = imageLoad(colour, p);
-    c.rgb *= 1.0 - 0.45 * (occ / 6.0) * (1.0 - smoothstep(30.0, 60.0, v.z));
+    vec3 base = c.rgb;
+    if ((pc.effects & AO) != 0u) c.rgb *= 1.0 - 0.45 * (occ / 6.0) * fade;
+    if ((pc.effects & (GI | REFLECTIONS)) != 0u) {
+        vec3 light = c.rgb * c.rgb;
+        // Tone-mapped colour approximates diffuse reflectance. No material data survives this pass.
+        if ((pc.effects & GI) != 0u) light += 0.65 * base * indirect * (fade / 6.0);
+        if ((pc.effects & REFLECTIONS) != 0u) {
+            vec3 eye = normalize(v);
+            vec4 hit = traceScene(origin, reflect(eye, n), bias, 25.0);
+            float grazing = 1.0 - clamp(dot(-eye,n), 0.0, 1.0);
+            float fresnel = 0.04 + 0.96 * pow(grazing, 5.0);
+            // A restrained dielectric reflection on smooth areas. Suppress unstable silhouette hits.
+            float weight = min(fresnel, 0.28) * fade * (1.0 - smoothstep(12.0, 25.0, hit.w));
+            weight *= smoothstep(2.0*bias, 5.0*bias, hit.w);
+            light = mix(light, hit.rgb, weight);
+        }
+        c.rgb = sqrt(max(light, vec3(0)));
+    }
     imageStore(colour, p, c);
 }

@@ -109,14 +109,22 @@ int main(int argc, char **argv) {
     void *data;
     OK(vmaMapMemory(c.vma, host, &data));
     F.rw = W; F.rh = H; F.near_z = 0.1f; F.far_z = 100; F.fov = 1;
-    if (!rtao_ready(&c)) return 1;
-    for (int frame = 0; frame < 4; ++frame) {
+    if (!rtao_ready(&c, 1)) return 1;
+    for (int frame = 0; frame < 7; ++frame) {
         // An odd-sized render rectangle uses only part of the allocated FSR images.
         if (frame == 3) { F.rw = W - 19; F.rh = H - 11; }
+        unsigned effects = frame < 4 ? 1 : frame == 4 ? 2 : frame == 5 ? 4 : 7;
+        if (frame >= 4) { F.rw = W; F.rh = H; }
         memset(data, 200, N*4);
         for (int i = 0; i < N; ++i) {
             float x = (2*(i%W) + 1 - W) * tanf(0.5f) / H;
-            float z = frame % 2 ? 2 / (1 + fabsf(x)) : 2;
+            // Two facing slopes. A neutral left surface should receive red light from the right.
+            if (frame >= 4) {
+                uint8_t *pixel = (uint8_t *)data + 4*i;
+                pixel[0] = x > 0 ? 255 : 80;
+                pixel[1] = pixel[2] = x > 0 ? 0 : 80;
+            }
+            float z = frame >= 4 ? 2 / (1 + 1.6f*fabsf(x)) : frame % 2 ? 2 / (1 + fabsf(x)) : 2;
             ((float *)data)[N+i] = (1 - F.near_z/z) / (1 - F.near_z/F.far_z);
         }
         OK(vmaFlushAllocation(c.vma, host, 0, VK_WHOLE_SIZE));
@@ -131,7 +139,7 @@ int main(int argc, char **argv) {
             image_layout(cb, F.img[i][0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                          i ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL);
         }
-        rtao_record(cb);
+        rtao_record(cb, effects);
         image_layout(cb, F.img[0][0], VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         vkCmdCopyImageToBuffer(cb, F.img[0][0], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1, &copy);
         memory_barrier(cb);
@@ -140,12 +148,22 @@ int main(int argc, char **argv) {
         OK(vkQueueSubmit(c.gfx_queue, 1, &submit, VK_NULL_HANDLE));
         OK(vkQueueWaitIdle(c.gfx_queue));
         OK(vmaInvalidateAllocation(c.vma, host, 0, VK_WHOLE_SIZE));
-        int dark = 0;
+        int dark = 0, red = 0;
         for (int i = 0; i < N; ++i) {
             uint8_t *p = (uint8_t *)data + 4*i;
-            if (p[3] != 200 || p[0] > 200 || p[0] != p[1] || p[1] != p[2]) return 1;
+            if (p[3] != 200) return 1;
+            if (frame >= 4) {
+                if (i%W < W/2 - 4 && p[0] > p[1] + 1) ++red;
+                continue;
+            }
+            if (p[0] > 200 || p[0] != p[1] || p[1] != p[2]) return 1;
             if ((i % W >= F.rw || i / W >= F.rh) && p[0] != 200) return 1;
             dark += p[0] < 200;
+        }
+        if (frame >= 4) {
+            printf("effects %u: %d pixels receiving red light\n", effects, red);
+            if (red < 100) return 1;
+            continue;
         }
         printf("frame %d: %d shaded pixels\n", frame, dark);
         if ((frame % 2) != (dark > 0)) return 1;

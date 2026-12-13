@@ -15,8 +15,14 @@
 
 static VkCtx g_vk;
 static int rtao_enabled;
+static unsigned ray_effects;
 
-int vk_rtao_enabled(void) { return rtao_enabled; }
+static unsigned requested_effects(void) {
+    return (cfg_bool("XC2_RTAO") ? 1u : 0u) | (cfg_bool("XC2_RT_REFLECTIONS") ? 2u : 0u) |
+           (cfg_bool("XC2_RT_GI") ? 4u : 0u);
+}
+
+unsigned vk_ray_effects(void) { return rtao_enabled ? ray_effects : 0; }
 static int g_ready;
 static PlatMutex g_lock = PLAT_MUTEX_INIT;
 
@@ -182,7 +188,7 @@ static int pick_device(void) {
     const char *e = cfg_get("XC2_GPU_INDEX");   // no fixed default: the best device when unset
     int want = e && *e ? atoi(e) : -1;
     const char *name = cfg_get("XC2_GPU_NAME");
-    int prefer_ray = want < 0 && (!name || !*name) && cfg_bool("XC2_RTAO") && cfg_bool("XC2_FSR3");
+    int prefer_ray = want < 0 && (!name || !*name) && requested_effects() && cfg_bool("XC2_FSR3");
     int best = -1, best_score = -1, best_import = 0;
     for (uint32_t i = 0; i < n; i++) {
         VkPhysicalDeviceProperties p;
@@ -211,7 +217,7 @@ static int pick_device(void) {
         free(qp);
         if (fam == UINT32_MAX) { rt_log("vk: gpu %u skipped: no graphics+compute+present queue family", i); continue; }
         int capable = prefer_ray && ray_capable(pd[i]);
-        if (prefer_ray) rt_log("vk: gpu %u (%s): RTAO ray queries %s", i, p.deviceName, capable ? "available" : "unavailable");
+        if (prefer_ray) rt_log("vk: gpu %u (%s): Vulkan ray queries %s", i, p.deviceName, capable ? "available" : "unavailable");
         int score = rtao_score(p.deviceType, prefer_ray, capable);
         if (score > best_score) { best_score = score; best = (int)i; best_import = req.host_import; }
     }
@@ -409,7 +415,8 @@ static int create_device(void) {
         gpl_link = tail;
         CHAIN(gpl, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT);
     }
-    int want_ao = cfg_bool("XC2_RTAO");
+    ray_effects = requested_effects();
+    int want_ao = ray_effects != 0;
     int ray_ext = want_ao && rtao_extensions(ep, ne);
     free(ep);
 
@@ -470,7 +477,7 @@ static int create_device(void) {
                              .pQueueCreateInfos = qi, .enabledExtensionCount = n_ext, .ppEnabledExtensionNames = ext};
     VkResult r = rtao_create_device(g_vk.phys, &di, &c->f2, ext, ray_ext && g_vk.has_buffer_device_address,
                                     &g_vk.device, &rtao_enabled);
-    if (want_ao) rt_log("vk: RTAO %s", rtao_enabled ? "available during FSR temporal upscale" : "off, ray queries unavailable");
+    if (want_ao) rt_log("vk: ray tracing %s", rtao_enabled ? "available during FSR temporal upscale" : "off, ray queries unavailable");
     free(c);
     if (r != VK_SUCCESS) { rt_log("vk: vkCreateDevice failed (%d)", (int)r); return 0; }
     vkGetDeviceQueue(g_vk.device, g_vk.gfx_family, 0, &g_vk.gfx_queue);

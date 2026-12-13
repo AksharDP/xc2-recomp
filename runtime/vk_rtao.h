@@ -13,6 +13,7 @@ typedef struct {
 typedef struct {
     int32_t w, h, grid_x, grid_y;
     float near_z, far_z, tan_half;
+    uint32_t effects;
 } AoCamera;
 
 static struct {
@@ -143,7 +144,7 @@ static int ao_init(VkCtx *c) {
     return ao_pipelines(c);
 }
 
-static int rtao_ready(VkCtx *c) {
+static int rtao_ready(VkCtx *c, unsigned effects) {
     if (!F.rw || !F.rh || !(F.near_z > 0 && F.far_z > F.near_z && isfinite(F.far_z) && F.fov > 0 && F.fov < 3.14f))
         return 0;
     if (!ao.state) {
@@ -153,13 +154,14 @@ static int rtao_ready(VkCtx *c) {
             rt_log("vk: RTAO off, could not initialize ray tracing resources");
         } else {
             ao.state = 1;
-            rt_log("vk: RTAO active, %dx%d visible depth mesh at %ux%u", AO_X, AO_Y, F.rw, F.rh);
+            rt_log("vk: Vulkan ray queries on %s, AO %u reflections %u GI %u, %dx%d mesh at %ux%u",
+                   c->props.deviceName, effects & 1, (effects >> 1) & 1, (effects >> 2) & 1, AO_X, AO_Y, F.rw, F.rh);
         }
     }
     return ao.state > 0;
 }
 
-static void rtao_record(VkCommandBuffer cb) {
+static void rtao_record(VkCommandBuffer cb, unsigned effects) {
     VkDescriptorImageInfo depth = {F.sampler, F.view[IMG_DEPTH][F.par], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkDescriptorImageInfo colour = {VK_NULL_HANDLE, F.view[IMG_COLOUR][0], VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorBufferInfo vertices = {ao.buffers[AO_VERTICES].buffer, 0, VK_WHOLE_SIZE};
@@ -175,9 +177,10 @@ static void rtao_record(VkCommandBuffer cb) {
          .descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, .pNext = &top},
         {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 3, .descriptorCount = 1,
          .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &colour}};
-    AoCamera pc = {(int32_t)F.rw, (int32_t)F.rh, AO_X, AO_Y, F.near_z, F.far_z, tanf(F.fov * 0.5f)};
+    AoCamera pc = {(int32_t)F.rw, (int32_t)F.rh, AO_X, AO_Y, F.near_z, F.far_z, tanf(F.fov * 0.5f), effects};
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, ao.mesh);
-    rec_push(F.push, cb, VK_PIPELINE_BIND_POINT_COMPUTE, ao.layout, 0, 2, w);
+    VkWriteDescriptorSet mesh_inputs[] = {w[0], w[1], w[3]};
+    rec_push(F.push, cb, VK_PIPELINE_BIND_POINT_COMPUTE, ao.layout, 0, 3, mesh_inputs);
     vkCmdPushConstants(cb, ao.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
     vkCmdDispatch(cb, (AO_X + 7) / 8, (AO_Y + 7) / 8, 1);
     for (int i = 0; i < 2; ++i) {

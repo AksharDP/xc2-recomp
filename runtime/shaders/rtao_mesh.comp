@@ -1,17 +1,24 @@
 #version 460
 #include "rtao.glsl"
 layout(local_size_x=8, local_size_y=8) in;
-layout(std430, binding=1) writeonly buffer Mesh { vec4 vertices[]; };
+layout(std430, binding=1) writeonly buffer Mesh { Vertex vertices[]; };
+layout(binding=3, rgba8) readonly uniform image2D colour;
 
-void triangle(int i, vec3 a, vec3 b, vec3 c) {
+Vertex sampleVertex(ivec2 p) {
+    uint rgb = 0u;
+    if ((pc.effects & (GI | REFLECTIONS)) != 0u) rgb = packUnorm4x8(imageLoad(colour, p));
+    return Vertex(positionAt(p), rgb);
+}
+
+void triangle(int i, Vertex a, Vertex b, Vertex c) {
     // Degenerate triangles leave gaps at silhouettes instead of inventing walls.
-    float lo = min(a.z, min(b.z, c.z)), hi = max(a.z, max(b.z, c.z));
+    float lo = min(a.xyz.z, min(b.xyz.z, c.xyz.z)), hi = max(a.xyz.z, max(b.xyz.z, c.xyz.z));
     if (!(hi < pc.farZ * 0.999 && hi - lo < lo * 0.06)) {
-        a = b = c = vec3(0);
+        a.xyz = b.xyz = c.xyz = vec3(0);
     }
-    vertices[i] = vec4(a, 1);
-    vertices[i+1] = vec4(b, 1);
-    vertices[i+2] = vec4(c, 1);
+    vertices[i] = a;
+    vertices[i+1] = b;
+    vertices[i+2] = c;
 }
 
 void main() {
@@ -19,8 +26,8 @@ void main() {
     if (any(greaterThanEqual(p, pc.grid))) return;
     ivec2 a = p * (pc.size - 1) / pc.grid;
     ivec2 b = (p + 1) * (pc.size - 1) / pc.grid;
-    vec3 tl = positionAt(a), tr = positionAt(ivec2(b.x, a.y));
-    vec3 bl = positionAt(ivec2(a.x, b.y)), br = positionAt(b);
+    Vertex tl = sampleVertex(a), tr = sampleVertex(ivec2(b.x, a.y));
+    Vertex bl = sampleVertex(ivec2(a.x, b.y)), br = sampleVertex(b);
     int i = (p.y * pc.grid.x + p.x) * 6;
     triangle(i, tl, tr, bl);
     triangle(i+3, bl, tr, br);

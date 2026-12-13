@@ -3,7 +3,13 @@ layout(push_constant) uniform Camera {
     ivec2 size;
     ivec2 grid;
     float nearZ, farZ, tanHalfFov;
+    uint effects;
 } pc;
+
+const uint AO = 1u, REFLECTIONS = 2u, GI = 4u;
+// The acceleration structure reads only xyz. Save the unmodified scene colour alongside it
+// before any invocation writes the output image, so secondary rays cannot race other pixels.
+struct Vertex { vec3 xyz; uint rgb; };
 
 // The FSR input uses standard (not reversed) depth, in the top left render rectangle.
 vec3 positionAt(ivec2 pixel) {

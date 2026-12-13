@@ -985,9 +985,10 @@ static void record_upscale(VkExec *ex) {
     memory_barrier(cb);
     image_layout(cb, F.img[IMG_COLOUR][0], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     copy_picture(cb, F.tone, F.img[IMG_COLOUR][0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, NULL);
-    if (vk_rtao_enabled() && rtao_ready(vk_ctx())) {
+    unsigned effects = vk_ray_effects();
+    if (effects && rtao_ready(vk_ctx(), effects)) {
         image_layout(cb, F.img[IMG_COLOUR][0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
-        rtao_record(cb);
+        rtao_record(cb, effects);
         image_layout(cb, F.img[IMG_COLOUR][0], VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     } else {
         image_layout(cb, F.img[IMG_COLOUR][0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
