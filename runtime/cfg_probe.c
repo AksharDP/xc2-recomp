@@ -70,11 +70,17 @@ int probe_cfg(void) {
     CHECK(cfg_get("XC2_FPS60") == NULL, "missing file leaves no keys");
 
     static const char compact[] = "[display]\ndevice_profile = compact\n[performance]\nprewarm_xlate = 3\n";
-    plat_setenv("XC2_DEVICE_PROFILE", NULL);
-    plat_setenv("XC2_XLATE_PROCS", NULL);
-    plat_setenv("XC2_PREWARM_XLATE", NULL);
-    plat_setenv("XC2_VRAM_HEADROOM", NULL);
-    plat_setenv("XC2_LOW_TEXTURE_CACHE", NULL);
+    // Clearing only XC2_ would expose inherited legacy XCX_ overrides.
+    static const char *const profile_keys[] = {
+        "DEVICE_PROFILE", "XLATE_PROCS", "PREWARM_XLATE", "VRAM_HEADROOM", "LOW_TEXTURE_CACHE", "FPS_LIMIT"
+    };
+    for (size_t i = 0; i < sizeof profile_keys / sizeof *profile_keys; ++i) {
+        char var[64];
+        snprintf(var, sizeof var, "XC2_%s", profile_keys[i]);
+        plat_setenv(var, NULL);
+        snprintf(var, sizeof var, "XCX_%s", profile_keys[i]);
+        plat_setenv(var, NULL);
+    }
     CHECK(plat_file_write(path, compact, sizeof compact - 1) && cfg_load(path), "load compact profile");
     CHECK(cfg_compact() && EQ(cfg_device_profile(), "compact"), "compact selected");
     CHECK(EQ(cfg_get("XC2_XLATE_PROCS"), "1") && EQ(cfg_get("XC2_VRAM_HEADROOM"), "0"),
