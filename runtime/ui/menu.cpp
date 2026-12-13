@@ -40,6 +40,7 @@ int ov_language_shipped(const char *code);   // ov.h (pulls in gfx.h)
 void vk_queue_lock(void);
 void vk_queue_unlock(void);
 void res_sizes(unsigned out[2], unsigned scene[2]);
+int res_output_for(const char *value, unsigned out[2]);
 int rt_patch_set(const char *name);
 int rt_patch_held(int set);
 double frame_step_limit_hz(void);
@@ -483,8 +484,11 @@ static void row_render_scale(void) {
     enum { N = sizeof vals / sizeof *vals };
     char shown[N][40];
     const char *names[N];
-    unsigned ow = 1920, oh = 1080;
-    sscanf(cfg_value("XC2_OUTPUT_RES"), "%ux%u", &ow, &oh);
+    // The size the output setting gives after its restart, with the cap on what XC2 can address (3840x2160 runs at
+    // 3040x1710), so the labels name the sizes the scene is actually drawn in.
+    unsigned out[2] = {1920, 1080};
+    res_output_for(cfg_value("XC2_OUTPUT_RES"), out);
+    unsigned ow = out[0], oh = out[1];
     names[0] = menu_text(UI_MENU_RENDER_SCALE_GAME);
     for (int i = 1; i < N; i++) {
         int pct = atoi(vals[i]);

@@ -115,6 +115,31 @@ static uint64_t extra_for(double area) {
     return mib > 0 ? (((uint64_t)mib + 2) & ~1ull) << 20 : 0;
 }
 
+// The largest frame XC2 can address keeps w x h's shape; w and h are left alone when they fit. Returns 1 when it
+// shrank them.
+static int xc2_fit(unsigned *pw, unsigned *ph) {
+    unsigned w = *pw, h = *ph;
+    double area = (double)w * h / (XC2_W * XC2_H), most = 1 + XC2_EXTRA_MAX_MIB / XC2_MIB_PER_AREA;
+    if (area <= most) return 0;
+    // The smaller size keeps the requested shape exactly, a whole multiple of the reduced ratio with even sides:
+    // 3840x2160 gives 3040x1710, not 3042x1712. A shape a little off the requested one is not filled by the
+    // interface (issue 292): at 3042x1712 the design fits by width and ends 0.9 pixels above the bottom, and
+    // the interface width (the patch page's +0x80, ui_w in xc2_res_init below, which patches-v301.txt's xc2res
+    // sites hand to the game's screen-size users; 1279 rather than 1280) leaves the full-screen fades 2.4 pixels short on the
+    // right, so the 3D scene showed through along the right and bottom edges during loads and menu fades.
+    unsigned a = w, b = h;
+    while (b) { unsigned t = a % b; a = b, b = t; }
+    unsigned bw = w / a, bh = h / a, step = (bw | bh) & 1u ? 2 : 1;
+    unsigned n = (unsigned)sqrt(most * XC2_W * XC2_H / ((double)bw * bh)) / step * step;
+    if ((double)bw * n * bh * n >= 0.9 * most * XC2_W * XC2_H) {
+        *pw = bw * n, *ph = bh * n;
+    } else {   // the shape's multiples are too coarse to come within 10 % of the area: the shape to the nearest pixel
+        double k = sqrt(most / area);
+        *pw = (unsigned)(w * k) & ~1u, *ph = (unsigned)(h * k) & ~1u;
+    }
+    return 1;
+}
+
 static int xc2_decide(void) {
     if (X.decided) return X.decided > 0;
     X.decided = rt_patch_set("xc2res") >= 0 ? 1 : -1;
@@ -122,28 +147,10 @@ static int xc2_decide(void) {
     const char *o = cfg_value("XC2_OUTPUT_RES");
     unsigned w = XC2_W, h = XC2_H;
     if (!parse(o, &w, &h)) rt_log("resolution: XC2_OUTPUT_RES=%s is not <width>x<height> in 640x360..7680x4320; %ux%u", o, XC2_W, XC2_H);
-    double area = (double)w * h / (XC2_W * XC2_H), most = 1 + XC2_EXTRA_MAX_MIB / XC2_MIB_PER_AREA;
-    if (area > most) {
-        // The smaller size keeps the requested shape exactly, a whole multiple of the reduced ratio with even sides:
-        // 3840x2160 gives 3040x1710, not 3042x1712. A shape a little off the requested one is not filled by the
-        // interface (issue 292): at 3042x1712 the design fits by width and ends 0.9 pixels above the bottom, and
-        // the interface width (the patch page's +0x80, ui_w in xc2_res_init below, which patches-v301.txt's xc2res
-        // sites hand to the game's screen-size users; 1279 rather than 1280) leaves the full-screen fades 2.4 pixels short on the
-        // right, so the 3D scene showed through along the right and bottom edges during loads and menu fades.
-        unsigned a = w, b = h;
-        while (b) { unsigned t = a % b; a = b, b = t; }
-        unsigned bw = w / a, bh = h / a, step = (bw | bh) & 1u ? 2 : 1;
-        unsigned n = (unsigned)sqrt(most * XC2_W * XC2_H / ((double)bw * bh)) / step * step;
-        unsigned fw, fh;
-        if ((double)bw * n * bh * n >= 0.9 * most * XC2_W * XC2_H) {
-            fw = bw * n, fh = bh * n;
-        } else {   // the shape's multiples are too coarse to come within 10 % of the area: the shape to the nearest pixel
-            double k = sqrt(most / area);
-            fw = (unsigned)(w * k) & ~1u, fh = (unsigned)(h * k) & ~1u;
-        }
-        rt_log("resolution: %ux%u needs more graphics memory than XC2 can address; %ux%u", w, h, fw, fh);
-        w = fw, h = fh, area = (double)w * h / (XC2_W * XC2_H);
-    }
+    unsigned rw = w, rh = h;
+    if (xc2_fit(&w, &h))
+        rt_log("resolution: %ux%u needs more graphics memory than XC2 can address; %ux%u", rw, rh, w, h);
+    double area = (double)w * h / (XC2_W * XC2_H);
     X.w = w & ~1u, X.h = h & ~1u;
     X.extra = extra_for(area);
     // A mod's ExeFS patch that replaces xc2size (mods.c) sets a frame size of its own, as the 21:9 mods do (2580x1080);
@@ -151,6 +158,16 @@ static int xc2_decide(void) {
     // once the sets are switched, but the application pool is sized now, before the mods are scanned and the patches
     // switched: any built patch file that replaces xc2size makes room for the most XC2 can address.
     if (mods_status_replaces("xc2size")) X.mod_extra = ((uint64_t)XC2_EXTRA_MAX_MIB & ~1ull) << 20;
+    return 1;
+}
+
+// The output size an XC2_OUTPUT_RES value gives, as xc2_decide sizes it: even sides, within what XC2 can address.
+// For the settings menu, which shows the value before a restart applies it. 0 when value is not a size.
+int res_output_for(const char *value, unsigned out[2]) {
+    unsigned w, h;
+    if (!parse(value, &w, &h)) return 0;
+    if (xc2_decide()) xc2_fit(&w, &h);
+    out[0] = w & ~1u, out[1] = h & ~1u;
     return 1;
 }
 

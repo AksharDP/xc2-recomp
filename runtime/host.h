@@ -316,6 +316,7 @@ void res_heapdef_served(void);                             // romfs.c serves the
 void res_init(void);                                       // after rt_patches_init: the patch page and the sets
 void res_hud_frame(void);                                  // once per presented frame: the field HUD's edge anchoring
                                                            // on or off after the frame's full-width pictures
+int res_output_for(const char *value, unsigned out[2]);   // the output size an XC2_OUTPUT_RES value gives; 0 not a size
 void res_sizes(unsigned out[2], unsigned scene[2]);      // the output and scene sizes in effect (the game's own
                                                            // until res_init switched the sets on)
 void vk_fsr3_jitter_init(void);                            // vk_fsr3.c, after rt_patches_init: the table of the set xc2jit
