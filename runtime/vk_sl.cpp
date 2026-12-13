@@ -116,6 +116,7 @@ struct FrameSlot {
     sl::FrameToken *tok;
     bool constants_set;
     bool presented;
+    bool reset_set;   // the constants set on tok asked for a history reset
 };
 
 struct DlssModeRange {
@@ -216,6 +217,9 @@ struct SlState {
     // FrameToken tracking ring shared across guest / replay / present threads
     std::mutex tok_mu;
     FrameSlot frames[kFrameRingSize] = {};
+    // DLSS-G asked for a history reset on a token whose constants the DLSS upscale had already set without one
+    // (vk_sl_dlssg_prepare). The next constants set, by either path, carry the reset.
+    std::atomic<bool> reset_pending{false};
     std::atomic<uint64_t> seq_id{0};
     // Repeated presents can request another token without advancing the simulation thread's frame.
     std::atomic<uint64_t> simulation_id{0};
@@ -386,13 +390,15 @@ static void query_initial_states(void) {
     }
 }
 
-static sl::FrameToken *token_for(uint64_t frame_id, bool *constants_set_out = nullptr) {
+// constants_set_out: constants were already set on the token; reset_set_out: those constants asked for a reset.
+static sl::FrameToken *token_for(uint64_t frame_id, bool *constants_set_out = nullptr, bool *reset_set_out = nullptr) {
     if (!S.init_ok || !S.bound_device || !S.pSlGetNewFrameToken) return nullptr;
     std::lock_guard<std::mutex> lk(S.tok_mu);
     if (frame_id) {
         FrameSlot &slot = S.frames[frame_id % kFrameRingSize];
         if (slot.id == frame_id && slot.tok) {
             if (constants_set_out) *constants_set_out = slot.constants_set;
+            if (reset_set_out) *reset_set_out = slot.reset_set;
             return slot.tok;
         }
     }
@@ -401,6 +407,7 @@ static sl::FrameToken *token_for(uint64_t frame_id, bool *constants_set_out = nu
         FrameSlot &slot = S.frames[cur % kFrameRingSize];
         if (slot.id == cur && slot.tok) {
             if (constants_set_out) *constants_set_out = slot.constants_set;
+            if (reset_set_out) *reset_set_out = slot.reset_set;
             return slot.tok;
         }
     }
@@ -408,23 +415,28 @@ static sl::FrameToken *token_for(uint64_t frame_id, bool *constants_set_out = nu
     sl::FrameToken *tok = nullptr;
     if (S.pSlGetNewFrameToken(tok, &idx) != sl::Result::eOk || !tok) return nullptr;
     uint64_t id = S.seq_id.fetch_add(1, std::memory_order_relaxed) + 1;
-    S.frames[id % kFrameRingSize] = FrameSlot{id, tok, false, false};
+    S.frames[id % kFrameRingSize] = FrameSlot{id, tok, false, false, false};
     if (constants_set_out) *constants_set_out = false;
+    if (reset_set_out) *reset_set_out = false;
     return tok;
 }
 
-static void mark_constants_set(uint64_t frame_id, sl::FrameToken *tok) {
+// Records that constants are set on tok, and whether they asked for a reset; a reset clears a pending one.
+static void mark_constants_set(uint64_t frame_id, sl::FrameToken *tok, bool reset) {
+    if (reset) S.reset_pending.store(false, std::memory_order_relaxed);
     std::lock_guard<std::mutex> lk(S.tok_mu);
     if (frame_id) {
         FrameSlot &slot = S.frames[frame_id % kFrameRingSize];
         if (slot.id == frame_id && slot.tok == tok) {
             slot.constants_set = true;
+            slot.reset_set = reset;
             return;
         }
     }
     for (FrameSlot &slot : S.frames) {
         if (slot.tok == tok) {
             slot.constants_set = true;
+            slot.reset_set = reset;
             return;
         }
     }
@@ -721,6 +733,7 @@ void vk_sl_shutdown(void) {
     S.pending_dlss_preset_ns = 0;
     S.last_dlss_rw = S.last_dlss_rh = S.last_dlss_ow = S.last_dlss_oh = 0;
     S.presented_total.store(0, std::memory_order_relaxed);
+    S.reset_pending.store(false, std::memory_order_relaxed);
     S.fps_t0 = 0;
     S.fps_n0 = 0;
     S.fps_rate = -1.0f;
@@ -1131,14 +1144,16 @@ int vk_sl_dlss_upscale(VkCommandBuffer cb, const VkSlUpscaleParams *p) {
     }
 
     if (!consts_done) {
+        // These constants serve DLSS-G too: they carry a reset DLSS-G could not set on an earlier token.
+        bool reset = p->reset || S.reset_pending.load(std::memory_order_relaxed);
         sl::Constants consts{};
-        build_constants(consts, p->rw, p->rh, p->near_z, p->far_z, p->fov, p->jitter, p->reset);
+        build_constants(consts, p->rw, p->rh, p->near_z, p->far_z, p->fov, p->jitter, reset);
         sl::Result cr = S.pSlSetConstants(consts, *tok, sl::ViewportHandle{});
         if (cr != sl::Result::eOk && cr != sl::Result::eErrorDuplicatedConstants) {
             warn_bit(2, "slSetConstants (DLSS) failed");
             return 0;
         }
-        mark_constants_set(p->frame_id, tok);
+        mark_constants_set(p->frame_id, tok, reset);
     }
 
     uint32_t iw = p->img_w ? p->img_w : p->rw;
@@ -1185,9 +1200,16 @@ int vk_sl_dlssg_prepare(VkCommandBuffer cb, const VkSlFgFrameParams *p, VkFormat
         vk_sl_dlssg_disable_present(p ? p->frame_id : 0);
         return 0;
     }
-    bool consts_done = false;
-    sl::FrameToken *tok = token_for(p->frame_id, &consts_done);
+    bool consts_done = false, reset_done = false;
+    sl::FrameToken *tok = token_for(p->frame_id, &consts_done, &reset_done);
     if (!tok) return 0;
+    // The DLSS upscale set this token's constants before the present asked for a reset (a gap or a camera cut), and
+    // a token takes one set of constants. Interpolating across the gap would blend unrelated frames: this frame goes
+    // without, and the next token's constants carry the reset. The caller keeps its gap until a frame succeeds.
+    if (consts_done && p->reset && !reset_done) {
+        S.reset_pending.store(true, std::memory_order_relaxed);
+        return 0;
+    }
 
     if (!ensure_hudless_targets(p->sc_w, p->sc_h, sc_fmt)) return 0;
     HudlessImage &dst = S.hudless[S.hudless_par];
@@ -1240,14 +1262,15 @@ int vk_sl_dlssg_prepare(VkCommandBuffer cb, const VkSlFgFrameParams *p, VkFormat
     dst.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
     if (!consts_done) {
+        bool reset = p->reset || S.reset_pending.load(std::memory_order_relaxed);
         sl::Constants consts{};
-        build_constants(consts, p->rw, p->rh, p->near_z, p->far_z, p->fov, p->jitter, p->reset);
+        build_constants(consts, p->rw, p->rh, p->near_z, p->far_z, p->fov, p->jitter, reset);
         sl::Result cr = S.pSlSetConstants(consts, *tok, sl::ViewportHandle{});
         if (cr != sl::Result::eOk && cr != sl::Result::eErrorDuplicatedConstants) {
             warn_bit(5, "slSetConstants (DLSS-G) failed");
             return 0;
         }
-        mark_constants_set(p->frame_id, tok);
+        mark_constants_set(p->frame_id, tok, reset);
     }
 
     sl::DLSSGMode want_mode = desired_dlssg_mode();
@@ -1311,7 +1334,7 @@ void vk_sl_dlssg_disable_present(uint64_t frame_id) {
         build_constants(consts, S.hudless_w ? S.hudless_w : 1280, S.hudless_h ? S.hudless_h : 720, 0.1f, 1000.0f,
                         0.8f, zero, 1);
         S.pSlSetConstants(consts, *tok, sl::ViewportHandle{});
-        mark_constants_set(frame_id, tok);
+        mark_constants_set(frame_id, tok, true);
     }
     if (tok && S.pSlSetTagForFrame) {
         sl::ResourceTag clear_hud(nullptr, sl::kBufferTypeHUDLessColor, sl::ResourceLifecycle::eValidUntilPresent, nullptr);
