@@ -1043,7 +1043,14 @@ static void record_upscale(VkExec *ex) {
     image_layout(cb, F.img[IMG_COLOUR][0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     image_layout(cb, F.img[IMG_OUT][F.par], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
     uint64_t sl_frame_id = vk_sl_replay_frame();
-    if (!dispatch_upscale(cb, reset, ms, sl_frame_id)) {
+    int up = dispatch_upscale(cb, reset, ms, sl_frame_id);
+    if (up < 0) {   // DLSS skipped this frame only (vk_sl_dlss_upscale); the next one starts a new history
+        static int noted;
+        if (!noted++) rt_log("vk: DLSS skipped a frame whose Streamline token was reused (the replay lagged behind)");
+        forget_frames();
+        return;
+    }
+    if (!up) {
         rt_log("vk: %s off: the upscale could not be recorded", F.use_dlss ? "DLSS" : "FSR");
         if (F.use_dlss) __atomic_store_n(&dlss_failed, 1, __ATOMIC_RELEASE);
         else __atomic_store_n(&went_off, 1, __ATOMIC_RELEASE);
@@ -1452,7 +1459,7 @@ int probe_fsr(void) {
         for (int i = 0; i < 2; i++) {
             uint64_t sl_frame_id = F.use_dlss ? vk_sl_frame_begin() : 0;
             if (i) memory_barrier(cb);
-            if (!dispatch_upscale(cb, i == 0, 16.7f, sl_frame_id)) {
+            if (dispatch_upscale(cb, i == 0, 16.7f, sl_frame_id) <= 0) {
                 vkEndCommandBuffer(cb);
                 printf("probe-fsr: FAILED (the upscale could not be recorded)\n");
                 goto out;

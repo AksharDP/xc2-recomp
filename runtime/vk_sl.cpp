@@ -395,6 +395,10 @@ static sl::FrameToken *token_for(uint64_t frame_id, bool *constants_set_out = nu
             if (constants_set_out) *constants_set_out = slot.constants_set;
             return slot.tok;
         }
+        // The slot went to a frame kFrameRingSize ids later: the replay lagged that far behind (XC2_FRAME_BOUND=0 and
+        // XC2_FLIGHT_MAX=0). Another frame's token would carry this frame's tags and constants into that frame, so the
+        // caller goes without one and skips Streamline for this frame.
+        return nullptr;
     }
     uint64_t cur = S.simulation_id.load(std::memory_order_acquire);
     if (cur) {
@@ -1079,7 +1083,8 @@ int vk_sl_dlss_upscale(VkCommandBuffer cb, const VkSlUpscaleParams *p) {
 
     bool consts_done = false;
     sl::FrameToken *tok = token_for(p->frame_id, &consts_done);
-    if (!tok) return 0;
+    // A frame whose token slot was reused (token_for) skips DLSS once; any other missing token is a failure.
+    if (!tok) return p->frame_id && S.init_ok && S.bound_device ? -1 : 0;
 
     sl::DLSSOptions dopt{};
     dopt.mode = pick_dlss_mode(p->rw, p->rh, p->ow, p->oh);

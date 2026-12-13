@@ -87,6 +87,7 @@ int vk_sl_reflex_wanted(void);   // XC2_REFLEX!=off OR DLSS-G wanted
 int vk_sl_reflex_active(void);
 
 // Frame evaluation & tagging
+// 1 recorded; 0 failed (DLSS is turned off); -1 skipped for this frame only, whose Streamline token is gone.
 int vk_sl_dlss_upscale(VkCommandBuffer cb, const VkSlUpscaleParams *p);
 int vk_sl_dlssg_prepare(VkCommandBuffer cb, const VkSlFgFrameParams *p, VkFormat sc_fmt);
 void vk_sl_dlssg_disable_present(uint64_t frame_id);
