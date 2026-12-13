@@ -77,6 +77,7 @@ int vk_sl_dlssg_available(void);
 int vk_sl_dlssg_max_gen(void);   // max generated frames per rendered frame (1 = 2x, 3 = 4x, etc.)
 int vk_sl_dlssg_dynamic_supported(void);   // 1 when Streamline reports Dynamic MFG (DLSSGMode::eDynamic) supported
 int vk_sl_reflex_available(void);
+int vk_sl_dlss_dlaa_active(void);   // 1 when the last DLSS evaluation ran as DLAA (native-resolution input)
 
 // Active state & live configuration helpers
 int vk_sl_dlss_wanted(void);     // XC2_DLSS=1 and DLSS supported

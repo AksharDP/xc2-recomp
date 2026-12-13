@@ -627,11 +627,11 @@ static void row_dlss_model(void) {
     for (int i = 0; i < N; i++) names[i] = menu_text(ids[i]);
     int avail = vk_sl_dlss_available();
     if (!avail) opt_disable_next(UI_MENU_DLSS_UNSUPPORTED);
-    const char *boot_scale = dlss_boot_scale();
     const char *note = nullptr;
     if (avail && !cfg_bool("XC2_DLSS"))
         note = menu_text(UI_MENU_DLSS_NEEDS_ON);
-    else if (avail && (!strcmp(boot_scale, "100") || !strcmp(boot_scale, "game")))
+    // The mode DLSS last ran in: with the game's own scale the input is often below the output, and then it upscales.
+    else if (vk_sl_dlss_dlaa_active())
         note = menu_text(UI_MENU_DLSS_MODEL_NATIVE_NOTE);
     opt_choice_list("XC2_DLSS_MODEL", UI_MENU_DLSS_MODEL, vals, names, N, UI_MENU_DLSS_MODEL_DESC, -1, note);
 }
