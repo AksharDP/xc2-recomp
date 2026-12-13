@@ -194,6 +194,7 @@ int plat_mem_reserve(uint64_t addr, uint64_t n, int watch);
 // NULL on failure. Kept until exit.
 void *plat_mem_alloc(size_t n);
 int plat_mem_commit(uint64_t addr, size_t n);             // read-write pages inside a reserved range; 1 on success
+int plat_mem_commit_status(uint64_t addr, size_t n);      // as above, but -1 for a temporary commit shortage
 int plat_mem_decommit(uint64_t addr, uint64_t n);          // contents dropped: committed again, the pages read zero
 int plat_mem_protect(uint64_t addr, uint64_t n, int prot); // committed pages only; 1 on success
 // Writes n bytes of this executable's code at dst (fnhook.c). No other thread may be running them. 1 on success.
