@@ -2,6 +2,13 @@
 
 Input comes from the first SDL3 gamepad, the keyboard and the mouse, merged into one Switch controller (`runtime/input_win.c`). Buttons are ORed; each stick takes the source with the larger deflection. Keys and mouse buttons count only while the game window is in the foreground. `XC2_INPUT=none` disables both (automated runs). `XC2_*` settings can also be set in `xc2.ini` next to `xc2.exe` (`input = none`, `motion = 0`, `rumble = 0`); the environment overrides the file. `XC2_RUMBLE_STRENGTH` is the rumble strength in percent (0 to 300, default 130; 0 is the same as `rumble = 0`). `XC2_RUMBLE_CURVE` is the exponent applied to the amplitude before the strength (0.2 to 1.5, default 0.6; lower makes weak pulses stronger, 1 is linear). `XC2_RUMBLE_TRIGGERS=1` also drives the impulse triggers of an Xbox pad.
 
+On Linux, set `pad_background` under `[input]` and restart to control gamepad input while
+another window has focus. `default` keeps SDL's existing behavior. `1` allows background play
+and `0` pauses gamepad input while unfocused. Use `auto` to allow background play except when
+Steam sets `SteamGameId` or `SteamOverlayGameId`, so presses intended for Steam menus stay out
+of the game when those menus take focus. SDL environment hints take precedence. Keyboard,
+mouse and Windows behavior are unchanged.
+
 `XC2_PAD_LAYOUT` (`pad_layout`, the *Button layout* row on the Controls tab, live) picks which face button is Switch A:
 
 - `nintendo`: by position, as on a Switch (the table below).

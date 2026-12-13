@@ -253,6 +253,9 @@
 # west X, north Y, as an Xbox pad labels them; cross A on a PlayStation pad) or auto (nintendo for a pad with Nintendo
 # labels, xbox for the others). The bind_ lines below apply on top. Changes while the game runs take effect at once.
 # pad_layout = auto
+# Linux gamepad input while unfocused, read at startup. Keep SDL defaults, use 0 to pause
+# input, 1 to keep playing, or auto to pause input only when launched through Steam.
+# pad_background = default
 # Button prompts the game draws: xbox, playstation, keyboard (the keys of the bind_ lines), switch (the game's own) or
 # auto (the connected gamepad's: playstation for a PlayStation pad, switch for a Nintendo one, xbox for the others;
 # keyboard without a gamepad). The Xbox and PlayStation prompts follow pad_layout. The setup draws them from your
