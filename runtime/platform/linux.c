@@ -877,6 +877,11 @@ void *plat_mem_alloc(size_t n) {
     return p == MAP_FAILED ? NULL : p;
 }
 
+int plat_mem_commit_status(uint64_t addr, size_t n) {
+    // ENOMEM here also covers unmapped addresses and the VMA count limit.
+    return plat_mem_commit(addr, n);
+}
+
 int plat_mem_commit(uint64_t addr, size_t n) {
     if (mprotect((void *)(uintptr_t)addr, n, PROT_READ | PROT_WRITE)) return 0;
     ps_set(addr, n, PS_RW);
