@@ -314,6 +314,7 @@ int res_heapdef_build(const void *in, size_t n, void **out, size_t *out_n);   //
                                                            // the grown heaps, malloc'd; 0 = cannot (logged)
 void res_heapdef_served(void);                             // romfs.c serves the grown table
 void res_init(void);                                       // after rt_patches_init: the patch page and the sets
+int res_render_scale(void);                                // the 3D render scale in effect, percent; 0 the game's dynamic one
 void res_hud_frame(void);                                  // once per presented frame: the field HUD's edge anchoring
                                                            // on or off after the frame's full-width pictures
 void res_sizes(unsigned out[2], unsigned scene[2]);      // the output and scene sizes in effect (the game's own

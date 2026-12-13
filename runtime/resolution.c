@@ -409,6 +409,13 @@ static unsigned scene_side(unsigned side, float scale) {
     return s < side ? s : side;
 }
 
+// XC2_RENDER_SCALE as the game runs it: read once at start (decide), and 0 when the build has no xc2scale set
+// (xc2_res_init). A change in the settings menu takes effect only after a restart, so this can differ from cfg_value.
+int res_render_scale(void) {
+    decide();
+    return R.scale;
+}
+
 void res_sizes(unsigned out[2], unsigned scene[2]) {
     decide();
     out[0] = R.on || R.xc2 ? R.ow : BASE_W, out[1] = R.on || R.xc2 ? R.oh : BASE_H;

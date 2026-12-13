@@ -1055,7 +1055,7 @@ static sl::DLSSMode pick_dlss_mode(uint32_t rw, uint32_t rh, uint32_t ow, uint32
     static const sl::DLSSMode kOrderUperf[] = {sl::DLSSMode::eUltraPerformance, sl::DLSSMode::eMaxPerformance,
                                                sl::DLSSMode::eBalanced, sl::DLSSMode::eMaxQuality};
 
-    if (explicit_want == sl::DLSSMode::eOff && !strcmp(cfg_value("XC2_RENDER_SCALE"), "game")) {
+    if (explicit_want == sl::DLSSMode::eOff && res_render_scale() == 0) {   // the game's dynamic scale is in effect
         // Keep one mode across XC2's 70..100% dynamic range so DLSSContext does not rebuild mid-gameplay.
         for (sl::DLSSMode m : kOrderQual)
             if (dlss_mode_accepts(m, rw, rh, ow, oh)) return m;
@@ -1251,7 +1251,9 @@ int vk_sl_dlssg_prepare(VkCommandBuffer cb, const VkSlFgFrameParams *p, VkFormat
     }
 
     sl::DLSSGMode want_mode = desired_dlssg_mode();
-    bool dyn_res = !strcmp(cfg_value("XC2_RENDER_SCALE"), "game");
+    // The scale the game draws at, not the setting: the menu's quality presets write XC2_RENDER_SCALE at once, but the
+    // game keeps the scale it started with (dynamic for game) until a restart.
+    bool dyn_res = res_render_scale() == 0;
     if (S.last_dlssg_mode != want_mode || S.last_dlssg_gen != gen || S.last_dlssg_dyn != dyn_res ||
         (!dyn_res && (S.last_dlssg_rw != p->rw || S.last_dlssg_rh != p->rh))) {
         if (S.last_dlssg_opt_frame != p->frame_id) {
