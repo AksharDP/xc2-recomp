@@ -1,5 +1,10 @@
 # Controls
 
+Enable **Gamepad only** on the Controls tab or set `gamepad_only = 1` under `[input]` to ignore
+keyboard and mouse gameplay input while a controller is connected. The mouse is released and
+F1 still opens Settings. Unplugging the controller restores keyboard and mouse gameplay.
+Leave this off to use all three together.
+
 Input comes from the first SDL3 gamepad, the keyboard and the mouse, merged into one Switch controller (`runtime/input_win.c`). Buttons are ORed; each stick takes the source with the larger deflection. Keys and mouse buttons count only while the game window is in the foreground. `XC2_INPUT=none` disables both (automated runs). `XC2_*` settings can also be set in `xc2.ini` next to `xc2.exe` (`input = none`, `motion = 0`, `rumble = 0`); the environment overrides the file. `XC2_RUMBLE_STRENGTH` is the rumble strength in percent (0 to 300, default 130; 0 is the same as `rumble = 0`). `XC2_RUMBLE_CURVE` is the exponent applied to the amplitude before the strength (0.2 to 1.5, default 0.6; lower makes weak pulses stronger, 1 is linear). `XC2_RUMBLE_TRIGGERS=1` also drives the impulse triggers of an Xbox pad.
 
 `XC2_PAD_LAYOUT` (`pad_layout`, the *Button layout* row on the Controls tab, live) picks which face button is Switch A:

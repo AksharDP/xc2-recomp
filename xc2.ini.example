@@ -233,6 +233,8 @@
 # volume = 100
 
 [input]
+# Ignore keyboard and mouse gameplay input while a controller is connected. F1 stays available.
+# gamepad_only = 0
 # Gamepad motion controls (0 = off) and vibration (0 = off).
 # motion = 1
 # rumble = 1

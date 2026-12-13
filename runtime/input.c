@@ -303,13 +303,13 @@ static _Atomic float mouse_boost = 1.0f;
 float input_camera_boost(void) { return atomic_load_explicit(&mouse_boost, memory_order_relaxed); }
 
 // The mouse camera as a right-stick sample, held for the whole presented frame. Under `lock`.
-static void mouse_camera(int32_t out[2]) {
+static void mouse_camera(int32_t out[2], int discard) {
     static uint64_t frame = ~0ull, t0;
     static int32_t held[2];
     static float boost = 1.0f;
     uint64_t now = plat_now_ns();
     int32_t dx, dy;
-    if (!ikb_captured()) {
+    if (discard || !ikb_captured()) {
         ikb_mouse_take(&dx, &dy);
         held[0] = held[1] = 0;
         boost = 1.0f;
@@ -403,12 +403,15 @@ static int pad_layout_get(void) {
 // The XC2_BIND_* values last applied, one per line; the tables are built again when one changes (the menu's remapping rows write
 // them while the game runs). Under lock.
 static unsigned binds_seen = ~0u;
+static int gamepad_only;
+static _Atomic int suppress_keyboard;
 static char binds_applied[4096];
 
 static void binds_refresh(void) {
     unsigned v = cfg_version();
     if (v == binds_seen) return;
     binds_seen = v;
+    gamepad_only = cfg_bool("XC2_GAMEPAD_ONLY");
     char now[sizeof binds_applied];
     size_t len = 0;
     for (int a = 0; a < ACTION_COUNT; a++) {
@@ -524,14 +527,25 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
                        // Share, DualSense microphone button), outside the npad bits and the bindings
     plat_mutex_lock(&lock);
     if (!state) start();
+    int cursor_changed = 0;
     if (state > 0) {
         binds_refresh();
-        if (state == 1 && pad_read(&b, sl, sr)) capture = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_MISC1);
-        if (ikb_foreground()) {
+        int connected = state == 1 && pad_read(&b, sl, sr);
+        if (connected) capture = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_MISC1);
+        // Decide on connection, including an idle pad. A failed scan immediately restores keyboard input.
+        int suppress = gamepad_only && connected;
+        static int was_captured;
+        if (suppress != atomic_load(&suppress_keyboard)) {
+            atomic_store(&suppress_keyboard, suppress);
+            cursor_changed = 1;
+            was_captured = 0;
+            int32_t ignored[2];
+            mouse_camera(ignored, 1);   // discard motion and camera boost from the previous input mode
+        }
+        if (!suppress && ikb_foreground()) {
             uint8_t down[KEY_COUNT] = {0};
             // Mouse buttons count only while the cursor is captured, and a button already held when the capture began
             // (the click that refocused the window) is ignored until it is released.
-            static int was_captured;
             static uint8_t mouse_ignore[KEY_COUNT];
             int cap = ikb_captured();
             // Only the keys the result reads: the bound ones, the walk key and the mouse buttons. On Windows each
@@ -559,7 +573,7 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
             input_map_stick(down, 1, k);
             if (walk) k[0] = (int32_t)(k[0] * walk_scale), k[1] = (int32_t)(k[1] * walk_scale);
             pick(&sr[0], &sr[1], k[0], k[1]);
-            mouse_camera(k);
+            mouse_camera(k, 0);
             pick(&sr[0], &sr[1], k[0], k[1]);
         }
     }
@@ -579,6 +593,7 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
     int overlay = input_overlay_gate(&overlay_held, &b);
     sl[0] = st[0], sl[1] = st[1], sr[0] = st[2], sr[1] = st[3];
     plat_mutex_unlock(&lock);
+    if (cursor_changed) ikb_cursor_update();
     if (toggle) menu_toggle();
     if (overlay) menu_perf_cycle();
     if (shot) gfx_screenshot();
@@ -601,7 +616,8 @@ static volatile uint64_t g_block_closed, g_menu_closed;
 
 int input_cursor_allowed(void) {
     const char *in = cfg_get("XC2_INPUT");
-    return g_block != 1 && g_menu != 1 && mouse_sens_get() > 0 && !(in && !strcmp(in, "none"));
+    return !atomic_load(&suppress_keyboard) && g_block != 1 && g_menu != 1 &&
+           mouse_sens_get() > 0 && !(in && !strcmp(in, "none"));
 }
 
 void input_block(int on) {
