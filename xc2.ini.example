@@ -196,6 +196,10 @@
 # remove amd_fidelityfx_loader_vk.dll: with no loader next to the game, the shim it installs as amd_fidelityfx_vk.dll is
 # used.
 # fsr3 = 0
+# Experimental hardware ray-traced ambient occlusion. Requires fsr3 = 1 and a Vulkan ray query GPU.
+# Restart after changing. Traces against visible depth only. May miss thin objects, shimmer at edges
+# or reduce frame rate. Unsupported devices keep the normal picture.
+# rtao = 0
 # Which upscaler to ask AMD's library for: auto (the newest the GPU and driver support: FSR Upscaling 4.x on Radeon RX
 # 6000 and newer with a recent driver, FSR 3.1 elsewhere), 4 or 3 to pin one. Without that library (Linux) it changes
 # nothing: FSR 3.1 runs. Changes take effect at once.

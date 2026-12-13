@@ -13,6 +13,9 @@
 #include "platform/platform.h"
 
 static VkCtx g_vk;
+static int rtao_enabled;
+
+int vk_rtao_enabled(void) { return rtao_enabled; }
 static int g_ready;
 static PlatMutex g_lock = PLAT_MUTEX_INIT;
 
@@ -305,12 +308,14 @@ static void vram_limit(void) {
            (mp->memoryHeaps[heap].size - held) / 1048576.0);
 }
 
+#include "vk_rtao_device.h"
+
 static int create_device(void) {
     uint32_t ne = 0;
     dev_exts(g_vk.phys, NULL, &ne, NULL);
     VkExtensionProperties *ep = calloc(ne ? ne : 1, sizeof *ep);
     dev_exts(g_vk.phys, NULL, &ne, ep);
-    const char *ext[40];   // the required ones and every optional one below
+    const char *ext[43];   // the required ones and every optional one below
     uint32_t n_ext = 0;
     for (int i = 0; i < VK_REQUIRE_EXT_COUNT; i++) ext[n_ext++] = vk_require_ext[i];
     // Optional (vk_require.h): without it the CPU-visible pools get shadow storage (vk_memory.c mirror_mode)
@@ -392,6 +397,8 @@ static int create_device(void) {
         gpl_link = tail;
         CHAIN(gpl, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT);
     }
+    int want_ao = cfg_bool("XC2_RTAO");
+    int ray_ext = want_ao && rtao_extensions(ep, ne);
     free(ep);
 
     // The driver fills the chain with what it supports; the same chain then enables all of it (robustBufferAccess
@@ -449,7 +456,9 @@ static int create_device(void) {
     }
     VkDeviceCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &c->f2, .queueCreateInfoCount = nqi,
                              .pQueueCreateInfos = qi, .enabledExtensionCount = n_ext, .ppEnabledExtensionNames = ext};
-    VkResult r = vkCreateDevice(g_vk.phys, &di, NULL, &g_vk.device);
+    VkResult r = rtao_create_device(g_vk.phys, &di, &c->f2, ext, ray_ext && g_vk.has_buffer_device_address,
+                                    &g_vk.device, &rtao_enabled);
+    if (want_ao) rt_log("vk: RTAO %s", rtao_enabled ? "available during FSR temporal upscale" : "off, ray queries unavailable");
     free(c);
     if (r != VK_SUCCESS) { rt_log("vk: vkCreateDevice failed (%d)", (int)r); return 0; }
     vkGetDeviceQueue(g_vk.device, g_vk.gfx_family, 0, &g_vk.gfx_queue);
