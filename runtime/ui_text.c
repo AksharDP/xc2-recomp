@@ -165,6 +165,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Lower values make weak vibration stronger.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Trigger vibration (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Vibrates the triggers of an Xbox controller too.",
+    [UI_MENU_GAMEPAD_ONLY] = "Gamepad only",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "Ignore keyboard and mouse gameplay input while a gamepad is connected. Unplug it to restore both. F1 still opens Settings.",
     [UI_MENU_PAD_LAYOUT] = "Button layout",
     [UI_MENU_PAD_LAYOUT_DESC] = "Which button is A. Nintendo: the right one, as on a Switch. Xbox: the bottom one, as "
                                 "labelled on an Xbox controller (cross on a PlayStation controller). Automatic picks "
@@ -508,6 +510,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "数值越低，微弱震动越明显；1.00 为线性响应。",
     [UI_MENU_RUMBLE_TRIGGERS] = "扳机震动 (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "同时启用 Xbox 手柄扳机键的脉冲震动。",
+    [UI_MENU_GAMEPAD_ONLY] = "仅使用手柄",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "连接手柄时忽略键盘和鼠标的游戏输入。断开手柄后自动恢复。仍可按 F1 打开设置。",
     [UI_MENU_PAD_LAYOUT] = "按键布局",
     [UI_MENU_PAD_LAYOUT_DESC] = "决定哪个键位对应 Switch 的 A 键。任天堂布局：右侧按键（与 Switch 一致）。Xbox 布局：下方按键（与 Xbox 手柄丝印或 PlayStation 的 × 键一致）。“自动”会根据手柄标签自动识别。",
     [UI_MENU_PAD_LAYOUT_AUTO] = "自动", [UI_MENU_PAD_LAYOUT_NINTENDO] = "任天堂（右侧为 A）",
@@ -830,6 +834,8 @@ static const char *const text_zh_hant[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "數值越低，微弱震動越明顯；1.00 為線性。",
     [UI_MENU_RUMBLE_TRIGGERS] = "扳機震動 (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "同時啟用 Xbox 手把扳機的脈衝震動。",
+    [UI_MENU_GAMEPAD_ONLY] = "僅使用控制器",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "連接控制器時忽略鍵盤和滑鼠的遊戲輸入。拔除控制器後自動恢復。仍可按 F1 開啟設定。",
     [UI_MENU_PAD_LAYOUT] = "按鍵配置",
     [UI_MENU_PAD_LAYOUT_DESC] = "決定哪顆按鈕對應 Switch 的 A 鍵。任天堂配置：右側按鍵（與 Switch 相同）。Xbox 配置：下方按鍵（與 Xbox 手把標示或 PlayStation 的 × 鍵一致）。「自動」會依手把標籤自動選擇。",
     [UI_MENU_PAD_LAYOUT_AUTO] = "自動", [UI_MENU_PAD_LAYOUT_NINTENDO] = "任天堂（右側為 A）",
