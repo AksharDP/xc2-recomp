@@ -19,6 +19,10 @@
 #include "host.h"
 #include "input.h"
 #include "input_map.h"
+#ifdef __linux__
+#include "pad_background.h"
+static int pad_requires_focus;
+#endif
 #include "input_script.h"
 #include "input_wsys.h"
 #include "nvn_api.h"
@@ -457,6 +461,9 @@ static void start(void) {
     binds_refresh();
     const char *e = cfg_get("XC2_INPUT");
     if (e && !strcmp(e, "none")) { state = -1; rt_log("input: disabled (XC2_INPUT=none)"); return; }
+#ifdef __linux__
+    pad_requires_focus = pad_background_apply(cfg_value("XC2_PAD_BACKGROUND"));
+#endif
     if (!SDL_Init(SDL_INIT_GAMEPAD)) { state = -1; rt_log("input: SDL gamepad init failed (%s), keyboard only", SDL_GetError()); }
     else state = 1;
     if (state == 1) test_pad_attach();
@@ -484,6 +491,10 @@ static int pad_physical(uint8_t pd[PAD_COUNT]) {
     if ((!pad || !SDL_GamepadConnected(pad)) && plat_now_ns() / 1000000u >= next_scan) { next_scan = plat_now_ns() / 1000000u + RESCAN_MS; scan_pads(); }
     SDL_UpdateGamepads();
     if (!pad || !SDL_GamepadConnected(pad)) return 0;
+#ifdef __linux__
+    // SDL can expose an initial axis sample even when background events are disabled.
+    if (pad_requires_focus && !ikb_foreground()) return 0;
+#endif
     for (int p = PAD_SOUTH; p < PAD_ZL; p++) pd[p] = SDL_GetGamepadButton(pad, pad_sdl[p]);
     pd[PAD_ZL] = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > TRIGGER_ON;
     pd[PAD_ZR] = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > TRIGGER_ON;
