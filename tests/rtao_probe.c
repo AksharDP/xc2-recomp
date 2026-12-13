@@ -18,7 +18,26 @@ void rec_push(PFN_vkCmdPushDescriptorSetKHR fn, VkCommandBuffer cb, VkPipelineBi
 
 #define OK(call) do { VkResult result = (call); if (result) { fprintf(stderr, "%s failed %d\n", #call, result); exit(1); } } while (0)
 enum { W = 192, H = 108, N = W*H };
+static int menu_kind;
+int frame_menu_kind(void) { return menu_kind; }
+
 int main(int argc, char **argv) {
+    // First view, a second event camera in the same present, then the next primary.
+    cam.seen = 1;
+    menu_kind = 2;
+    if (secondary_event_view(0) || !cam.seen) return 1;
+    F.last_frame = 1230;
+    F.last_ns = 1;
+    cam.have_last = 1;
+    menu_kind = 0;
+    if (secondary_event_view(1230) || !cam.seen) return 1;
+    menu_kind = 2;
+    if (!secondary_event_view(1230) || cam.seen || !cam.have_last) return 1;
+    cam.seen = 1;
+    if (secondary_event_view(1231) || !cam.seen) return 1;
+    menu_kind = 0;
+    memset(&cam, 0, sizeof cam);
+    F.last_ns = F.last_frame = 0;
     int compile_only = argc == 2 && !strcmp(argv[1], "--compile-only");
     if (argc != 1 && !compile_only) return 2;
     VkPhysicalDeviceType d = VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU, i = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;

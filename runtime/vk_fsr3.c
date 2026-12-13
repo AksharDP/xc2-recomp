@@ -741,6 +741,15 @@ void vk_fsr3_skipped(void) { aa.armed = 0; }
 
 static void note_resolve(VkExec *ex, int unfinished);
 
+// Events can draw a second view before presenting (e.g. a 23.9 degree camera followed
+// by a 40 degree camera). Only the first completed upscale owns the single FSR history.
+// Leave subsequent views on the game's resolve, including its original colour output.
+static int secondary_event_view(uint64_t frame) {
+    if (!F.last_ns || F.last_frame != frame || frame_menu_kind() != 2) return 0;
+    cam.seen = 0;   // discard this camera without advancing the primary camera's cut detector
+    return 1;
+}
+
 void vk_fsr3_note(VkExec *ex) {
     if (ex->pass_ncolor == 1) {
         if (F.stage) note_picture(ex);
@@ -754,6 +763,10 @@ void vk_fsr3_note(VkExec *ex) {
         return;
     int unfinished = F.stage != STAGE_NONE;
     F.stage = STAGE_NONE;
+    if (secondary_event_view(__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED))) {
+        note_aa_resolve(ex);
+        return;
+    }
     note_scene_size(ex);
     camera_cut();
     note_resolve(ex, unfinished);
@@ -975,8 +988,6 @@ static void record_upscale(VkExec *ex) {
         if (noted++ < 8) rt_log("vk: FSR history reset at a camera cut (frame %llu)", (unsigned long long)frame);
     }
     cam.cut_pending = 0;
-    F.last_frame = frame;
-    F.last_ns = now;
     if (!F.logged) {
         F.logged = 1;
         rt_log("vk: FSR %s upscales %ux%u to %ux%u: near %g far %g, fov %.1f degrees, jitter %.3f %.3f", F.version, F.rw, F.rh,
@@ -1002,6 +1013,8 @@ static void record_upscale(VkExec *ex) {
         off();
         return;
     }
+    F.last_frame = frame;
+    F.last_ns = now;
     plat_mutex_lock(&status_lock);
     if (strcmp(status_version, F.version)) snprintf(status_version, sizeof status_version, "%s", F.version);
     status_ns = kern_now_ns();   // not now: the first dispatch can take long enough to make that old
