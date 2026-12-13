@@ -16,6 +16,7 @@
 #include "cfg.h"
 #include "flight.h"
 #include "host.h"
+#include "memory_pressure.h"
 #include "platform/platform.h"
 #include "replay.h"
 
@@ -339,14 +340,39 @@ static int thaw_fault(uint64_t a) {
     return plat_mem_state(a & ~(PAGE - 1), (a & ~(PAGE - 1)) + PAGE, &end) == PLAT_PROT_RW;
 }
 
+uint32_t mem_trim_pending;
+
 // Mapping changes thaw the regions they touch and run under frz_lock, so no freeze sees them half done.
-static void commit(uint64_t a, uint64_t n, const char *what) {
+static int commit_once(uint64_t a, uint64_t n) {
     plat_mutex_lock(&frz_lock);
     thaw_range_locked(a, n, 3);
-    int ok = !n || plat_mem_commit(a, n);
-    if (ok) rec_note_commit(a, n);   // replay.h: a replay commits the same pages, whether or not the CPU writes them
+    int status = n ? plat_mem_commit_status(a, n) : 1;
+    if (status == 1) rec_note_commit(a, n);   // only the successful mapping belongs in the replay
     plat_mutex_unlock(&frz_lock);
-    if (!ok) rt_fatal("memory: commit %s %#llx+%#llx failed", what, (unsigned long long)a, (unsigned long long)n);
+    return status;
+}
+
+static void commit(uint64_t a, uint64_t n, const char *what) {
+    int status = commit_once(a, n);
+    if (status == 1) return;
+    if (status < 0) {
+        // Windows can temporarily refuse commits while growing a managed page file.
+        // Sleep outside frz_lock and thaw again in case a freeze intervened.
+        uint64_t start = plat_now_ms(), next_trim = 0;
+        for (;;) {
+            uint64_t elapsed = plat_now_ms() - start;
+            if (elapsed >= 30000) break;
+            if (elapsed >= next_trim) {
+                mem_request_trim();
+                next_trim = elapsed + 1000;
+            }
+            plat_sleep_ms(elapsed < 100 ? 10 : 100);
+            status = commit_once(a, n);
+            if (status == 1) return;
+            if (!status) break;
+        }
+    }
+    rt_fatal("memory: commit %s %#llx+%#llx failed", what, (unsigned long long)a, (unsigned long long)n);
 }
 
 static void decommit(uint64_t a, uint64_t n, const char *what) {

@@ -66,6 +66,8 @@ enum { SPV_OP_ENTRY_POINT = 15, SPV_OP_TYPE_INT = 21, SPV_OP_TYPE_FLOAT = 22, SP
 #define MAX_BINDINGS 128
 #define PIPE_BUCKETS 4096
 #define LAYOUT_BUCKETS 256
+// Where the cloud-sea interpolation repair (vk_varying.c) gets each vertex's values from.
+enum { REPAIR_BARYCENTRIC = 1, REPAIR_GEOMETRY = 2 };
 
 // ---- device capabilities and the pipeline cache (set up on first use, under P.lock)
 
@@ -83,7 +85,7 @@ static struct {
     int dyn_vi, dyn_clamp, dyn_poly, dyn_blend_en, dyn_blend_eq, dyn_wmask, dyn_a2c;
     int f_logic_op, f_depth_clamp, f_fill_non_solid, f_dual_src;
     int pv_last;                       // provokingVertexLast enabled: NVN's default is the last vertex
-    int varying_repair;                // original-vertex interpolation on GPUs with fragment shader barycentrics
+    int varying_repair;                // original-vertex interpolation: 0 off, REPAIR_BARYCENTRIC or REPAIR_GEOMETRY
     VkShaderStageFlags sg32_stages;    // stages that accept requiredSubgroupSize = 32 (0: not available)
     VkDynamicState dyn[32];
     uint32_t n_dyn;
@@ -230,12 +232,19 @@ static int ensure_init(void) {
     }
     VkCtx *c = vk_ctx();
     P.device = c->device;
+    // The repair's fragment stage reads each vertex's values through fragment shader barycentrics; a GPU without them
+    // (Intel's Windows driver) gets them from a generated geometry stage instead, where geometry shaders are enabled.
     // XC2_VARYING_REPAIR=0 turns the repair off on a GPU that could run it: every quad pipeline then keeps its
-    // translated shaders and its graphics pipeline libraries, as on a GPU without fragment shader barycentrics.
+    // translated shaders and its graphics pipeline libraries, as on a GPU with neither. XC2_VARYING_REPAIR=geometry
+    // takes the geometry stage on a GPU with barycentrics too, so the two sources can be compared on one GPU.
     int repair_setting = cfg_bool("XC2_VARYING_REPAIR");
-    P.varying_repair = c->has_barycentric && repair_setting;
-    rt_log("vk: cloud-sea interpolation repair %s (fragmentShaderBarycentric %d, XC2_VARYING_REPAIR %d)",
-           P.varying_repair ? "on" : "off", c->has_barycentric, repair_setting);
+    int force_geometry = !strcmp(cfg_value("XC2_VARYING_REPAIR"), "geometry");
+    P.varying_repair = !repair_setting ? 0 : c->has_barycentric && !force_geometry ? REPAIR_BARYCENTRIC :
+                       vk_caps.geometry ? REPAIR_GEOMETRY : 0;
+    rt_log("vk: cloud-sea interpolation repair %s (fragmentShaderBarycentric %d, geometryShader %d, XC2_VARYING_REPAIR %s)",
+           P.varying_repair == REPAIR_BARYCENTRIC ? "on, fragment shader barycentrics" :
+           P.varying_repair == REPAIR_GEOMETRY ? "on, geometry stage" : "off",
+           c->has_barycentric, vk_caps.geometry, cfg_value("XC2_VARYING_REPAIR"));
     VkPhysicalDevicePushDescriptorPropertiesKHR pd = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR};
     VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &pd};
     vkGetPhysicalDeviceProperties2(c->phys, &p2);
@@ -1457,8 +1466,8 @@ static VkShaderModule gs_module(const VkPipeState *s, const uint32_t **vcode, ui
 struct VaryingPair {
     struct VaryingPair *next;
     const GfxShader *vs, *fs;
-    uint32_t *v, *f;
-    size_t vn, fn;
+    uint32_t *v, *f, *g;   // g: the generated geometry stage (REPAIR_GEOMETRY), else NULL
+    size_t vn, fn, gn;
     int repaired;
 };
 #define VARYING_BUCKETS 256
@@ -1476,8 +1485,16 @@ static const VaryingPair *varying_pair(const VkPipeState *s) {
         uint64_t vn, fn;
         const uint32_t *v = gfx_shader_spirv(s->vs, &vn), *f = gfx_shader_spirv(s->fs, &fn);
         const VkPhysicalDeviceLimits *limits = &vk_ctx()->props.limits;
-        p->repaired = vk_varying_rewrite(v, (size_t)vn, f, (size_t)fn, limits->maxVertexOutputComponents,
-                                         limits->maxFragmentInputComponents, &p->v, &p->vn, &p->f, &p->fn);
+        if (P.varying_repair == REPAIR_GEOMETRY) {
+            VkVaryingLimits l = {limits->maxVertexOutputComponents, limits->maxFragmentInputComponents,
+                                 limits->maxGeometryInputComponents, limits->maxGeometryOutputComponents,
+                                 limits->maxGeometryTotalOutputComponents};
+            p->repaired = vk_varying_rewrite_geometry(v, (size_t)vn, f, (size_t)fn, &l, &p->v, &p->vn, &p->g, &p->gn,
+                                                      &p->f, &p->fn);
+        } else {
+            p->repaired = vk_varying_rewrite(v, (size_t)vn, f, (size_t)fn, limits->maxVertexOutputComponents,
+                                             limits->maxFragmentInputComponents, &p->v, &p->vn, &p->f, &p->fn);
+        }
         if (p->repaired < 0) {
             LOG_ONCE("vk: cloud-sea interpolation: out of memory rewriting a shader pair; it is drawn unrepaired");
             free(p), p = NULL;
@@ -1495,7 +1512,7 @@ static void varying_pairs_destroy(void) {
     for (unsigned i = 0; i < VARYING_BUCKETS; i++) {
         for (VaryingPair *p = varying_pairs[i], *next; p; p = next) {
             next = p->next;
-            free(p->v), free(p->f), free(p);
+            free(p->v), free(p->f), free(p->g), free(p);
         }
         varying_pairs[i] = NULL;
     }
@@ -1507,12 +1524,15 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
     const uint32_t *vcode = gfx_shader_spirv(s->vs, &vw);
     const uint32_t *fbase = s->fs ? gfx_shader_spirv(s->fs, &fw) : NULL;
     uint32_t *vpatched = NULL, *fpatched = NULL;
-    // k->varying excludes pipelines with a geometry stage: the repair pairs the vertex and fragment stages.
+    // k->varying excludes pipelines with a geometry stage of the game's: the repair pairs the vertex and fragment
+    // stages, and in geometry mode (REPAIR_GEOMETRY) puts a generated geometry stage between them.
     const VaryingPair *paired = k->varying ? varying_pair(s) : NULL;
-    int repaired = paired != NULL;
+    int repaired = paired != NULL, has_gs = s->gs || (paired && paired->g);
     if (paired) vcode = paired->v, vw = paired->vn, fbase = paired->f, fw = paired->fn;
     if (s->gs) {
         gm = gs_module(s, &vcode, &vw, &vpatched);   // checked with the other modules below
+    } else if (paired && paired->g) {
+        gm = make_module(paired->g, paired->gn);
     } else if (l->set1 && !repaired) {   // independent layouts: outputs from the vertex shader's union, not from this fragment shader;
                                          // repaired shaders are paired, and their spare output is not part of the union
         GfxShaderIo fin[32];
@@ -1552,7 +1572,7 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
     vm = make_module(vcode, vw);
     free(vpatched), free(fpatched);
     VkPipeline pipe = VK_NULL_HANDLE;
-    if (!vm || (s->fs && !fm) || (s->gs && !gm)) goto out;
+    if (!vm || (s->fs && !fm) || (has_gs && !gm)) goto out;
 
     VkPipelineShaderStageCreateInfo stages[3] = {
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = vm, .pName = "main"},
@@ -1568,7 +1588,7 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
     if (s->gs) scode = gfx_shader_spirv(s->gs, &sw), pin_subgroup32(&stages[2], &rqg, scode, sw);
     uint32_t nstages = 1;
     if (s->fs) nstages++;
-    if (s->gs) stages[nstages++] = stages[2];   // packed: no fragment stage leaves slot 1 free
+    if (has_gs) stages[nstages++] = stages[2];   // packed: no fragment stage leaves slot 1 free
     VkVertexInputAttributeDescription va[32];
     VkVertexInputBindingDescription vb[17];
     uint32_t na = 0, nb = 0;

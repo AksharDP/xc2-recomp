@@ -61,7 +61,7 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_OUTPUT_RES_DESC] = "The size the game draws its picture and interface in; the game's own is 1280 x 720. Above it the game needs "
                                 "more video memory and GPU time. A size beyond the game's graphics memory is drawn "
                                 "smaller at the same shape (3840 x 1600 as 3528 x 1470, 5120 x 1440 as 4288 x 1206) "
-                                "and scaled to the window. The 21:9 and 32:9 sizes show more of the world at the "
+                                "and scaled to the window. The 21:9, 32:9 and 48:9 sizes show more of the world at the "
                                 "sides; the interface stays in a 16:9 area at the left unless Fit the interface to "
                                 "wide screens is on.",
     [UI_MENU_HUD_CENTER] = "Fit the interface to wide screens",
@@ -75,6 +75,10 @@ static const char *const text_en[UI_TEXT_COUNT] = {
                                   "For supersampling, set the game resolution above the window's. Takes effect after "
                                   "a restart.",
     [UI_MENU_RENDER_SCALE_GAME] = "Game (dynamic)",
+    [UI_MENU_MATERIAL_LOD_BIAS] = "Texture LOD bias",
+    [UI_MENU_MATERIAL_LOD_BIAS_DESC] = "Negative values sharpen distant textures but can cause shimmering. Positive values soften them. Zero keeps the game and FSR settings.",
+    [UI_MENU_ANISOTROPY] = "Anisotropic filtering",
+    [UI_MENU_ANISOTROPY_DESC] = "Auto keeps the game setting. Higher levels sharpen angled surfaces at a potential GPU cost. Only affects textures already using anisotropic filtering.",
     [UI_MENU_UPSCALER] = "Scaling to the window",
     [UI_MENU_UPSCALER_DESC] = "How the picture is scaled when the window is larger than the game resolution. FSR keeps "
                               "edges and detail sharper than bilinear.",
@@ -90,6 +94,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_GAME_TAA_DESC] = "Restart required. Off removes camera jitter and bypasses the game's temporal resolve. "
                               "AMD FSR temporal upscaling and frame generation are unavailable while off. "
                               "FSR window scaling, FSR sharpness and game sharpening have separate controls.",
+    [UI_MENU_HALF_SHADOWS] = "Half-resolution shadow maps",
+    [UI_MENU_HALF_SHADOWS_DESC] = "Halves the width and height of the three shadow cascades. Shadows may look softer or more jagged. Restart required.",
     [UI_MENU_NO_GAME_SHARPEN] = "Disable game sharpening",
     [UI_MENU_NO_GAME_SHARPEN_DESC] = "Restart required. Uses the game's unsharpened shader variant. "
                                      "FSR sharpening has a separate slider. Included for Western 3.0.1 and Japanese 3.0.0.",
@@ -139,7 +145,7 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_CLOTH_REALTIME_DESC] = "Steps cloth and hair by real time as well.",
     [UI_MENU_HIGHFPS_FIX] = "High frame rate physics fix",
     [UI_MENU_HIGHFPS_FIX_DESC] = "Corrects physics that misbehave above 30 frames per second.",
-    [UI_MENU_GAME_LANG] = "Game language", [UI_MENU_GAME_LANG_DESC] = "Language of the game's text and voices.",
+    [UI_MENU_GAME_LANG] = "Game language", [UI_MENU_GAME_LANG_DESC] = "Sets the text language. Choose available voices in the game's sound settings.",
     [UI_MENU_GAME_LANG_AUTO] = "Automatic",
     [UI_MENU_MENU_LANG] = "Menu language",
     [UI_MENU_MENU_LANG_DESC] = "Language of the in-game settings menu and performance overlay. Automatic follows the system UI language.",
@@ -149,6 +155,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_MODE_DOCKED] = "Docked", [UI_MENU_MODE_HANDHELD] = "Handheld",
 
     [UI_MENU_VOLUME] = "Volume", [UI_MENU_VOLUME_DESC] = "Master volume of the game.",
+    [UI_MENU_AUDIO_DEVICE] = "Output device", [UI_MENU_SYSTEM_OUTPUT] = "System default",
+    [UI_MENU_AUDIO_DEVICE_DESC] = "Choose an audio output for the next start. If it is unavailable, the game tries the system default.",
 
     [UI_MENU_MOTION] = "Motion controls", [UI_MENU_MOTION_DESC] = "Aiming with the controller's gyroscope.",
     [UI_MENU_RUMBLE_STRENGTH] = "Vibration strength",
@@ -157,6 +165,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "Lower values make weak vibration stronger.",
     [UI_MENU_RUMBLE_TRIGGERS] = "Trigger vibration (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Vibrates the triggers of an Xbox controller too.",
+    [UI_MENU_GAMEPAD_ONLY] = "Gamepad only",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "Ignore keyboard and mouse gameplay input while a gamepad is connected. Unplug it to restore both. F1 still opens Settings.",
     [UI_MENU_PAD_LAYOUT] = "Button layout",
     [UI_MENU_PAD_LAYOUT_DESC] = "Which button is A. Nintendo: the right one, as on a Switch. Xbox: the bottom one, as "
                                 "labelled on an Xbox controller (cross on a PlayStation controller). Automatic picks "
@@ -269,6 +279,7 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_MEMORY_AUTO] = "Automatic", [UI_MENU_MEMORY_IMPORT] = "Import", [UI_MENU_MEMORY_MIRROR] = "Mirror",
     [UI_MENU_MEMORY_VERIFY] = "Verify",
     [UI_MENU_TEX_ALIAS] = "Texture aliasing", [UI_MENU_TEX_ALIAS_DESC] = "A new texture created over a live texture's memory starts with that content instead of empty.",
+    [UI_MENU_LOW_TEXTURE_CACHE] = "Low texture cache", [UI_MENU_LOW_TEXTURE_CACHE_DESC] = "Trims textures the game no longer uses toward about 64 MiB, instead of keeping up to 2048 of them. Only textures that can be reloaded from game memory are dropped; ones the GPU drew into stay. Saves memory on integrated GPUs and low-memory PCs; a dropped texture used again loads again.",
     [UI_MENU_LOD_GUARD] = "LOD guard", [UI_MENU_LOD_GUARD_DESC] = "Prevents objects flashing in the wrong place or a flat far field for a frame, by waiting for the game to finish rewriting level-of-detail data before the GPU reads it.",
     [UI_MENU_FIX_C0] = "Constant buffer fix",
     [UI_MENU_FIX_C0_DESC] = "Fills the driver-reserved constant bank c0 (storage sizes, dispatch size, point size, base instance) instead of reading zeros.",
@@ -424,12 +435,16 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_OUTPUT_RES] = "游戏内部分辨率",
     [UI_MENU_OUTPUT_RES_DESC] = "游戏渲染画面与 UI 界面的分辨率；主机原版为 1280 × 720。提高此分辨率会占用更多显存和 GPU 性能。"
                                 "超出游戏显存上限的尺寸会以相同比例缩小绘制（3840 × 1600 为 3528 × 1470，5120 × 1440 为 4288 × 1206），再缩放到窗口。"
-                                "21:9 与 32:9 会在两侧显示更多场景；除非开启“界面适配宽屏”，否则界面会留在左侧的 16:9 区域内。",
+                                "21:9、32:9 与 48:9 会在两侧显示更多场景；除非开启“界面适配宽屏”，否则界面会留在左侧的 16:9 区域内。",
     [UI_MENU_HUD_CENTER] = "界面适配宽屏",
     [UI_MENU_HUD_CENTER_DESC] = "游戏分辨率宽于 16:9 时：菜单居中，场景与战斗 HUD 移至屏幕边缘，而不是将界面留在左侧的 16:9 区域内。16:9 下无效果。",
     [UI_MENU_RENDER_SCALE] = "3D 渲染比例",
     [UI_MENU_RENDER_SCALE_DESC] = "3D 场景相对于游戏分辨率的缩放比例，随后由游戏放大至游戏分辨率。“跟随游戏”使用原版动态分辨率（70% 至 100%）；设为百分比则固定比例。若要超采样，可将游戏分辨率设高于窗口尺寸。重启后生效。",
     [UI_MENU_RENDER_SCALE_GAME] = "跟随游戏（动态）",
+    [UI_MENU_MATERIAL_LOD_BIAS] = "纹理 LOD 偏移",
+    [UI_MENU_MATERIAL_LOD_BIAS_DESC] = "负值使远处纹理更清晰，但可能引起闪烁。正值使纹理更柔和。零保留游戏和 FSR 设置。",
+    [UI_MENU_ANISOTROPY] = "各向异性过滤",
+    [UI_MENU_ANISOTROPY_DESC] = "自动保留游戏设置。级别越高，倾斜表面越清晰，但可能增加显卡负担。仅影响已使用各向异性过滤的纹理。",
     [UI_MENU_UPSCALER] = "窗口放大方式",
     [UI_MENU_UPSCALER_DESC] = "当窗口尺寸大于游戏分辨率时使用的画面放大算法。FSR 相比双线性插值能保留更清晰的边缘与细节。",
     [UI_MENU_UPSCALER_FSR] = "AMD FSR 1", [UI_MENU_UPSCALER_BILINEAR] = "双线性插值",
@@ -443,6 +458,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_SHARPNESS_DESC] = "AMD FSR 1 放大后的锐化强度；设为 0 则关闭锐化。",
     [UI_MENU_GAME_TAA] = "游戏时间性抗锯齿",
     [UI_MENU_GAME_TAA_DESC] = "重启后生效。关闭后将移除镜头抖动，并跳过游戏自身的时间性解析；关闭期间无法使用 AMD FSR 时间性放大与帧生成。FSR 窗口放大、FSR 锐化与游戏锐化各自独立控制。",
+    [UI_MENU_HALF_SHADOWS] = "半分辨率阴影贴图",
+    [UI_MENU_HALF_SHADOWS_DESC] = "将三级级联阴影贴图的宽度和高度减半。阴影可能变得模糊或出现锯齿。重启后生效。",
     [UI_MENU_NO_GAME_SHARPEN] = "禁用游戏锐化",
     [UI_MENU_NO_GAME_SHARPEN_DESC] = "重启后生效。使用游戏未锐化的着色器变体。FSR 锐化另有独立滑块。适用于欧美版 3.0.1 与日版 3.0.0。",
     [UI_MENU_FSR3] = "AMD FSR 超分",
@@ -473,7 +490,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_CLOTH_REALTIME_DESC] = "使衣物与头发模拟同样按真实时间步进。",
     [UI_MENU_HIGHFPS_FIX] = "高帧率物理修复",
     [UI_MENU_HIGHFPS_FIX_DESC] = "修正高于 30 帧时可能出现异常的物理行为。",
-    [UI_MENU_GAME_LANG] = "游戏语言", [UI_MENU_GAME_LANG_DESC] = "游戏内文本与语音所使用的语言。",
+    [UI_MENU_GAME_LANG] = "游戏语言", [UI_MENU_GAME_LANG_DESC] = "设置游戏文本语言。可在游戏内的声音设置中选择可用的语音语言。",
     [UI_MENU_GAME_LANG_AUTO] = "自动",
     [UI_MENU_MENU_LANG] = "菜单语言",
     [UI_MENU_MENU_LANG_DESC] = "设置菜单与性能悬浮窗的显示语言。选择“自动”时跟随系统界面语言。",
@@ -483,6 +500,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_MODE_DOCKED] = "底座模式", [UI_MENU_MODE_HANDHELD] = "掌机模式",
 
     [UI_MENU_VOLUME] = "主音量", [UI_MENU_VOLUME_DESC] = "游戏总音量大小。",
+    [UI_MENU_AUDIO_DEVICE] = "输出设备", [UI_MENU_SYSTEM_OUTPUT] = "系统默认",
+    [UI_MENU_AUDIO_DEVICE_DESC] = "选择下次启动时使用的音频输出设备。如果该设备不可用，游戏将尝试使用系统默认设备。",
 
     [UI_MENU_MOTION] = "体感瞄准", [UI_MENU_MOTION_DESC] = "使用手柄陀螺仪进行视角/体感控制。",
     [UI_MENU_RUMBLE_STRENGTH] = "震动强度",
@@ -491,6 +510,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "数值越低，微弱震动越明显；1.00 为线性响应。",
     [UI_MENU_RUMBLE_TRIGGERS] = "扳机震动 (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "同时启用 Xbox 手柄扳机键的脉冲震动。",
+    [UI_MENU_GAMEPAD_ONLY] = "仅使用手柄",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "连接手柄时忽略键盘和鼠标的游戏输入。断开手柄后自动恢复。仍可按 F1 打开设置。",
     [UI_MENU_PAD_LAYOUT] = "按键布局",
     [UI_MENU_PAD_LAYOUT_DESC] = "决定哪个键位对应 Switch 的 A 键。任天堂布局：右侧按键（与 Switch 一致）。Xbox 布局：下方按键（与 Xbox 手柄丝印或 PlayStation 的 × 键一致）。“自动”会根据手柄标签自动识别。",
     [UI_MENU_PAD_LAYOUT_AUTO] = "自动", [UI_MENU_PAD_LAYOUT_NINTENDO] = "任天堂（右侧为 A）",
@@ -600,6 +621,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_MEMORY_AUTO] = "自动", [UI_MENU_MEMORY_IMPORT] = "直接导入 (Import)", [UI_MENU_MEMORY_MIRROR] = "镜像拷贝 (Mirror)",
     [UI_MENU_MEMORY_VERIFY] = "镜像并校验 (Verify)",
     [UI_MENU_TEX_ALIAS] = "纹理内存别名复用", [UI_MENU_TEX_ALIAS_DESC] = "在仍在使用的纹理内存位置创建新纹理时，继承原纹理内容而非置空。",
+    [UI_MENU_LOW_TEXTURE_CACHE] = "低纹理缓存", [UI_MENU_LOW_TEXTURE_CACHE_DESC] = "将游戏不再使用的纹理削减至约 64 MiB，而不是最多保留 2048 个。只释放可从游戏内存重新加载的纹理；GPU 绘制过的纹理会保留。可在集成显卡和内存较小的电脑上节省内存；被释放的纹理再次使用时会重新加载。",
     [UI_MENU_LOD_GUARD] = "LOD 同步保护", [UI_MENU_LOD_GUARD_DESC] = "等待游戏完成细节层次（LOD）数据重写后再让 GPU 读取，防止物体单帧闪现错位或远景突然变平。",
     [UI_MENU_FIX_C0] = "常量缓冲区 c0 修复",
     [UI_MENU_FIX_C0_DESC] = "正确填充驱动保留的常量组 c0（存储大小、调度尺寸、点大小、基实例），避免读取到全零。",
@@ -737,12 +759,16 @@ static const char *const text_zh_hant[UI_TEXT_COUNT] = {
     [UI_MENU_OUTPUT_RES] = "遊戲內部解析度",
     [UI_MENU_OUTPUT_RES_DESC] = "遊戲繪製畫面與介面所使用的解析度；主機原版為 1280 × 720。提高此解析度會增加顯示記憶體與 GPU 負載。"
                                 "超出遊戲顯示記憶體上限的尺寸會以相同比例縮小繪製（3840 × 1600 為 3528 × 1470，5120 × 1440 為 4288 × 1206），再縮放到視窗。"
-                                "21:9 與 32:9 會在兩側顯示更多場景；除非開啟「介面適配寬螢幕」，否則介面會留在左側的 16:9 區域內。",
+                                "21:9、32:9 與 48:9 會在兩側顯示更多場景；除非開啟「介面適配寬螢幕」，否則介面會留在左側的 16:9 區域內。",
     [UI_MENU_HUD_CENTER] = "介面適配寬螢幕",
     [UI_MENU_HUD_CENTER_DESC] = "遊戲解析度寬於 16:9 時：選單置中，場景與戰鬥 HUD 移至螢幕邊緣，而不是將介面留在左側的 16:9 區域內。16:9 下無效果。",
     [UI_MENU_RENDER_SCALE] = "3D 算繪比例",
     [UI_MENU_RENDER_SCALE_DESC] = "3D 場景相對於遊戲解析度的比例，之後會放大至遊戲解析度。「跟隨遊戲」使用原版動態解析度（70% 至 100%）；百分比則固定比例。若要超採樣，可將遊戲解析度設高於視窗大小。重新啟動後生效。",
     [UI_MENU_RENDER_SCALE_GAME] = "跟隨遊戲（動態）",
+    [UI_MENU_MATERIAL_LOD_BIAS] = "材質 LOD 偏移",
+    [UI_MENU_MATERIAL_LOD_BIAS_DESC] = "負值使遠處材質更清晰，但可能引起閃爍。正值使材質更柔和。零保留遊戲和 FSR 設定。",
+    [UI_MENU_ANISOTROPY] = "非等向性過濾",
+    [UI_MENU_ANISOTROPY_DESC] = "自動保留遊戲設定。等級越高，傾斜表面越清晰，但可能增加顯示卡負擔。僅影響已使用非等向性過濾的材質。",
     [UI_MENU_UPSCALER] = "視窗縮放方式",
     [UI_MENU_UPSCALER_DESC] = "當視窗大於遊戲解析度時使用的放大方式。FSR 相較雙線性過濾能保持更銳利的邊緣與細節。",
     [UI_MENU_UPSCALER_FSR] = "AMD FSR 1", [UI_MENU_UPSCALER_BILINEAR] = "雙線性",
@@ -756,6 +782,8 @@ static const char *const text_zh_hant[UI_TEXT_COUNT] = {
     [UI_MENU_SHARPNESS_DESC] = "AMD FSR 1 縮放後的銳化程度；設為 0 表示關閉。",
     [UI_MENU_GAME_TAA] = "遊戲時間性反鋸齒",
     [UI_MENU_GAME_TAA_DESC] = "重新啟動後生效。關閉後將移除鏡頭抖動，並跳過遊戲自身的時間性解析；關閉期間無法使用 AMD FSR 時間性升頻與影格生成。FSR 視窗縮放、FSR 銳化與遊戲銳化各有獨立控制。",
+    [UI_MENU_HALF_SHADOWS] = "半解析度陰影貼圖",
+    [UI_MENU_HALF_SHADOWS_DESC] = "將三級串聯陰影貼圖的寬度和高度減半。陰影可能變得模糊或出現鋸齒。重新啟動後生效。",
     [UI_MENU_NO_GAME_SHARPEN] = "停用遊戲銳化",
     [UI_MENU_NO_GAME_SHARPEN_DESC] = "重新啟動後生效。使用遊戲未銳化的著色器變體。FSR 銳化另有獨立滑桿。支援歐美版 3.0.1 與日版 3.0.0。",
     [UI_MENU_FSR3] = "AMD FSR 升頻",
@@ -786,7 +814,7 @@ static const char *const text_zh_hant[UI_TEXT_COUNT] = {
     [UI_MENU_CLOTH_REALTIME_DESC] = "讓衣物與頭髮物理同樣依真實時間推進。",
     [UI_MENU_HIGHFPS_FIX] = "高幀率物理修正",
     [UI_MENU_HIGHFPS_FIX_DESC] = "修正高於 30 幀時可能出現異常的物理計算。",
-    [UI_MENU_GAME_LANG] = "遊戲語言", [UI_MENU_GAME_LANG_DESC] = "遊戲內文字與語音所使用的語言。",
+    [UI_MENU_GAME_LANG] = "遊戲語言", [UI_MENU_GAME_LANG_DESC] = "設定遊戲文字語言。可在遊戲內的音效設定中選擇可用的語音語言。",
     [UI_MENU_GAME_LANG_AUTO] = "自動",
     [UI_MENU_MENU_LANG] = "選單語言",
     [UI_MENU_MENU_LANG_DESC] = "設定遊戲內設定選單與效能疊加面板的顯示語言。「自動」會跟隨系統介面語言。",
@@ -796,6 +824,8 @@ static const char *const text_zh_hant[UI_TEXT_COUNT] = {
     [UI_MENU_MODE_DOCKED] = "底座模式", [UI_MENU_MODE_HANDHELD] = "掌機模式",
 
     [UI_MENU_VOLUME] = "音量", [UI_MENU_VOLUME_DESC] = "遊戲主音量大小。",
+    [UI_MENU_AUDIO_DEVICE] = "輸出裝置", [UI_MENU_SYSTEM_OUTPUT] = "系統預設",
+    [UI_MENU_AUDIO_DEVICE_DESC] = "選擇下次啟動時使用的音訊輸出裝置。如果該裝置無法使用，遊戲會嘗試使用系統預設裝置。",
 
     [UI_MENU_MOTION] = "體感操作", [UI_MENU_MOTION_DESC] = "使用手把陀螺儀進行控制。",
     [UI_MENU_RUMBLE_STRENGTH] = "震動強度",
@@ -804,6 +834,8 @@ static const char *const text_zh_hant[UI_TEXT_COUNT] = {
     [UI_MENU_RUMBLE_CURVE_DESC] = "數值越低，微弱震動越明顯；1.00 為線性。",
     [UI_MENU_RUMBLE_TRIGGERS] = "扳機震動 (Xbox)",
     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "同時啟用 Xbox 手把扳機的脈衝震動。",
+    [UI_MENU_GAMEPAD_ONLY] = "僅使用控制器",
+    [UI_MENU_GAMEPAD_ONLY_DESC] = "連接控制器時忽略鍵盤和滑鼠的遊戲輸入。拔除控制器後自動恢復。仍可按 F1 開啟設定。",
     [UI_MENU_PAD_LAYOUT] = "按鍵配置",
     [UI_MENU_PAD_LAYOUT_DESC] = "決定哪顆按鈕對應 Switch 的 A 鍵。任天堂配置：右側按鍵（與 Switch 相同）。Xbox 配置：下方按鍵（與 Xbox 手把標示或 PlayStation 的 × 鍵一致）。「自動」會依手把標籤自動選擇。",
     [UI_MENU_PAD_LAYOUT_AUTO] = "自動", [UI_MENU_PAD_LAYOUT_NINTENDO] = "任天堂（右側為 A）",
@@ -913,6 +945,7 @@ static const char *const text_zh_hant[UI_TEXT_COUNT] = {
     [UI_MENU_MEMORY_AUTO] = "自動", [UI_MENU_MEMORY_IMPORT] = "直接匯入 (Import)", [UI_MENU_MEMORY_MIRROR] = "鏡像複製 (Mirror)",
     [UI_MENU_MEMORY_VERIFY] = "鏡像並驗證 (Verify)",
     [UI_MENU_TEX_ALIAS] = "材質別名複用", [UI_MENU_TEX_ALIAS_DESC] = "在運作中材質的記憶體上建立新材質時，保留該內容而非清空。",
+    [UI_MENU_LOW_TEXTURE_CACHE] = "低材質快取", [UI_MENU_LOW_TEXTURE_CACHE_DESC] = "將遊戲不再使用的材質削減至約 64 MiB，而不是最多保留 2048 個。只釋放可從遊戲記憶體重新載入的材質；GPU 繪製過的材質會保留。可在內顯和記憶體較小的電腦上節省記憶體；被釋放的材質再次使用時會重新載入。",
     [UI_MENU_LOD_GUARD] = "LOD 同步保護", [UI_MENU_LOD_GUARD_DESC] = "等待遊戲完成細節層次（LOD）資料重寫後再由 GPU 讀取，避免物件閃爍錯位或遠景突然變平。",
     [UI_MENU_FIX_C0] = "常數緩衝區 c0 修正",
     [UI_MENU_FIX_C0_DESC] = "填寫驅動程式保留的常數庫 c0（儲存區大小、調度大小、點大小、基礎實例），避免讀到零值。",

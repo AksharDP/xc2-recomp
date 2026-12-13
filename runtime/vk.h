@@ -1,5 +1,8 @@
 // Vulkan-internal header of the graphics layer. Host code only; the guest never sees it.
 #pragma once
+
+// Keep headroom reservations in step with the VMA allocator on large heaps.
+#define VK_COMPACT_BLOCK_BYTES (16ull << 20)
 #include <vulkan/vulkan.h>
 #include <stdint.h>
 #pragma clang diagnostic push
@@ -470,6 +473,7 @@ void rt_write_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h)
 // ---- submission, synchronisation, completion (vk_sync.c, vk_backend.c)
 // Fence values are ctx->timeline values: each submission signals the next one, in submit order. A value counts as done
 // once the GPU reached it and the completion thread ran its side effects. Guest or host threads.
+void vk_sync_texture_release(const tex_t *t);  // serialize a synchronous release with draw recording and submission
 void vk_sync_start(void);                  // vk_init (fatal without a device) and the completion thread; idempotent
 uint64_t vk_sync_submit(const uint64_t *handles, int n);   // records with vk_exec_record, submits; returns the value
 uint64_t vk_sync_reserve(void);            // asynchronous replay: the value the next queued submission signals
