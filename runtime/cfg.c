@@ -110,7 +110,7 @@ static const CfgMeta metas[] = {
     {"UPSCALER", "fsr", "fsr|bilinear", LIVE}, {"SHARPNESS", "80", "0..100", LIVE},
     {"PICTURE_FIT", "keep", "keep|stretch", LIVE}, {"FSR3", "0", "0|1", LIVE},
     {"FSR_VERSION", "auto", "auto|4|3", LIVE}, {"FSR_SHARPNESS", "0", "0..100", LIVE}, {"FRAME_GEN", "0", "0|1", LIVE},
-    {"DEVICE_PROFILE", "auto", "auto|desktop|deck", RESTART},
+    {"DEVICE_PROFILE", "auto", "auto|desktop|deck|compact", RESTART},
     // Game
     {"FPS_LIMIT", "120", "30|40|45|60|90|120|144|display", LIVE}, {"FPS60", "1", "0|1", LIVE},
     {"CUTSCENE_30", "1", "1|mixed|0", RESTART},
@@ -180,7 +180,11 @@ static int is_known(const char *key) {
     return !strncmp(key, "CHEAT_", 6);   // cheats.c and the cheat patch sets (tools/cheats.py)
 }
 
+enum { PROFILE_DESKTOP, PROFILE_DECK, PROFILE_COMPACT };
+static int profile = -1;
+
 static void clear(void) {
+    profile = -1;   // cfg_load also starts a fresh profile in the configuration probe
     for (int i = 0; i < n_entries; i++) free(entries[i].key), free(entries[i].value);
     n_entries = 0;
 }
@@ -266,17 +270,23 @@ int cfg_load(const char *path) {
 
 // ---- device profiles: defaults for a known machine, below the environment and xc2.ini and above the table, so any
 // key the player sets wins and resetting a key in the menu returns to the profile's value. XC2_DEVICE_PROFILE = auto
-// (default: the Steam Deck when the firmware says so), desktop (none) or deck.
+// (default: the Steam Deck when the firmware says so), desktop (none), deck or compact.
 //
 // The Steam Deck (LCD Jupiter, OLED Galileo; 1280x800, 16:10, 4 Zen 2 cores, RDNA 2 with 8 CUs sharing 16 GB): the game
 // at 1280x720 with its own 5/6 scene, letterboxed in the 16:10 screen (XC2_PICTURE_FIT) until the game draws 16:10
 // itself; fullscreen and vsync, as gamescope composes Game Mode; 40 fps, which divides 40 Hz (and 120 Hz on the OLED).
 // Starting points to replace with measured ones (docs/tester-guide.md, Steam Deck).
-static const struct { const char *key, *value; } DECK[] = {
+typedef struct { const char *key, *value; } ProfileSetting;
+static const ProfileSetting DECK[] = {
     {"FULLSCREEN", "1"}, {"WINDOW_SIZE", "1280x800"}, {"OUTPUT_RES", "1280x720"}, {"RENDER_SCALE", "game"},
     {"VK_PRESENT", "fifo"}, {"FPS_LIMIT", "40"},
 };
-static int profile = -1;   // 0 none, 1 Steam Deck
+// Never infer a memory budget from the GPU model. Opt in once, then override individual
+// defaults in xc2.ini or the environment if translation or texture reloads become costly.
+static const ProfileSetting COMPACT[] = {
+    {"LOW_TEXTURE_CACHE", "1"}, {"VRAM_HEADROOM", "0"},
+    {"PREWARM_XLATE", "1"}, {"XLATE_PROCS", "1"},
+};
 
 static int read_line(const char *path, char *out, size_t n) {
     FILE *f = fopen(path, "r");
@@ -303,14 +313,20 @@ static int profile_of(void) {
     int p = __atomic_load_n(&profile, __ATOMIC_ACQUIRE);
     if (p >= 0) return p;
     const char *set = raw_get(PREFIX "DEVICE_PROFILE");
-    if (set && !strcmp(set, "deck")) p = 1;
-    else if (set && *set && strcmp(set, "auto")) p = 0;
-    else p = on_steam_deck();
+    if (set && !strcmp(set, "compact")) p = PROFILE_COMPACT;
+    else if (set && !strcmp(set, "deck")) p = PROFILE_DECK;
+    else if (set && *set && strcmp(set, "auto")) p = PROFILE_DESKTOP;
+    else p = on_steam_deck() ? PROFILE_DECK : PROFILE_DESKTOP;
     __atomic_store_n(&profile, p, __ATOMIC_RELEASE);
     return p;
 }
 
-const char *cfg_device_profile(void) { return profile_of() ? "deck" : "desktop"; }
+const char *cfg_device_profile(void) {
+    static const char *const names[] = {"desktop", "deck", "compact"};
+    return names[profile_of()];
+}
+
+int cfg_compact(void) { return profile_of() == PROFILE_COMPACT; }
 
 static const char *raw_get(const char *name) {
     const char *e = env_get(name);
@@ -325,9 +341,13 @@ static const char *raw_get(const char *name) {
 const char *cfg_get(const char *name) {
     const char *v = raw_get(name);
     const char *key = key_of(name);
-    if (v || !key || !profile_of()) return v;
-    for (size_t i = 0; i < sizeof DECK / sizeof *DECK; i++)
-        if (!strcasecmp(DECK[i].key, key)) return DECK[i].value;
+    if (v || !key) return v;
+    int p = profile_of();
+    if (p == PROFILE_DESKTOP) return NULL;
+    const ProfileSetting *settings = p == PROFILE_DECK ? DECK : COMPACT;
+    size_t count = p == PROFILE_DECK ? sizeof DECK / sizeof *DECK : sizeof COMPACT / sizeof *COMPACT;
+    for (size_t i = 0; i < count; i++)
+        if (!strcasecmp(settings[i].key, key)) return settings[i].value;
     return NULL;
 }
 
@@ -713,7 +733,9 @@ static void load_ini(void) {
 
 void cfg_init(void) {
     load_ini();
-    if (profile_of())
+    if (cfg_compact())
+        rt_log("cfg: compact profile: smaller Vulkan blocks and reduced cache and shader worker defaults");
+    else if (profile_of() == PROFILE_DECK)
         rt_log("cfg: device profile Steam Deck: defaults for the keys xc2.ini does not set (XC2_DEVICE_PROFILE=desktop "
                "turns it off)");
 }
