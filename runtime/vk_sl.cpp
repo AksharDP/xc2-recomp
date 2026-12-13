@@ -1295,8 +1295,9 @@ int vk_sl_dlssg_prepare(VkCommandBuffer cb, const VkSlFgFrameParams *p, VkFormat
 
 void vk_sl_dlssg_disable_present(uint64_t frame_id) {
     if (!vk_sl_active() || !S.dlssg_loaded || !S.pSlDLSSGSetOptions) return;
+    // Off already: nothing to send. A frame whose preparation failed after vk_sl_dlssg_prepare enabled interpolation
+    // for it (slSetTagForFrame failing) still needs the disable, so the frame that enabled is no reason to skip it.
     if (S.last_dlssg_mode == sl::DLSSGMode::eOff) return;
-    if (S.last_dlssg_opt_frame == frame_id) return;
     sl::DLSSGOptions gopt{};
     fill_dlssg_options(gopt, sl::DLSSGMode::eOff, 1, S.hudless_fmt, VK_FORMAT_R32_SFLOAT, S.hudless_fmt, S.hudless_w,
                        S.hudless_h, 0, 0, 0, 0, false, true);
