@@ -10,6 +10,7 @@
 #include "host.h"
 #include "vk.h"
 #include "vk_require.h"
+#include "vk_rtao_device.h"
 #include "platform/platform.h"
 
 static VkCtx g_vk;
@@ -157,6 +158,17 @@ static int name_has(const char *s, const char *sub) {
     return 0;
 }
 
+static int ray_capable(VkPhysicalDevice pd) {
+    uint32_t n = 0;
+    if (dev_exts(pd, NULL, &n, NULL) != VK_SUCCESS || !n) return 0;
+    VkExtensionProperties *ep = calloc(n, sizeof *ep);
+    if (!ep) return 0;
+    int supported = dev_exts(pd, NULL, &n, ep) == VK_SUCCESS && rtao_extensions(ep, n);
+    free(ep);
+    return supported && rtao_features(pd);
+}
+
+// With temporal FSR and RTAO selected, prefer a usable GPU with ray queries before ranking by type.
 // First discrete GPU that meets vk_require.h (Vulkan 1.3, the required extensions and features) and has a
 // graphics+present queue; XC2_GPU_INDEX (index) or XC2_GPU_NAME (case-insensitive part of the name) overrides. The
 // features are checked here too, not only at device creation, so a laptop whose discrete GPU lacks one plays on its
@@ -170,6 +182,7 @@ static int pick_device(void) {
     const char *e = cfg_get("XC2_GPU_INDEX");   // no fixed default: the best device when unset
     int want = e && *e ? atoi(e) : -1;
     const char *name = cfg_get("XC2_GPU_NAME");
+    int prefer_ray = want < 0 && (!name || !*name) && cfg_bool("XC2_RTAO") && cfg_bool("XC2_FSR3");
     int best = -1, best_score = -1, best_import = 0;
     for (uint32_t i = 0; i < n; i++) {
         VkPhysicalDeviceProperties p;
@@ -197,8 +210,9 @@ static int pick_device(void) {
         uint32_t fam = find_gfx_family(pd[i], qp, nq);
         free(qp);
         if (fam == UINT32_MAX) { rt_log("vk: gpu %u skipped: no graphics+compute+present queue family", i); continue; }
-        int score = (int)i == want ? 100 : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 3
-                  : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 2 : 1;
+        int capable = prefer_ray && ray_capable(pd[i]);
+        if (prefer_ray) rt_log("vk: gpu %u (%s): RTAO ray queries %s", i, p.deviceName, capable ? "available" : "unavailable");
+        int score = rtao_score(p.deviceType, prefer_ray, capable);
         if (score > best_score) { best_score = score; best = (int)i; best_import = req.host_import; }
     }
     if (best < 0) {
@@ -307,8 +321,6 @@ static void vram_limit(void) {
            held / 1048576.0, heap, mp->memoryHeaps[heap].size / 1048576.0, n_ballast,
            (mp->memoryHeaps[heap].size - held) / 1048576.0);
 }
-
-#include "vk_rtao_device.h"
 
 static int create_device(void) {
     uint32_t ne = 0;

@@ -14,31 +14,41 @@ static int rtao_extensions(const VkExtensionProperties *ep, uint32_t n) {
     return accel && query && deferred;
 }
 
-static VkResult rtao_create_device(VkPhysicalDevice phys, const VkDeviceCreateInfo *base, VkPhysicalDeviceFeatures2 *features,
-                                   const char **ext, int try_ray, VkDevice *device, int *enabled) {
-    uint32_t n_ext = base->enabledExtensionCount;
-    // Query separately so an optional extension cannot truncate the pipeline library feature chain.
+// Ray queries are optional on both discrete and integrated GPUs. Use the same Vulkan
+// capability test for Radeon and other vendors. Never promote a software device over a GPU.
+static int rtao_features(VkPhysicalDevice phys) {
     VkPhysicalDeviceRayQueryFeaturesKHR rq = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
     VkPhysicalDeviceAccelerationStructureFeaturesKHR as = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR, .pNext = &rq};
-    void *previous = features->pNext;
+    VkPhysicalDeviceVulkan12Features f12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &as};
+    VkPhysicalDeviceFeatures2 ray = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &f12};
+    vkGetPhysicalDeviceFeatures2(phys, &ray);
+    return f12.bufferDeviceAddress && as.accelerationStructure && rq.rayQuery;
+}
+
+static int rtao_score(VkPhysicalDeviceType type, int prefer, int capable) {
+    int bonus = prefer && capable ? 2 : 0;
+    if (type == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) return 3 + bonus;
+    if (type == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) return 2 + bonus;
+    return 1;
+}
+
+static VkResult rtao_create_device(VkPhysicalDevice phys, const VkDeviceCreateInfo *base, VkPhysicalDeviceFeatures2 *features,
+                                   const char **ext, int try_ray, VkDevice *device, int *enabled) {
+    uint32_t n_ext = base->enabledExtensionCount;
     *enabled = 0;
-    if (try_ray) {
-        VkPhysicalDeviceFeatures2 ray = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &as};
-        vkGetPhysicalDeviceFeatures2(phys, &ray);
-        if (as.accelerationStructure && rq.rayQuery) {
-            as = (VkPhysicalDeviceAccelerationStructureFeaturesKHR){
-                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR,
-                .pNext = &rq, .accelerationStructure = VK_TRUE};
-            rq.pNext = previous;
-            features->pNext = &as;
-            ext[n_ext++] = VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME;
-            ext[n_ext++] = VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME;
-            ext[n_ext++] = VK_KHR_RAY_QUERY_EXTENSION_NAME;
-            *enabled = 1;
-        }
-    }
-    if (*enabled) {
+    if (try_ray && rtao_features(phys)) {
+        void *previous = features->pNext;
+        VkPhysicalDeviceRayQueryFeaturesKHR rq = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR,
+                                                  .pNext = previous, .rayQuery = VK_TRUE};
+        VkPhysicalDeviceAccelerationStructureFeaturesKHR as = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR,
+            .pNext = &rq, .accelerationStructure = VK_TRUE};
+        features->pNext = &as;
+        ext[n_ext++] = VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME;
+        ext[n_ext++] = VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME;
+        ext[n_ext++] = VK_KHR_RAY_QUERY_EXTENSION_NAME;
+        *enabled = 1;
         VkDeviceCreateInfo di = *base;
         di.enabledExtensionCount = n_ext;
         VkResult r = vkCreateDevice(phys, &di, NULL, device);

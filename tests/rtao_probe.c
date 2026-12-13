@@ -18,7 +18,13 @@ void rec_push(PFN_vkCmdPushDescriptorSetKHR fn, VkCommandBuffer cb, VkPipelineBi
 
 #define OK(call) do { VkResult result = (call); if (result) { fprintf(stderr, "%s failed %d\n", #call, result); exit(1); } } while (0)
 enum { W = 192, H = 108, N = W*H };
-int main(void) {
+int main(int argc, char **argv) {
+    int compile_only = argc == 2 && !strcmp(argv[1], "--compile-only");
+    if (argc != 1 && !compile_only) return 2;
+    VkPhysicalDeviceType d = VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU, i = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+    if (rtao_score(i, 1, 1) <= rtao_score(d, 1, 0) || rtao_score(i, 0, 1) >= rtao_score(d, 0, 0) ||
+        rtao_score(d, 1, 1) <= rtao_score(i, 1, 1) || rtao_score(VK_PHYSICAL_DEVICE_TYPE_CPU, 1, 1) >= rtao_score(i, 1, 0))
+        return 1;
     VkCtx c = {0};
     VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = VK_API_VERSION_1_3};
     VkInstanceCreateInfo ic = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app};
@@ -26,6 +32,8 @@ int main(void) {
     uint32_t n = 1;
     VkResult result = vkEnumeratePhysicalDevices(c.instance, &n, &c.phys);
     if (result < 0 || !n) return 77;
+    vkGetPhysicalDeviceProperties(c.phys, &c.props);
+    puts(c.props.deviceName);
     uint32_t ne;
     OK(vkEnumerateDeviceExtensionProperties(c.phys, NULL, &ne, NULL));
     VkExtensionProperties *ep = calloc(ne, sizeof *ep);
@@ -57,6 +65,15 @@ int main(void) {
         vkDestroyDevice(c.device, NULL);
         vkDestroyInstance(c.instance, NULL);
         return 77;
+    }
+    // Mesa DRM shim profiles compile real driver pipelines but cannot submit rendering work.
+    if (compile_only) {
+        int ok = ao_pipelines(&c);
+        rtao_release(&c);
+        vkDestroyDevice(c.device, NULL);
+        vkDestroyInstance(c.instance, NULL);
+        if (ok) puts("Mesh and ray query pipelines compiled");
+        return ok ? 0 : 1;
     }
     vkGetDeviceQueue(c.device, 0, 0, &c.gfx_queue);
     VmaAllocatorCreateInfo ac = {.physicalDevice = c.phys, .device = c.device, .instance = c.instance,

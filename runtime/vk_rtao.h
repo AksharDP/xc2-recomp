@@ -56,6 +56,23 @@ static int ao_buffer(VkCtx *c, int i, VkDeviceSize size, VkBufferUsageFlags usag
     return b->address != 0;
 }
 
+static int ao_pipelines(VkCtx *c) {
+    VkDescriptorSetLayoutBinding bindings[] = {
+        {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+        {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+        {2, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+        {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
+    VkDescriptorSetLayoutCreateInfo ds = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+        .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, .bindingCount = 4, .pBindings = bindings};
+    if (vkCreateDescriptorSetLayout(c->device, &ds, NULL, &ao.dsl) != VK_SUCCESS) return 0;
+    VkPushConstantRange range = {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(AoCamera)};
+    VkPipelineLayoutCreateInfo pl = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
+        .pSetLayouts = &ao.dsl, .pushConstantRangeCount = 1, .pPushConstantRanges = &range};
+    return vkCreatePipelineLayout(c->device, &pl, NULL, &ao.layout) == VK_SUCCESS &&
+           make_pipeline(c, ao.layout, rtao_mesh_spv, sizeof rtao_mesh_spv, &ao.mesh) &&
+           make_pipeline(c, ao.layout, rtao_trace_spv, sizeof rtao_trace_spv, &ao.trace);
+}
+
 static int ao_init(VkCtx *c) {
 #define AO_PROC(field, name) if (!(ao.field = (PFN_##name)vkGetDeviceProcAddr(c->device, #name))) return 0
     AO_PROC(create, vkCreateAccelerationStructureKHR);
@@ -123,20 +140,7 @@ static int ao_init(VkCtx *c) {
     vmaUnmapMemory(c->vma, alloc);
     if (flushed != VK_SUCCESS) return 0;
 
-    VkDescriptorSetLayoutBinding bindings[] = {
-        {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
-        {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
-        {2, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
-        {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
-    VkDescriptorSetLayoutCreateInfo ds = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-        .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, .bindingCount = 4, .pBindings = bindings};
-    if (vkCreateDescriptorSetLayout(c->device, &ds, NULL, &ao.dsl) != VK_SUCCESS) return 0;
-    VkPushConstantRange range = {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(AoCamera)};
-    VkPipelineLayoutCreateInfo pl = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
-        .pSetLayouts = &ao.dsl, .pushConstantRangeCount = 1, .pPushConstantRanges = &range};
-    return vkCreatePipelineLayout(c->device, &pl, NULL, &ao.layout) == VK_SUCCESS &&
-           make_pipeline(c, ao.layout, rtao_mesh_spv, sizeof rtao_mesh_spv, &ao.mesh) &&
-           make_pipeline(c, ao.layout, rtao_trace_spv, sizeof rtao_trace_spv, &ao.trace);
+    return ao_pipelines(c);
 }
 
 static int rtao_ready(VkCtx *c) {
