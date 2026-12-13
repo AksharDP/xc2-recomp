@@ -19,7 +19,8 @@ def main():
         subprocess.run(["clang++", "-Wno-nullability-completeness", *inc, "-c", "runtime/vk_vma.cpp", "-o", obj], cwd=ROOT, check=True)
         subprocess.run(["clang", *inc, "-O1", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
                         "tests/rtao_probe.c", obj, "-lvulkan", "-lstdc++", "-lm", "-o", exe], cwd=ROOT, check=True)
-        env = dict(os.environ, VK_INSTANCE_LAYERS="VK_LAYER_KHRONOS_validation", VK_LAYER_VALIDATE_SYNC="1")
+        # The probe explicitly requires the validation layer at instance creation.
+        env = dict(os.environ, VK_LAYER_VALIDATE_SYNC="1")
         run = subprocess.run([exe, "--compile-only"] if args.compile_only else [exe], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=90)
         print(run.stdout, end="")
         if "VUID-" in run.stdout or "Validation Error" in run.stdout or "SYNC-HAZARD" in run.stdout:

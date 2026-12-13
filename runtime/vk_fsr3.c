@@ -763,11 +763,11 @@ void vk_fsr3_note(VkExec *ex) {
         return;
     int unfinished = F.stage != STAGE_NONE;
     F.stage = STAGE_NONE;
+    note_scene_size(ex);   // The current view's dimensions are independent of history ownership.
     if (secondary_event_view(__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED))) {
         note_aa_resolve(ex);
         return;
     }
-    note_scene_size(ex);
     camera_cut();
     note_resolve(ex, unfinished);
     // Where FSR takes the frame it has the picture: it wants the jittered frames unfiltered

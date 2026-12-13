@@ -4,6 +4,7 @@ layout(push_constant) uniform Camera {
     ivec2 grid;
     float nearZ, farZ, tanHalfFov;
     uint effects;
+    vec2 jitter;
 } pc;
 
 const uint AO = 1u, REFLECTIONS = 2u, GI = 4u, EVENT = 8u;
@@ -16,6 +17,7 @@ vec3 positionAt(ivec2 pixel) {
     pixel = clamp(pixel, ivec2(0), pc.size - 1);
     float d = texelFetch(depthMap, pixel, 0).x;
     float z = pc.nearZ / mix(1.0, pc.nearZ / pc.farZ, d);
-    vec2 xy = (2.0 * (vec2(pixel) + 0.5) - vec2(pc.size)) * pc.tanHalfFov / float(pc.size.y);
+    // Undo the projected image shift in render pixels, keeping the original depth sample.
+    vec2 xy = (2.0 * (vec2(pixel) + 0.5 - pc.jitter) - vec2(pc.size)) * pc.tanHalfFov / float(pc.size.y);
     return vec3(xy, 1.0) * z;
 }

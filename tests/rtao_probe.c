@@ -46,7 +46,9 @@ int main(int argc, char **argv) {
         return 1;
     VkCtx c = {0};
     VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = VK_API_VERSION_1_3};
-    VkInstanceCreateInfo ic = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app};
+    const char *layer = "VK_LAYER_KHRONOS_validation";
+    VkInstanceCreateInfo ic = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app,
+                               .enabledLayerCount = 1, .ppEnabledLayerNames = &layer};
     OK(vkCreateInstance(&ic, NULL, &c.instance));
     uint32_t n = 1;
     VkResult result = vkEnumeratePhysicalDevices(c.instance, &n, &c.phys);
@@ -130,14 +132,17 @@ int main(int argc, char **argv) {
     F.rw = W; F.rh = H; F.near_z = 0.1f; F.far_z = 100; F.fov = 1;
     if (!rtao_ready(&c, 1)) return 1;
     uint8_t regular[N*4], event[N*4];
-    for (int frame = 0; frame < 11; ++frame) {
+    for (int frame = 0; frame < 12; ++frame) {
         // An odd-sized render rectangle uses only part of the allocated FSR images.
         if (frame == 3) { F.rw = W - 19; F.rh = H - 11; }
         unsigned effects = frame < 4 ? 1 : frame == 4 ? 2 : frame == 5 ? 4 : 7;
         // Same geometry under regular lighting, twice as an event, then back to gameplay.
         if (frame == 7 || frame == 8) effects |= 8u;
         if (frame >= 4) { F.rw = W; F.rh = H; }
-        if (frame == 10) { F.rw = W-7; F.rh = H-5; effects = 15; }
+        if (frame >= 10) {
+            F.rw = W-7; F.rh = H-5; effects = 15;
+            if (frame == 11) { F.jitter[0] = -0.25f; F.jitter[1] = 0.375f; }
+        }
         memset(data, 200, N*4);
         for (int i = 0; i < N; ++i) {
             float x = (2*(i%W) + 1 - W) * tanf(0.5f) / H;
@@ -171,16 +176,19 @@ int main(int argc, char **argv) {
         OK(vkQueueSubmit(c.gfx_queue, 1, &submit, VK_NULL_HANDLE));
         OK(vkQueueWaitIdle(c.gfx_queue));
         OK(vmaInvalidateAllocation(c.vma, host, 0, VK_WHOLE_SIZE));
-        int dark = 0, red = 0;
+        int dark = 0, red = 0, top_red = 0;
         for (int i = 0; i < N; ++i) {
             uint8_t *p = (uint8_t *)data + 4*i;
             if (p[3] != 200) return 1;
             if (frame >= 4) {
-                if (frame == 10 && (i%W >= F.rw || i/W >= F.rh)) {
+                if (frame >= 10 && (i%W >= F.rw || i/W >= F.rh)) {
                     if (p[0] != (i%W >= W/2 ? 255 : 80)) return 1;
                     continue;
                 }
-                if (i%W < W/2 - 4 && p[0] > p[1] + 1) ++red;
+                if (i%W < W/2 - 4 && p[0] > p[1] + 1) {
+                    ++red;
+                    if (i < W) ++top_red;
+                }
                 continue;
             }
             if (p[0] > 200 || p[0] != p[1] || p[1] != p[2]) return 1;
@@ -197,6 +205,10 @@ int main(int argc, char **argv) {
             }
             if (frame == 8 && memcmp(event, data, sizeof event)) return 1;
             if (frame == 9 && memcmp(regular, data, sizeof regular)) return 1;
+            // The flat vertical depth gradient used to collapse the top row's normal.
+            if (frame == 6 && !top_red) return 1;
+            if (frame == 10) memcpy(event, data, sizeof event);
+            if (frame == 11 && !memcmp(event, data, sizeof event)) return 1;
             continue;
         }
         printf("frame %d: %d shaded pixels\n", frame, dark);

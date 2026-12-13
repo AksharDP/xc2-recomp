@@ -6,6 +6,9 @@ layout(binding=2) uniform accelerationStructureEXT scene;
 layout(binding=3, rgba8) uniform image2D colour;
 
 vec3 derivative(vec3 a, vec3 b) {
+    // A clamped neighbour at the border is the centre pixel itself.
+    if (all(equal(a, vec3(0)))) return b;
+    if (all(equal(b, vec3(0)))) return a;
     return abs(a.z) < abs(b.z) ? a : b;
 }
 

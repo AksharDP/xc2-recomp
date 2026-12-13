@@ -14,7 +14,9 @@ typedef struct {
     int32_t w, h, grid_x, grid_y;
     float near_z, far_z, tan_half;
     uint32_t effects;
+    float jitter[2];
 } AoCamera;
+_Static_assert(offsetof(AoCamera, jitter) == 32 && sizeof(AoCamera) == 40, "rtao.glsl camera layout");
 
 static struct {
     int state;
@@ -177,7 +179,8 @@ static void rtao_record(VkCommandBuffer cb, unsigned effects) {
          .descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, .pNext = &top},
         {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 3, .descriptorCount = 1,
          .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &colour}};
-    AoCamera pc = {(int32_t)F.rw, (int32_t)F.rh, AO_X, AO_Y, F.near_z, F.far_z, tanf(F.fov * 0.5f), effects};
+    AoCamera pc = {(int32_t)F.rw, (int32_t)F.rh, AO_X, AO_Y, F.near_z, F.far_z, tanf(F.fov * 0.5f), effects,
+                   {F.jitter[0], F.jitter[1]}};
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, ao.mesh);
     VkWriteDescriptorSet mesh_inputs[] = {w[0], w[1], w[3]};
     rec_push(F.push, cb, VK_PIPELINE_BIND_POINT_COMPUTE, ao.layout, 0, 3, mesh_inputs);
