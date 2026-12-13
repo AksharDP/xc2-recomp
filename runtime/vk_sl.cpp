@@ -37,6 +37,7 @@ VkResult vk_sl_create_instance(const VkInstanceCreateInfo *ci, const VkAllocatio
     return vkCreateInstance(ci, alloc, inst);
 }
 void vk_sl_destroy_instance(VkInstance inst, const VkAllocationCallbacks *alloc) { vkDestroyInstance(inst, alloc); }
+void vk_sl_unload(void) {}
 VkResult vk_sl_enumerate_physical_devices(VkInstance inst, uint32_t *count, VkPhysicalDevice *pds) {
     return vkEnumeratePhysicalDevices(inst, count, pds);
 }
@@ -748,6 +749,13 @@ void vk_sl_destroy_instance(VkInstance inst, const VkAllocationCallbacks *alloc)
     if (S.lib && S.pVkDestroyInstance) S.pVkDestroyInstance(inst, alloc);
     else vkDestroyInstance(inst, alloc);
     S.inst = VK_NULL_HANDLE;
+    vk_sl_unload();
+}
+
+// The instance proxy runs inside the library, so the library stays loaded until vk_sl_destroy_instance has destroyed
+// the instance. When vkCreateInstance failed there is none, and vk_device.c destroy_all unloads it here instead;
+// a library left loaded would make the next vk_sl_init skip Streamline (it returns at once while S.lib is set).
+void vk_sl_unload(void) {
     if (S.lib) {
         FreeLibrary(S.lib);
         S.lib = nullptr;

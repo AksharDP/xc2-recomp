@@ -506,6 +506,7 @@ static void destroy_all(void) {
         if (f) f(g_vk.instance, g_vk.messenger, NULL);
     }
     if (g_vk.instance) vk_sl_destroy_instance(g_vk.instance, NULL);
+    else vk_sl_unload();
     g_errors_total += g_vk.validation_errors;
     memset(&g_vk, 0, sizeof g_vk);
 }

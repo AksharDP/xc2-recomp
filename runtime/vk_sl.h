@@ -55,6 +55,7 @@ int vk_sl_active(void);
 // Vulkan instance / device proxies (vk_device.c, gfx_window_win.c, gfx_present.c)
 VkResult vk_sl_create_instance(const VkInstanceCreateInfo *ci, const VkAllocationCallbacks *alloc, VkInstance *inst);
 void vk_sl_destroy_instance(VkInstance inst, const VkAllocationCallbacks *alloc);
+void vk_sl_unload(void);   // teardown without an instance: unloads the Streamline library vk_sl_destroy_instance would have
 VkResult vk_sl_enumerate_physical_devices(VkInstance inst, uint32_t *count, VkPhysicalDevice *pds);
 int vk_sl_physical_device_supported(VkPhysicalDevice pd);
 VkResult vk_sl_create_device(VkPhysicalDevice pd, const VkDeviceCreateInfo *ci, const VkAllocationCallbacks *alloc, VkDevice *dev);
