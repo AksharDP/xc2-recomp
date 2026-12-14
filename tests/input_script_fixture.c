@@ -1,6 +1,7 @@
 // Exercise the production scheduler with deterministic clocks and no SDL or game files.
 #include <assert.h>
 #include <stdint.h>
+#include <string.h>
 #include "input_script.h"
 
 static int logs;
@@ -17,12 +18,37 @@ static uint64_t poll(ScriptEv *events, int count, uint64_t tick, int64_t world_u
     return buttons & ~(1ull << 15);
 }
 int main(void) {
+    char name[32];
+    int timed;
+    uint64_t at;
+    const char *args = input_script_parse_head("  \t@26.5 LSTICK 0 32767 900", 0, &timed, &at, name);
+    assert(args && timed && at == 26500 && !strcmp(name, "LSTICK") && !strcmp(args, " 0 32767 900"));
+    args = input_script_parse_head("\xEF\xBB\xBF@4500 A 200", 1, &timed, &at, name);
+    assert(args && timed && at == 4500000 && !strcmp(name, "A") && !strcmp(args, " 200"));
+    args = input_script_parse_head("\xEF\xBB\xBF  300 B", 1, &timed, &at, name);
+    assert(args && !timed && at == 300 && !strcmp(name, "B") && !*args);
+    assert(!input_script_parse_head("  \t", 0, &timed, &at, name));
+    assert(!input_script_parse_head("\xEF\xBB\xBF@20 X", 0, &timed, &at, name));
+    assert(!input_script_parse_head("  @nan A 200", 0, &timed, &at, name));
+    assert(!input_script_parse_head("@1e17 A", 0, &timed, &at, name));
+    assert(!input_script_parse_head("18446744073709551616 A", 0, &timed, &at, name));
+    uint64_t hold;
+    args = input_script_parse_head("  @0 A inf", 0, &timed, &at, name);
+    assert(args && !input_script_hold(args, timed, &hold));
+    assert(!input_script_hold(" inf", 1, &hold));
+    assert(!input_script_hold(" nan", 0, &hold));
+    assert(!input_script_hold(" 1e17", 1, &hold));
+    assert(input_script_hold(" 26.5", 1, &hold) && hold == 26500);
+    assert(input_script_hold(" ", 1, &hold) && hold == 66667);
+    assert(input_script_hold("", 0, &hold) && hold == 4);
     ScriptEv mixed[] = {
         {.at = 300, .hold = 4, .bit = 0},
         {.at = 25000000, .hold = 50000, .bit = 2, .timed = 1},
     };
     int32_t left[2] = {0}, right[2] = {0};
     int capture = 0;
+    ScriptEv wrapping = {.at = UINT64_MAX - 2, .hold = 4, .bit = 1, .logged = 1};
+    assert(poll(&wrapping, 1, UINT64_MAX, 0, left, right, &capture) == 2);
     assert(!poll(mixed, 2, 299, 4983333, left, right, &capture));
     assert(poll(mixed, 2, 300, 5000000, left, right, &capture) == 1);
     assert(poll(mixed, 2, 303, 5050000, left, right, &capture) == 1);

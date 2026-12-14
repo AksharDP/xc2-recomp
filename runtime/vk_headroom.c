@@ -21,6 +21,7 @@
 
 #include "cfg.h"
 #include "host.h"
+#include "memory_pressure.h"
 #include "vk.h"
 #include "platform/platform.h"
 
@@ -60,7 +61,8 @@ const VmaDeviceMemoryCallbacks *vk_headroom_callbacks(void) {
 
 static VkDeviceSize block_size(const VkCtx *c, uint32_t type) {
     VkDeviceSize heap = c->mem_props.memoryHeaps[c->mem_props.memoryTypes[type].heapIndex].size;
-    return heap <= HR_SMALL_HEAP ? heap / 8 : 256ull << 20;   // VMA's default preferredLargeHeapBlockSize
+    if (heap <= HR_SMALL_HEAP) return heap / 8;
+    return c->vma_block ? c->vma_block : 256ull << 20;
 }
 
 static int room(const VkCtx *c, uint32_t type, VkDeviceSize block) {
@@ -98,17 +100,31 @@ static void top_up(const VkCtx *c, uint32_t type) {
                "or more on other threads)", (double)block / 1048576.0, type, (long long)H.made, (long long)H.other);
 }
 
+// Called only by the worker under H.lock. Don't immediately replace released
+// blocks on the next wakeup, even if the GPU budget still looks healthy.
+static int pressure_pause(const VkCtx *c, uint64_t *resume_at) {
+    if (mem_take_trim(TRIM_HEADROOM)) {
+        for (uint32_t t = 0; t < 64; ++t) drop_anchor(c, t);
+        *resume_at = plat_now_ms() + 5000;
+    }
+    if (*resume_at && plat_now_ms() < *resume_at) return 1;
+    *resume_at = 0;
+    return 0;
+}
+
 static void headroom_main(void *arg) {
     (void)arg;
     __atomic_store_n(&H.tid, plat_thread_id(), __ATOMIC_RELEASE);
     plat_thread_priority(PLAT_PRIO_BELOW_NORMAL);
     uint64_t watch = 0;   // memory types seen so far
+    uint64_t resume_at = 0;
     for (;;) {
         if (watch) plat_event_wait_ns(&H.ev, (uint64_t)HR_PERIOD_MS * 1000000u);
         else plat_event_wait(&H.ev);
         watch |= (uint64_t)plat_xchg64(&H.types, 0);
         plat_mutex_lock(&H.lock);
         const VkCtx *c = H.stop ? NULL : vk_ctx();
+        if (c && pressure_pause(c, &resume_at)) c = NULL;
         // Host-visible types are left out only on a discrete GPU: on an integrated one (the Steam Deck, Intel) nearly
         // every type is host-visible, and its render-thread allocations would wait for new blocks again; not measured there.
         int skip_hv = c && c->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
@@ -136,6 +152,14 @@ void vk_headroom_stop(void) {
     plat_thread_join(H.thread);
     H.thread = NULL;
     H.started = 0;
+}
+
+// The worker may still be allocating. Don't wait behind it or consume its trim
+// request here: it must still observe the request and pause its next top-up.
+void vk_headroom_try_release(const VkCtx *c) {
+    if (!H.inited || !plat_mutex_trylock(&H.lock)) return;
+    for (uint32_t t = 0; t < 64; ++t) drop_anchor(c, t);
+    plat_mutex_unlock(&H.lock);
 }
 
 void vk_headroom_start(void) {

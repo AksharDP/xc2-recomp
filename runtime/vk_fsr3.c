@@ -267,7 +267,7 @@ static int device_ok(VkCtx *c) {
 }
 
 // A compute pipeline of F.layout from SPIR-V; 0 and *out VK_NULL_HANDLE on failure
-static int make_pipeline(VkCtx *c, const uint32_t *code, size_t size, VkPipeline *out) {
+static int make_pipeline(VkCtx *c, VkPipelineLayout layout, const uint32_t *code, size_t size, VkPipeline *out) {
     VkShaderModuleCreateInfo mi = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = size, .pCode = code};
     VkShaderModule m = VK_NULL_HANDLE;
     *out = VK_NULL_HANDLE;
@@ -275,7 +275,7 @@ static int make_pipeline(VkCtx *c, const uint32_t *code, size_t size, VkPipeline
     VkComputePipelineCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
                                       .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
                                                 .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = m, .pName = "main"},
-                                      .layout = F.layout};
+                                      .layout = layout};
     VkResult r = vkCreateComputePipelines(c->device, VK_NULL_HANDLE, 1, &ci, NULL, out);
     vkDestroyShaderModule(c->device, m, NULL);
     if (r != VK_SUCCESS) *out = VK_NULL_HANDLE;
@@ -326,8 +326,8 @@ static int init(VkCtx *c) {
         return 0;
     }
     // Both shaders share the layout: the alpha pass uses only binding 2
-    if (!make_pipeline(c, fsr3_prep_spv, sizeof fsr3_prep_spv, &F.prep) ||
-        !make_pipeline(c, fsr3_alpha_spv, sizeof fsr3_alpha_spv, &F.alpha)) {
+    if (!make_pipeline(c, F.layout, fsr3_prep_spv, sizeof fsr3_prep_spv, &F.prep) ||
+        !make_pipeline(c, F.layout, fsr3_alpha_spv, sizeof fsr3_alpha_spv, &F.alpha)) {
         rt_log("vk: FSR off: its pipelines could not be created");
         return 0;
     }
@@ -741,6 +741,20 @@ void vk_fsr3_skipped(void) { aa.armed = 0; }
 
 static void note_resolve(VkExec *ex, int unfinished);
 
+static int event_view(void) {
+    int title_up;
+    return frame_menu_kind(&title_up) == 2 && !title_up;
+}
+
+// Events can draw a second view before presenting (e.g. a 23.9 degree camera followed
+// by a 40 degree camera). Only the first completed upscale owns the single FSR history.
+// Leave subsequent views on the game's resolve, including its original colour output.
+static int secondary_event_view(uint64_t frame) {
+    if (!F.last_ns || F.last_frame != frame || !event_view()) return 0;
+    cam.seen = 0;   // discard this camera without advancing the primary camera's cut detector
+    return 1;
+}
+
 void vk_fsr3_note(VkExec *ex) {
     if (ex->pass_ncolor == 1) {
         if (F.stage) note_picture(ex);
@@ -754,7 +768,11 @@ void vk_fsr3_note(VkExec *ex) {
         return;
     int unfinished = F.stage != STAGE_NONE;
     F.stage = STAGE_NONE;
-    note_scene_size(ex);
+    note_scene_size(ex);   // The current view's dimensions are independent of history ownership.
+    if (secondary_event_view(__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED))) {
+        note_aa_resolve(ex);
+        return;
+    }
     camera_cut();
     note_resolve(ex, unfinished);
     // Where FSR takes the frame it has the picture: it wants the jittered frames unfiltered
@@ -867,6 +885,8 @@ static void image_layout(VkCommandBuffer cb, VkImage img, VkImageLayout from, Vk
     vkCmdPipelineBarrier2(cb, &d);
 }
 
+#include "vk_rtao.h"
+
 static void copy_picture(VkCommandBuffer cb, VkImage src, VkImage dst, VkImageLayout dst_layout, const VkExecTarget *t) {
     VkImageCopy r = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
                      .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, t ? t->level : 0, t ? t->base_layer : 0, 1},
@@ -973,8 +993,6 @@ static void record_upscale(VkExec *ex) {
         if (noted++ < 8) rt_log("vk: FSR history reset at a camera cut (frame %llu)", (unsigned long long)frame);
     }
     cam.cut_pending = 0;
-    F.last_frame = frame;
-    F.last_ns = now;
     if (!F.logged) {
         F.logged = 1;
         rt_log("vk: FSR %s upscales %ux%u to %ux%u: near %g far %g, fov %.1f degrees, jitter %.3f %.3f", F.version, F.rw, F.rh,
@@ -983,13 +1001,25 @@ static void record_upscale(VkExec *ex) {
     memory_barrier(cb);
     image_layout(cb, F.img[IMG_COLOUR][0], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     copy_picture(cb, F.tone, F.img[IMG_COLOUR][0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, NULL);
-    image_layout(cb, F.img[IMG_COLOUR][0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    unsigned effects = vk_ray_effects();
+    // In-engine dialogue has depth. Decoded movies do not. Leave their original grading intact.
+    if (effects && movie_playing()) effects = 0;
+    if (effects && event_view()) effects |= 8u;
+    if (effects && rtao_ready(vk_ctx(), effects)) {
+        image_layout(cb, F.img[IMG_COLOUR][0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
+        rtao_record(cb, effects);
+        image_layout(cb, F.img[IMG_COLOUR][0], VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    } else {
+        image_layout(cb, F.img[IMG_COLOUR][0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
     image_layout(cb, F.img[IMG_OUT][F.par], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
     if (!dispatch_upscale(cb, reset, ms)) {
         rt_log("vk: FSR off: the upscale could not be recorded");
         off();
         return;
     }
+    F.last_frame = frame;
+    F.last_ns = now;
     plat_mutex_lock(&status_lock);
     if (strcmp(status_version, F.version)) snprintf(status_version, sizeof status_version, "%s", F.version);
     status_ns = kern_now_ns();   // not now: the first dispatch can take long enough to make that old
@@ -1134,6 +1164,7 @@ void vk_fsr3_release(void) {
     check_thread = NULL;
     check_stage = CHECK_NONE;
     if (!c || !F.tried) return;
+    rtao_release(c);
     free_all(c);
     if (F.prep) vkDestroyPipeline(c->device, F.prep, NULL);
     if (F.alpha) vkDestroyPipeline(c->device, F.alpha, NULL);

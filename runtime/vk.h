@@ -1,5 +1,8 @@
 // Vulkan-internal header of the graphics layer. Host code only; the guest never sees it.
 #pragma once
+
+// Keep headroom reservations in step with the VMA allocator on large heaps.
+#define VK_COMPACT_BLOCK_BYTES (16ull << 20)
 #include <vulkan/vulkan.h>
 #include "vk_dispatch.h"
 #define vkQueueSubmit2 vk_api.QueueSubmit2
@@ -30,6 +33,10 @@ typedef struct VkCtx {
     VkQueue xfer_queue;                     // equals gfx_queue when xfer_shared
     int xfer_shared;                        // 1: no separate queue; serialise with gfx_queue
     VmaAllocator vma;
+    VkDeviceSize vma_block;                // preferred large-heap block in bytes, zero for VMA's default
+    VmaPool texture_pool;                   // owned optimal images only, created under tex_lock
+    VkDeviceSize texture_block;
+    uint32_t texture_type;
     VkSemaphore timeline;                   // one timeline semaphore; values are issued by vk_sync.c
     VkDebugUtilsMessengerEXT messenger;
     volatile int32_t validation_errors;        // errors seen by the messenger (XC2_VK_VALIDATION=1)
@@ -72,6 +79,7 @@ int vk_caps_gpl(const VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT *f,
                 const VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT *p);
 void vk_caps_init(VkCtx *c);                          // after it: pretend limits, fallbacks, the boot report
 
+unsigned vk_ray_effects(void);
 VkCtx *vk_ctx(void);                        // NULL until vk_init() succeeded
 int vk_init(void);                          // idempotent; 1 on success, 0 on failure (reason logged with rt_log)
 void vk_shutdown(void);
@@ -314,6 +322,7 @@ int vk_mem_vram(uint64_t *used, uint64_t *budget, int *exact);
 // block of each memory type in use ahead of the render thread.
 const VmaDeviceMemoryCallbacks *vk_headroom_callbacks(void);
 void vk_headroom_start(void);
+void vk_headroom_try_release(const VkCtx *c);   // after mem_request_trim, before retrying an allocation
 void vk_headroom_stop(void);   // before vmaDestroyAllocator
 int vk_mem_resolve(uint64_t addr, uint64_t size, VkMemSpan *out);   // 1 when all of [addr, addr+size) is backed
 extern volatile int vk_capture_on;                       // XC2_CAPTURE: the measured frame is being replayed (vk_capture.c)
@@ -472,6 +481,7 @@ void rt_write_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h)
 // ---- submission, synchronisation, completion (vk_sync.c, vk_backend.c)
 // Fence values are ctx->timeline values: each submission signals the next one, in submit order. A value counts as done
 // once the GPU reached it and the completion thread ran its side effects. Guest or host threads.
+void vk_sync_texture_release(const tex_t *t);  // serialize a synchronous release with draw recording and submission
 void vk_sync_start(void);                  // vk_init (fatal without a device) and the completion thread; idempotent
 uint64_t vk_sync_submit(const uint64_t *handles, int n);   // records with vk_exec_record, submits; returns the value
 uint64_t vk_sync_reserve(void);            // asynchronous replay: the value the next queued submission signals

@@ -174,9 +174,11 @@ static int xc2_cutscene(void) {
 // What is on screen, for the frametime summary (perf.c ft_frame): -1 not the XC2 build (no signal), 0 play, 1 the title
 // screen (xc2_title_up), 2 a cutscene or movie. A movie and a cutscene run at 30 fps whatever the limit and the title is
 // a menu, so their presents are not play. An Events Theater event counts as a cutscene (xc2_title_backdrop).
-int frame_menu_kind(void) {
+int frame_menu_kind(int *title_up) {
+    *title_up = 0;
     if (!xc2_game) return -1;
-    if (xc2_title_up()) return xc2_title_backdrop() ? 1 : 2;
+    *title_up = xc2_title_up();
+    if (*title_up) return xc2_title_backdrop() ? 1 : 2;
     uint8_t on = 0;
     if (plat_mem_read(RT_MAIN_BASE + 0xbd8f40, &on, 1) && on) return 2;   // the cutscene byte xc2_cutscene reads
     return movie_playing() ? 2 : 0;
@@ -193,6 +195,11 @@ void frame_step_init(void) {
         rt_log("frame rate: one vsync per frame, the game steps the measured frame time (5-frame average of display "
                "intervals, at most 1/15 s)");
         return;
+    }
+    // xc2qte can run without xc2fps. Its divisor is then one stock 30 fps tick.
+    if (xc2_game && rt_patch_enabled(rt_patch_set("xc2qte"))) {
+        const float tick = 1.0f;
+        memcpy((uint8_t *)rt_patch_page() + 0x4c, &tick, sizeof tick);
     }
     int fps60 = rt_patch_set("fps60"), realtime = rt_patch_set("realtime"), cloth = rt_patch_set("cloth");
     if (realtime < 0) {

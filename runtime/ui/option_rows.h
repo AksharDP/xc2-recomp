@@ -63,6 +63,7 @@ void opt_text_str(const char *text, bool warn = false);
 // while key is unset; the row shows its value then, and a change sets key.
 bool opt_slider(const char *key, UiTextId label, float lo, float hi, UiTextId desc, float step = 1,
                 const char *fmt = "%g", const char *note = nullptr, const char *fallback = nullptr);
+bool opt_block_mib(const char *key, UiTextId label, UiTextId desc);
 
 // Binding rows (remapping on the Controls tab): a label and three cells, each selectable on its own (left / right move between them).
 // opt_bind_header: the column titles above them. opt_bind_row: key is the setting's name without XC2_ (BIND_A; the

@@ -23,6 +23,7 @@
 #include "nvn_pool_index.h"
 #include "vk.h"
 #include "vk_image_require.h"
+#include "vk_staging_alloc.h"
 #include "platform/platform.h"
 
 // Timestamps for the tracking cost, in ns; qpc_ms converts.
@@ -3439,7 +3440,7 @@ static void free_staging(VkCtx *c, Batch *b) {
     b->nstg = 0;
     for (UgArena *a = b->arenas, *next; a; a = next) {
         next = a->next;
-        if (ug_nfree < UG_KEEP && ug_bytes + a->size <= UG_KEEP_BYTES) {
+        if (ug_nfree < UG_KEEP && ug_bytes + a->size <= (cfg_compact() ? VK_COMPACT_BLOCK_BYTES : UG_KEEP_BYTES)) {
             a->next = ug_free, ug_free = a, ug_nfree++, ug_bytes += a->size;
         } else vmaDestroyBuffer(c->vma, a->buf, a->alloc), free(a);
     }
@@ -3523,7 +3524,7 @@ void vk_upload_end(void) { plat_rmutex_unlock(&cmd_lock); }
 // the headroom thread (vk_headroom.c) or a burst of uploads held every staging allocation of the render thread: one
 // took 47-50 ms, for a few bytes, in the first frame after a save load. Larger buffers than a block go to the default
 // pool.
-#define STG_BLOCK (64ull << 20)
+static VkDeviceSize stg_block;   // published with stg_pool_tried
 #define STG_MIN_BLOCKS 2
 static VmaPool stg_pool;
 static int stg_pool_tried;
@@ -3542,23 +3543,25 @@ void *vk_staging(VkDeviceSize size, VkBuffer *buf, VmaAllocation *alloc) {
             // On an integrated GPU the pool starts without blocks (XC2_STG_LAZY=0 restores the two made at start).
             // Those two are 128 MiB of the memory the game and the headroom thread share; issue #83's Intel HD 520 crash
             // came right after they were made. Not tested on that GPU.
-            int lazy = c->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU && cfg_bool("XC2_STG_LAZY");
-            VmaPoolCreateInfo pi = {.blockSize = STG_BLOCK, .minBlockCount = lazy ? 0 : STG_MIN_BLOCKS};
+            int lazy = (cfg_compact() || c->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) &&
+                       cfg_bool("XC2_STG_LAZY");
+            stg_block = cfg_compact() ? (4ull << 20) : (64ull << 20);
+            VmaPoolCreateInfo pi = {.blockSize = stg_block, .minBlockCount = lazy ? 0 : STG_MIN_BLOCKS};
             if (vmaFindMemoryTypeIndexForBufferInfo(c->vma, &bi, &aci, &type) == VK_SUCCESS) {
                 pi.memoryTypeIndex = type;
                 if (vmaCreatePool(c->vma, &pi, &stg_pool) != VK_SUCCESS) stg_pool = NULL;
             }
             rt_log("vk: staging pool %s (%u blocks of %llu MiB kept at start)", stg_pool ? "created" : "unavailable: default pool",
-                   (unsigned)pi.minBlockCount, (unsigned long long)(STG_BLOCK >> 20));
+                   (unsigned)pi.minBlockCount, (unsigned long long)(stg_block >> 20));
             __atomic_store_n(&stg_pool_tried, 1, __ATOMIC_RELEASE);
         }
         plat_rmutex_unlock(&cmd_lock);
     }
-    if (stg_pool && bi.size <= STG_BLOCK / 2) aci.pool = stg_pool;
+    if (stg_pool && bi.size <= stg_block / 2) aci.pool = stg_pool;
     VmaAllocationInfo info;
     VkBuffer b;
     VmaAllocation a;
-    VkResult r = vmaCreateBuffer(c->vma, &bi, &aci, &b, &a, &info);
+    VkResult r = staging_alloc(c->vma, &bi, aci, &b, &a, &info);
     if (r != VK_SUCCESS) rt_fatal("vk: staging buffer of %llu bytes failed (%d)", (unsigned long long)size, (int)r);
     *buf = b;
     if (alloc) *alloc = a;   // the caller destroys it (vmaDestroyBuffer) after vk_upload_flush(1)
@@ -3735,6 +3738,9 @@ void vk_mem_shutdown(void) {
     for (UgArena *a = ug_free, *next; a; a = next) next = a->next, vmaDestroyBuffer(c->vma, a->buf, a->alloc), free(a);
     ug_free = NULL, ug_nfree = 0, ug_bytes = 0;
     if (stg_pool) vmaDestroyPool(c->vma, stg_pool);   // after retire: no staging buffer is left in it
+    // vk_texture_shutdown queues VMA images. Only collect_locked above frees their allocations.
+    if (c->texture_pool) vmaDestroyPool(c->vma, c->texture_pool);
+    c->texture_pool = NULL;
     stg_pool = NULL;
     stg_pool_tried = 0;
     plat_rmutex_unlock(&cmd_lock);

@@ -69,11 +69,12 @@ def tool(name):
 
 
 def compile_one(src):
+    target = "vulkan1.2" if src.stem.startswith("rtao_") else TARGET
     with tempfile.TemporaryDirectory() as tmp:
         spv = Path(tmp) / 'out.spv'
-        subprocess.run([tool('glslc'), '-O', f'--target-env={TARGET}', '-fshader-stage=compute',
+        subprocess.run([tool('glslc'), '-O', f'--target-env={target}', '-fshader-stage=compute',
                         '-o', str(spv), str(src)], check=True)
-        subprocess.run([tool('spirv-val'), f'--target-env', TARGET, str(spv)], check=True)
+        subprocess.run([tool('spirv-val'), f'--target-env', target, str(spv)], check=True)
         data = spv.read_bytes()
     words = [int.from_bytes(data[i:i + 4], 'little') for i in range(0, len(data), 4)]
     header_path(src).write_text(header_of(src, words), encoding='utf-8', newline='\n')

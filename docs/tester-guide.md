@@ -100,6 +100,10 @@ Only set these when asked; each forces a fallback the build picks by itself on G
 
 Each switch makes the first launch translate every shader again.
 
-`XC2_VARYING_REPAIR=0` (`varying_repair = 0` in `xc2.ini`) turns off the cloud sea's interpolation repair on a GPU that
-supports it, so quad draws use the GPU's own interpolation again. Try it when quads or menus look wrong only on a GPU
-whose log says `cloud-sea interpolation repair on`. It needs no new shader translation.
+`XC2_VARYING_REPAIR=0` (`varying_repair = 0` in `xc2.ini`) turns off interpolation repair for quads and the
+opening cloud volumes. Try it when clouds or menus look wrong on a GPU whose log says
+`cloud-sea interpolation repair on`. It needs no new shader translation.
+
+To check the opening clouds, compare the title screen at 1280×720 with the default setting and with the repair
+off. Look below the button prompt and along the edges of the moving clouds during the opening credits.
+With the repair on, the block pattern should disappear while the rain stays visible.
