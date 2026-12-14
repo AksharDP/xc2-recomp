@@ -768,7 +768,8 @@ NVN_API(nvnWindowAcquireTexture) {
     uint64_t at = idx < 4 ? o->avail[idx] : 0;
     if (at) {
         uint64_t p0 = perf_begin();
-        int precise = at > p0 && precise_acquire_enabled() && frame_menu_kind() == 0;
+        int title_up;
+        int precise = at > p0 && precise_acquire_enabled() && frame_menu_kind(&title_up) == 0;
         if (precise) precise_acquire_until(at);
         else sleep_until(at);
         if (rt_trace & RT_TRACE_PRESENT) {

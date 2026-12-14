@@ -1,5 +1,8 @@
 // Vulkan-internal header of the graphics layer. Host code only; the guest never sees it.
 #pragma once
+
+// Keep headroom reservations in step with the VMA allocator on large heaps.
+#define VK_COMPACT_BLOCK_BYTES (16ull << 20)
 #include <vulkan/vulkan.h>
 #include <stdint.h>
 #pragma clang diagnostic push
