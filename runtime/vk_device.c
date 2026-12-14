@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "cfg.h"
+#include "block_mib.h"
 #include "host.h"
 #include "vk.h"
 #include "vk_block.h"
@@ -502,6 +503,7 @@ static int create_device(void) {
                                  .pDeviceMemoryCallbacks = vk_headroom_callbacks()};
     if ((r = vmaCreateAllocator(&ai, &g_vk.vma)) != VK_SUCCESS) { rt_log("vk: vmaCreateAllocator failed (%d)", (int)r); return 0; }
     vram_limit();
+    g_vk.texture_block = (VkDeviceSize)block_mib(cfg_get("XC2_TEX_BLOCK_MIB")) << 20;
 
     VkSemaphoreTypeCreateInfo st = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
                                     .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE, .initialValue = 0};

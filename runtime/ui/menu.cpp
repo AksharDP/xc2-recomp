@@ -873,6 +873,7 @@ static void tab_advanced(float scale) {
                                    UI_MENU_MEMORY_VERIFY};
     opt_choice("XC2_MEMORY", UI_MENU_MEMORY, mem, 4, UI_MENU_MEMORY_DESC);
     opt_toggle("XC2_TEX_ALIAS", UI_MENU_TEX_ALIAS, UI_MENU_TEX_ALIAS_DESC);
+    opt_block_mib("XC2_TEX_BLOCK_MIB", UI_MENU_TEX_BLOCK, UI_MENU_TEX_BLOCK_DESC);
     opt_toggle("XC2_LOW_TEXTURE_CACHE", UI_MENU_LOW_TEXTURE_CACHE, UI_MENU_LOW_TEXTURE_CACHE_DESC);
     opt_block_mib("XC2_VMA_BLOCK_MIB", UI_MENU_VMA_BLOCK, UI_MENU_VMA_BLOCK_DESC);
 
