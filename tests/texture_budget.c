@@ -8,6 +8,8 @@ static uint64_t usage, capacity;
 static unsigned queries, invalidated, retired, allocation_queries;
 static int mib, compact, low;
 unsigned rt_trace;
+static uint64_t clock_ns;
+uint64_t plat_now_ns(void) { assert(rt_trace & RT_TRACE_PERF); return clock_ns; }
 
 VkCtx *vk_ctx(void) { return &context; }
 int cfg_int(const char *key) { assert(!strcmp(key, "XC2_TEX_RELEASED_MIB")); return mib; }
@@ -95,8 +97,38 @@ int main(void) {
     assert(!released_cpu_backed_bytes(&context, rel_tail));
     rel_tail->gpu_dirty = 0;
     usage += 4097;
+    rt_trace = RT_TRACE_PERF;
     sweep_budget(90);
     assert(retired == 2 && nreleased == 38);
+    assert(evicted == 2 && replaced == 0);
+    report_evictions();
+    assert(!evicted);
+    TexKey key = {.addr = 7 * 4096};
+    clock_ns = 9999999999ull;
+    trace_eviction(&key, 0);
+    trace_eviction(&key, 0);
+    assert(recreated_soon == 1 && !recreated_later);
+    key.addr = 8 * 4096;
+    clock_ns++;
+    trace_eviction(&key, 0);
+    assert(recreated_soon == 1 && recreated_later == 1);
+    report_evictions();
+    assert(!recreated_soon && !recreated_later);
+    TexKey other = key;
+    size_t slots = sizeof evictions / sizeof *evictions;
+    uint64_t bucket = nvn_hm_hash(&key, sizeof key) % slots;
+    do {
+        other.addr += 4096;
+        assert(other.addr < (1ull << 32));
+    } while (nvn_hm_hash(&other, sizeof other) % slots != bucket);
+    trace_eviction(&key, 1);
+    trace_eviction(&other, 1);
+    trace_eviction(&key, 0);
+    assert(replaced == 1 && !recreated_soon);
+    trace_eviction(&other, 0);
+    assert(recreated_soon == 1);
+    report_evictions();
+    rt_trace = 0;
     add(41);
     usage = capacity;
     sweep_budget(90);

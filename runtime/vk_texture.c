@@ -547,6 +547,35 @@ static uint64_t released_cpu_backed_bytes(VkCtx *c, Tex *e) {
     return e->alloc_bytes;
 }
 
+// Trace only. Keep bounded fingerprints under tex_lock, never pointers to retired
+// images. A slot replacement can hide a later recreation, so report it too.
+typedef struct { uint64_t hash, ns; } Eviction;
+static Eviction evictions[4096];
+static unsigned evicted, replaced, recreated_soon, recreated_later;
+
+static void trace_eviction(const TexKey *key, int dropping) {
+    if (!(rt_trace & RT_TRACE_PERF)) return;
+    uint64_t hash = nvn_hm_hash(key, sizeof *key);
+    if (!hash) return;
+    Eviction *slot = &evictions[hash % (sizeof evictions / sizeof *evictions)];
+    if (dropping) {
+        evicted++;
+        if (slot->hash) replaced++;
+        *slot = (Eviction){hash, plat_now_ns()};
+    } else if (slot->hash == hash) {
+        if (plat_now_ns() - slot->ns < 10000000000ull) recreated_soon++;
+        else recreated_later++;
+        slot->hash = 0;
+    }
+}
+
+static void report_evictions(void) {
+    if (!evicted && !recreated_soon && !recreated_later) return;
+    rt_log("perf: texture evictions %u, recreated under 10s %u, later %u, displaced records %u",
+           evicted, recreated_soon, recreated_later, replaced);
+    evicted = replaced = recreated_soon = recreated_later = 0;
+}
+
 // Reclaim only released, reloadable images. The ordinary destruction path invalidates
 // cached views and defers GPU destruction until the last use has retired.
 static void trim_released(void) {
@@ -554,6 +583,7 @@ static void trim_released(void) {
     for (Tex *e = rel_head; e && dropped < RELEASED_SWEEP_LIMIT;) {
         Tex *next = e->rel_next;
         if (reloadable(e)) {
+            trace_eviction(&e->key, 1);
             destroy_tex(e);
             ++dropped;
         }
@@ -584,6 +614,7 @@ static void sweep_budget(unsigned percent) {
         uint64_t size = released_cpu_backed_bytes(c, e);
         if (size && e->alloc_local) {
             retired += size;
+            trace_eviction(&e->key, 1);
             destroy_tex(e);
             dropped++;
         }
@@ -622,6 +653,7 @@ static void sweep_released(void) {
         Tex *next = e->rel_next;
         uint64_t size = released_cpu_backed_bytes(c, e);
         if (size) {
+            trace_eviction(&e->key, 1);
             destroy_tex(e);
             bytes -= size;
             dropped++;
@@ -1308,6 +1340,7 @@ static Tex *entry_of(const tex_t *t) {
             rt_log("vk: texture aliases: %s", tex_alias ? "a new image takes the live image's content" : "a new image starts empty");
         }
         if (!(e = create_tex(t, &k, tex_alias))) return NULL;
+        trace_eviction(&k, 0);
         perf_count(PERF_CNT_TEX_NEW);
         // released entries of another descriptor at this address are replaced by the new one; a live one holding
         // GPU-written content is the alias source, preferring the one that differs only in swizzle (same_but_swizzle)
@@ -1638,6 +1671,11 @@ void vk_texture_new_submit(void) {
     if (!++submit_epoch) submit_epoch = 1;
     static uint64_t log_at;
     uint64_t f = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) / 60;
+    static uint64_t eviction_log_at;
+    if ((rt_trace & RT_TRACE_PERF) && f != eviction_log_at) {
+        eviction_log_at = f;
+        report_evictions();
+    }
     if ((rt_trace & RT_TRACE_PERF) && f != log_at && tex_alias > 0) {
         log_at = f;
         rt_log("perf: frame %llu: texture aliases: content copied %llu, filled from storage %llu, left uninitialised %llu, "
@@ -2421,6 +2459,10 @@ void vk_texture_shutdown(void) {
     free(tslots), free(sslots);
     tslots = NULL, sslots = NULL, ntslots = nsslots = 0, nreleased = 0;
     rel_head = rel_tail = NULL;
+    if (rt_trace & RT_TRACE_PERF) {
+        report_evictions();
+        memset(evictions, 0, sizeof evictions);
+    }
     if (sinfo) memset(sinfo, 0, sizeof *sinfo << 20);   // no slot is registered: tokens 0
     unlock();
 }

@@ -45,6 +45,9 @@ jobs:
           clang -Iruntime -I"$VMA_INCLUDE_DIR" -I"$VULKAN_INCLUDE_DIR" -O1 -ffunction-sections -fdata-sections \
             -Wl,--gc-sections tests/texture_budget.c -lm -o "$RUNNER_TEMP/texture-budget"
           timeout 15 "$RUNNER_TEMP/texture-budget"
+          clang -Iruntime -I"$VMA_INCLUDE_DIR" -I"$VULKAN_INCLUDE_DIR" -O1 -ffunction-sections -fdata-sections \
+            -Wl,--gc-sections tests/texture_pressure.c -lm -o "$RUNNER_TEMP/texture-pressure"
+          timeout 15 "$RUNNER_TEMP/texture-pressure"
       - name: Check bounded CPU snapshot reuse without a GPU or game files
         env:
           CC: clang
