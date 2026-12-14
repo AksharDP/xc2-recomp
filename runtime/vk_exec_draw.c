@@ -24,6 +24,7 @@
 
 #include "cfg.h"
 #include "host.h"
+#include "memory_pressure.h"
 #include "nvn_api.h"
 #include "nvn_hmap.h"
 #include "vk.h"
@@ -236,6 +237,52 @@ static CbRes *cb_res(VkExec *ex) {
     return cur;
 }
 
+// Only cb_done returns chunks here. Detach the completed blocks before calling
+// the allocator so the completion thread can continue to return other chunks.
+static void release_spare_chunks(VmaAllocator vma) {
+    Chunk spare[SPARE_CHUNKS];
+    plat_mutex_lock(&spare_lock);
+    int count = nspare_chunk;
+    memcpy(spare, spare_chunk, count * sizeof *spare);
+    nspare_chunk = 0;
+    plat_mutex_unlock(&spare_lock);
+    for (int i = 0; i < count; i++) vmaDestroyBuffer(vma, spare[i].buf, spare[i].alloc);
+}
+
+static void acquire_chunk(Chunk *c, uint64_t n) {
+    for (unsigned attempt = 0; ; attempt++) {
+        if (n == CHUNK_BYTES) {
+            plat_mutex_lock(&spare_lock);
+            int reused = nspare_chunk != 0;
+            if (reused) *c = spare_chunk[--nspare_chunk];
+            plat_mutex_unlock(&spare_lock);
+            if (reused) {
+                c->used = 0;
+                return;
+            }
+        }
+        VmaAllocator vma = vk_ctx()->vma;
+        VkResult res = vk_try_host_buffer(vma, n,
+                VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
+                VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                "transient buffer", &c->buf, &c->alloc, &c->map);
+        if (res == VK_SUCCESS) {
+            c->size = n;
+            c->used = 0;
+            return;
+        }
+        if ((res != VK_ERROR_OUT_OF_DEVICE_MEMORY && res != VK_ERROR_OUT_OF_HOST_MEMORY) || attempt == 3)
+            rt_fatal("vk: transient buffer of %llu bytes failed (%d)", (unsigned long long)n, (int)res);
+        if (!attempt) mem_request_trim();
+        else plat_sleep_ms(1);
+        // Replay can hold the upload lock. Poll completed work here without
+        // submitting the open batch or waiting for the current recording.
+        vk_mem_collect();
+        if (n > CHUNK_BYTES) release_spare_chunks(vma);
+    }
+}
+
 static uint8_t *scratch(VkExec *ex, uint64_t size, VkBuffer *buf, VkDeviceSize *off) {
     CbRes *r = cb_res(ex);
     size = (size + 255) & ~255ull;
@@ -243,28 +290,7 @@ static uint8_t *scratch(VkExec *ex, uint64_t size, VkBuffer *buf, VkDeviceSize *
     if (!c || c->used + size > c->size) {
         if (r->nchunks == r->cchunks) r->chunks = grow(r->chunks, &r->cchunks, sizeof *r->chunks);
         c = &r->chunks[r->nchunks];
-        uint64_t n = size > CHUNK_BYTES ? size : CHUNK_BYTES;
-        int reused = 0;
-        if (n == CHUNK_BYTES) {
-            plat_mutex_lock(&spare_lock);
-            if (nspare_chunk) *c = spare_chunk[--nspare_chunk], reused = 1;
-            plat_mutex_unlock(&spare_lock);
-        }
-        if (reused) {
-            c->used = 0;
-            r->nchunks++;
-            *buf = c->buf;
-            *off = 0;
-            c->used = size;
-            return c->map;
-        }
-        // CPU writes go straight into these chunks without flushes, so they live in host-coherent memory.
-        c->map = vk_host_buffer(vk_ctx()->vma, n,
-                                VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-                                    VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
-                                    VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                                "transient buffer", &c->buf, &c->alloc);
-        c->size = n, c->used = 0;
+        acquire_chunk(c, size > CHUNK_BYTES ? size : CHUNK_BYTES);
         r->nchunks++;
     }
     *buf = c->buf;

@@ -44,3 +44,8 @@ jobs:
           CC: clang
           XC2_TEST_REQUIRE_DEPS: "1"
         run: python tests/present_modes_test.py
+      - name: Check large-heap block sizing and headroom recovery without a GPU
+        run: |
+          clang -Iruntime -I"$VMA_INCLUDE_DIR" -I"$VULKAN_INCLUDE_DIR" -O1 -ffunction-sections -fdata-sections \
+            -Wl,--gc-sections tests/headroom_pressure.c -lm -o "$RUNNER_TEMP/headroom-pressure"
+          timeout 15 "$RUNNER_TEMP/headroom-pressure"
