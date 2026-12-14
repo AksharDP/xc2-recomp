@@ -221,11 +221,29 @@ static uint64_t ncopies, copy_bytes, copies_made, nsubmits;
 static copy_prefix **zombies;
 static uint32_t nzombies, cap_zombies;
 
+// copy_lock held. Never sleep or wait for replay to advance while growing an index.
+static void *copy_resize(void *old, uint32_t count, size_t stride) {
+    if (!count || stride > SIZE_MAX / count) rt_fatal("nvn: recording index capacity overflow");
+    void *p = realloc(old, count * stride);
+    if (!p) {
+        release_cached_copies();
+        p = realloc(old, count * stride);
+        if (!p) rt_fatal("nvn: out of memory (recording index)");
+    }
+    return p;
+}
+
+static void copy_reserve_entry(nvn_hmap *map) {
+    if (nvn_hm_reserve_one(map)) return;
+    release_cached_copies();
+    if (!nvn_hm_reserve_one(map)) rt_fatal("nvn: out of memory (recording map)");
+}
+
 static void zombie_add(copy_prefix *pf) {   // copy_lock held
     if (nzombies == cap_zombies) {
-        cap_zombies = cap_zombies ? cap_zombies * 2 : 64;
-        zombies = realloc(zombies, sizeof *zombies * cap_zombies);
-        if (!zombies) rt_fatal("nvn: out of memory (released recording copies)");
+        uint32_t cap = cap_zombies ? cap_zombies * 2 : 64;
+        zombies = copy_resize(zombies, cap, sizeof *zombies);
+        cap_zombies = cap;
     }
     zombies[nzombies++] = pf;
 }
@@ -470,15 +488,17 @@ static void copy_add(uintptr_t lo, uintptr_t hi, uint8_t *copy) {
     plat_mutex_lock(&copy_lock);
     pf->made_at = nsubmits;
     copy_bucket *b = nvn_hm_get(&copy_pages, &page);
+    copy_reserve_entry(&copy_live);
     if (!b) {
-        b = calloc(1, sizeof *b);
-        if (!b) rt_fatal("nvn: command copy index");
+        copy_reserve_entry(&copy_pages);
+        b = copy_resize(NULL, 1, sizeof *b);
+        *b = (copy_bucket){0};
         nvn_hm_put(&copy_pages, &page, b);
     }
     if (b->n == b->cap) {
-        b->cap = b->cap ? b->cap * 2 : 8;
-        b->v = realloc(b->v, b->cap * sizeof *b->v);
-        if (!b->v) rt_fatal("nvn: command copy index");
+        uint32_t cap = b->cap ? b->cap * 2 : 8;
+        b->v = copy_resize(b->v, cap, sizeof *b->v);
+        b->cap = cap;
     }
     b->v[b->n++] = (cmd_copy){lo, hi, copy};
     nvn_hm_put(&copy_live, &handle, pf);
