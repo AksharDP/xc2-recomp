@@ -19,6 +19,10 @@ SOURCE = r'''
 #include "nvn_api.h"
 #include "platform/platform.h"
 unsigned rt_trace;
+uint32_t mem_trim_pending;
+int kern_core_away(void) { abort(); }
+void kern_core_back(int *away) { (void)away; abort(); }
+void plat_sleep_ms(uint32_t ms) { (void)ms; abort(); }
 GfxStats gfx_counters;
 void nvn_called(uint8_t *seen, const char *name) { (void)seen; (void)name; }
 const char *cfg_get(const char *name) { (void)name; return NULL; }
