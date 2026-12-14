@@ -1,0 +1,105 @@
+// Run the released-list policy with controlled Vulkan budget and allocation data.
+#include <assert.h>
+#include <stdio.h>
+#include "../runtime/vk_texture.c"
+
+static VkCtx context;
+static uint64_t usage, capacity;
+static unsigned queries, invalidated, retired;
+static int mib, compact, low;
+unsigned rt_trace;
+
+VkCtx *vk_ctx(void) { return &context; }
+int cfg_int(const char *key) { assert(!strcmp(key, "XC2_TEX_RELEASED_MIB")); return mib; }
+int cfg_bool(const char *key) { assert(!strcmp(key, "XC2_LOW_TEXTURE_CACHE")); return low; }
+int cfg_compact(void) { return compact; }
+void rt_log(const char *fmt, ...) { (void)fmt; }
+void plat_mutex_lock(PlatMutex *m) { (void)m; abort(); }
+void plat_mutex_unlock(PlatMutex *m) { (void)m; abort(); }
+int vk_mem_vram(uint64_t *used, uint64_t *budget, int *exact) {
+    ++queries;
+    *used = usage;
+    *budget = capacity;
+    *exact = 1;
+    return capacity != 0;
+}
+void vmaGetAllocationInfo(VmaAllocator vma, VmaAllocation a, VmaAllocationInfo *info) {
+    (void)vma;
+    info->memoryType = (uintptr_t)a == 6 ? 1 : 0;
+    info->size = 4096;
+}
+void vk_exec_image_gone(VkImage image) {
+    assert((uintptr_t)image == 7 + invalidated++);
+}
+void vk_defer_image(VkImage image, VmaAllocation a) {
+    assert((uintptr_t)image == 7 + retired++ && a);
+}
+static void add(uintptr_t i) {
+    Tex *e = calloc(1, sizeof *e);
+    assert(e);
+    e->key.addr = 4096 * i;
+    e->pub.image = (VkImage)i;
+    e->released = 1;
+    e->alloc = i == 1 ? NULL : (VmaAllocation)i;
+    e->pub.mirrored = i != 2;
+    e->pub.gpu_owned = i == 3;
+    e->gpu_dirty = i == 4;
+    e->wr_fence = i == 5;
+    rel_append(e);
+    ++nreleased;
+    nvn_hm_put(&by_key, &e->key, e);
+    nvn_hm_put(&by_addr, &e->key.addr, e);
+}
+
+int main(void) {
+    assert(released_target() == 0);
+    low = 1;
+    assert(released_target() == 64ull << 20);
+    compact = 1;
+    assert(released_target() == 1ull << 20);
+    mib = 256;
+    assert(released_target() == 256ull << 20);
+    mib = 65537;
+    assert(released_target() == 1ull << 20);
+
+    context.mem_props.memoryTypes[1].heapIndex = 1;
+    context.mem_props.memoryHeaps[0].flags = VK_MEMORY_HEAP_DEVICE_LOCAL_BIT;
+    submit_epoch = 8;
+    for (uintptr_t i = 1; i <= 40; ++i) add(i);
+    sweep_budget(90);
+    submit_epoch = 15;
+    sweep_budget(90);
+    submit_epoch = 16;
+    sweep_budget(0);
+    sweep_budget(101);
+    assert(!queries);
+    sweep_budget(90);
+    capacity = 10000000;
+    usage = 9000000;
+    sweep_budget(90);
+    assert(queries == 2 && !retired);
+    usage += 4097;
+    sweep_budget(90);
+    assert(retired == 2 && nreleased == 38);
+    add(41);
+    usage = capacity;
+    sweep_budget(90);
+    assert(retired == 34 && nreleased == 7);
+    sweep_budget(90);
+    assert(retired == 34);
+    submit_epoch += 8;
+    sweep_budget(90);
+    assert(retired == 35 && invalidated == retired && nreleased == 6);
+    assert(by_key.n == 6 && by_addr.n == 6);
+    while (rel_head) {
+        Tex *e = rel_head;
+        assert((uintptr_t)e->pub.image <= 6);
+        rel_unlink(e);
+        free(e);
+    }
+    free(by_key.keys);
+    free(by_key.vals);
+    free(by_addr.keys);
+    free(by_addr.vals);
+    puts("texture budget: targets, cadence, thresholds, age, protected entries and bounded eviction passed");
+}

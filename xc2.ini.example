@@ -81,6 +81,13 @@
 # tex_alias = 1
 # Trim released textures backed by CPU memory toward 64 MiB. Reusing evicted textures requires reuploading them.
 # low_texture_cache = 0
+# Optional target for released CPU-backed textures in MiB (1..65536). Zero keeps the profile's policy.
+# A positive target overrides low_texture_cache. Restart after changing either setting below.
+# tex_released_mib = 0
+# Above this percentage of the device-local memory budget, retire up to 32 older reloadable
+# textures every eight submissions. Try 90 on memory-constrained GPUs. Zero disables this check.
+# Drivers without budget reporting use allocator block sizes against local heap capacity.
+# tex_vram_pressure = 0
 # Submissions a 2 MiB guest-memory region must go without writes before the runtime marks it read-only, so the
 # write-watch queries skip it until it is written again; 0 turns this off. On an Iris Xe at 720p, one scene, 0 raised
 # the 1 % low from about 20 to 25 fps at the same average. Read at launch.

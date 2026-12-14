@@ -48,6 +48,7 @@ typedef struct Tex {
     uint32_t lwgen[16];           // per-level page generation of the last upload (see level_mask)
     uint32_t checked;             // submit_epoch of the last check from a draw binding
     int uploaded, released;
+    uint32_t released_at;         // submit_epoch when the entry joined the released list
     uint32_t n_up;                // uploads of this entry (vk_texture_debug)
     int last_ch;                  // last vk_mem_changed result of make_fresh: 1 written, 0 clean, -1 not tracked
     struct Tex *next_at;          // other entries at the same storage address
@@ -482,6 +483,7 @@ static void own_remove(Tex *e) {
 }
 
 static void rel_append(Tex *e) {
+    e->released_at = submit_epoch;
     e->rel_next = NULL;
     e->rel_prev = rel_tail;
     if (rel_tail) rel_tail->rel_next = e;
@@ -550,13 +552,56 @@ static void trim_released(void) {
     }
 }
 
+#define PRESSURE_INTERVAL 8
+
+// Like trim_released, called at a submit boundary with tex_lock held. A texture
+// often comes back within a few submits. Give it a full interval before eviction.
+static void sweep_budget(unsigned percent) {
+    if (!percent || percent > 100 || submit_epoch % PRESSURE_INTERVAL || !rel_head ||
+        submit_epoch - rel_head->released_at < PRESSURE_INTERVAL) return;
+    uint64_t used, budget;
+    int exact;
+    if (!vk_mem_vram(&used, &budget, &exact) || !budget) return;
+    uint64_t limit = budget / 100 * percent + budget % 100 * percent / 100;
+    if (used <= limit) return;
+
+    VkCtx *c = vk_ctx();
+    if (!c) return;
+    unsigned dropped = 0;
+    uint64_t retired = 0;
+    for (Tex *e = rel_head; e && dropped < RELEASED_SWEEP_LIMIT && retired < used - limit;) {
+        if (submit_epoch - e->released_at < PRESSURE_INTERVAL) break;
+        Tex *next = e->rel_next;
+        if (reloadable(e)) {
+            VmaAllocationInfo ai;
+            vmaGetAllocationInfo(c->vma, e->alloc, &ai);
+            uint32_t heap = c->mem_props.memoryTypes[ai.memoryType].heapIndex;
+            if (c->mem_props.memoryHeaps[heap].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
+                retired += ai.size;
+                destroy_tex(e);
+                dropped++;
+            }
+        }
+        e = next;
+    }
+    if (dropped && (rt_trace & RT_TRACE_PERF))
+        rt_log("perf: texture pressure: %.1f/%.1f MiB (%s), retired %u images (%.1f MiB deferred)",
+               used / 1048576.0, budget / 1048576.0, exact ? "driver" : "allocator", dropped, retired / 1048576.0);
+}
+
+static uint64_t released_target(void) {
+    int mib = cfg_int("XC2_TEX_RELEASED_MIB");
+    if (mib > 0 && mib <= 65536) return (uint64_t)mib << 20;
+    if (!cfg_bool("XC2_LOW_TEXTURE_CACHE")) return 0;
+    return cfg_compact() ? (1ull << 20) : RELEASED_LOW_MEMORY_BYTES;
+}
+
 static void sweep_released(void) {
     while (nreleased > RELEASED_MAX && rel_head) destroy_tex(rel_head);
 
-    static int low_memory = -1;
-    // cfg_bool, as the menu's toggle reads it: any value but 0 turns it on (default 0, runtime/cfg.c)
-    if (low_memory < 0) low_memory = cfg_bool("XC2_LOW_TEXTURE_CACHE");
-    if (!low_memory) return;
+    static uint64_t target = UINT64_MAX;
+    if (target == UINT64_MAX) target = released_target();
+    if (!target) return;
 
     // Leave recently released images available for immediate reuse. Check periodically
     // and limit each sweep so a burst of releases cannot destroy the cache in one call.
@@ -568,7 +613,6 @@ static void sweep_released(void) {
         bytes += released_cpu_backed_bytes(c, e);
 
     unsigned dropped = 0;
-    uint64_t target = cfg_compact() ? (1ull << 20) : RELEASED_LOW_MEMORY_BYTES;
     for (Tex *e = rel_head; e && bytes > target && dropped < RELEASED_SWEEP_LIMIT;) {
         Tex *next = e->rel_next;
         uint64_t size = released_cpu_backed_bytes(c, e);
@@ -1579,7 +1623,13 @@ uint32_t vk_texture_epoch(void) { return __atomic_load_n(&submit_epoch, __ATOMIC
 
 void vk_texture_new_submit(void) {
     lock();
+    static int pressure = -1;
+    if (pressure < 0) {
+        int value = cfg_int("XC2_TEX_VRAM_PRESSURE");
+        pressure = value > 0 && value <= 100 ? value : 0;
+    }
     if (mem_take_trim(TRIM_TEXTURES)) trim_released();
+    else if (pressure) sweep_budget((unsigned)pressure);
     if (!++submit_epoch) submit_epoch = 1;
     static uint64_t log_at;
     uint64_t f = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) / 60;
