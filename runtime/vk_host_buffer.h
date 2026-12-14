@@ -10,3 +10,8 @@
 // naming `what`, when the allocation fails or the memory the allocator chose is not host-visible and host-coherent.
 void *vk_host_buffer(VmaAllocator vma, VkDeviceSize size, VkBufferUsageFlags usage, const char *what, VkBuffer *buf,
                      VmaAllocation *alloc);
+
+// Returns allocation errors to callers that can reclaim memory. Only use the
+// outputs on success. Invalid mappings still fail the same coherence checks.
+VkResult vk_try_host_buffer(VmaAllocator vma, VkDeviceSize size, VkBufferUsageFlags usage, const char *what,
+                            VkBuffer *buf, VmaAllocation *alloc, uint8_t **map);

@@ -31,6 +31,10 @@ typedef struct VkCtx {
     VkQueue xfer_queue;                     // equals gfx_queue when xfer_shared
     int xfer_shared;                        // 1: no separate queue; serialise with gfx_queue
     VmaAllocator vma;
+    VkDeviceSize vma_block;                // preferred large-heap block in bytes, zero for VMA's default
+    VmaPool texture_pool;                   // owned optimal images only, created under tex_lock
+    VkDeviceSize texture_block;
+    uint32_t texture_type;
     VkSemaphore timeline;                   // one timeline semaphore; values are issued by vk_sync.c
     VkDebugUtilsMessengerEXT messenger;
     volatile int32_t validation_errors;        // errors seen by the messenger (XC2_VK_VALIDATION=1)
@@ -73,6 +77,7 @@ int vk_caps_gpl(const VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT *f,
                 const VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT *p);
 void vk_caps_init(VkCtx *c);                          // after it: pretend limits, fallbacks, the boot report
 
+unsigned vk_ray_effects(void);
 VkCtx *vk_ctx(void);                        // NULL until vk_init() succeeded
 int vk_init(void);                          // idempotent; 1 on success, 0 on failure (reason logged with rt_log)
 void vk_shutdown(void);
@@ -315,6 +320,7 @@ int vk_mem_vram(uint64_t *used, uint64_t *budget, int *exact);
 // block of each memory type in use ahead of the render thread.
 const VmaDeviceMemoryCallbacks *vk_headroom_callbacks(void);
 void vk_headroom_start(void);
+void vk_headroom_try_release(const VkCtx *c);   // after mem_request_trim, before retrying an allocation
 void vk_headroom_stop(void);   // before vmaDestroyAllocator
 int vk_mem_resolve(uint64_t addr, uint64_t size, VkMemSpan *out);   // 1 when all of [addr, addr+size) is backed
 extern volatile int vk_capture_on;                       // XC2_CAPTURE: the measured frame is being replayed (vk_capture.c)

@@ -23,3 +23,8 @@ jobs:
           CC: clang
           XC2_TEST_REQUIRE_DEPS: "1"
         run: python tests/memory_diff_test.py
+      - name: Check command recording allocation recovery
+        run: |
+          clang -Iruntime -O1 -ffunction-sections -fdata-sections -Wl,--gc-sections \
+            tests/recording_pressure.c -lm -o "$RUNNER_TEMP/recording-pressure"
+          timeout 15 "$RUNNER_TEMP/recording-pressure"

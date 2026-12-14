@@ -3,8 +3,7 @@
 #include <string.h>
 #include "../runtime/vk_headroom.c"
 static int allocs, frees, new_block = 1, fail;
-static int compact;
-int cfg_compact(void) { return compact; }
+static VkDeviceSize expected_block = 256ull << 20;
 static uint64_t gpu_budget = 8ull << 30, gpu_usage;
 void rt_log(const char *fmt, ...) { (void)fmt; }
 void vmaGetHeapBudgets(VmaAllocator a, VmaBudget *b) {
@@ -15,7 +14,7 @@ void vmaGetHeapBudgets(VmaAllocator a, VmaBudget *b) {
 VkResult vmaAllocateMemory(VmaAllocator a, const VkMemoryRequirements *r,
                            const VmaAllocationCreateInfo *i, VmaAllocation *out, VmaAllocationInfo *info) {
     (void)a; (void)i; (void)info;
-    if (r->size != (compact ? VK_COMPACT_BLOCK_BYTES / 2 : 128ull << 20) ||
+    if (r->size != expected_block / 2 ||
         r->memoryTypeBits != 1 || r->alignment != 256) return VK_ERROR_UNKNOWN;
     allocs++;
     if (fail) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
@@ -45,12 +44,17 @@ int main(void) {
     CHECK(!top_up(&c,0,0,16384));
     CHECK(allocs==3);
     gpu_usage=0;
-    compact=1;
+    c.vma_block = expected_block = VK_COMPACT_BLOCK_BYTES;
     fail=0;
     new_block=1;
     CHECK(top_up(&c,0,2000,4096)==VK_COMPACT_BLOCK_BYTES);
     CHECK(allocs==4 && H.anchor[0]);
     CHECK(!top_up(&c,0,3072,4096));
     CHECK(allocs==4 && frees==4 && !H.anchor[0]);
+    c.vma_block = expected_block = 73ull << 20;
+    CHECK(top_up(&c,0,2000,4096)==expected_block);
+    CHECK(allocs==5 && H.anchor[0]);
+    drop_anchor(&c,0);
+    CHECK(frees==5 && !H.anchor[0]);
     return 0;
 }

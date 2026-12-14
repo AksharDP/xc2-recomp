@@ -14,6 +14,7 @@
 #include "imgui_internal.h"   // SetKeyOwner, SetFocusID, NavCursorVisible
 
 #include "ui/option_rows.h"
+#include "block_mib.h"
 
 extern "C" {
 #include "cfg.h"
@@ -410,12 +411,8 @@ bool opt_choice(const char *key, UiTextId label, const UiTextId *names, int n, U
     return opt_choice_list(key, label, values, shown, n, desc, -1, note);
 }
 
-bool opt_slider(const char *key, UiTextId label, float lo, float hi, UiTextId desc, float step, const char *fmt,
-                const char *note, const char *fallback) {
-    const char *set = cfg_get(key);
-    const char *src = fallback && !(set && *set) ? fallback : key;   // unset: show the value in effect, the fallback's
-    const CfgMeta *m = cfg_meta(src);
-    double v = cfg_double(src), def = m ? strtod(m->def, NULL) : lo;
+static bool slider_row(const char *key, UiTextId label, float lo, float hi, UiTextId desc, float step, const char *fmt,
+                       const char *note, double v, double def) {
     char shown[48];
     snprintf(shown, sizeof shown, fmt, v);
     RowView rv = {shown, fabs(v - def) < step * 0.01, true, note};
@@ -431,6 +428,18 @@ bool opt_slider(const char *key, UiTextId label, float lo, float hi, UiTextId de
     else snprintf(out, sizeof out, "%g", round(n / step) * step);
     apply(key, out);
     return true;
+}
+
+bool opt_slider(const char *key, UiTextId label, float lo, float hi, UiTextId desc, float step, const char *fmt,
+                const char *note, const char *fallback) {
+    const char *set = cfg_get(key);
+    const char *src = fallback && !(set && *set) ? fallback : key;
+    const CfgMeta *m = cfg_meta(src);
+    return slider_row(key, label, lo, hi, desc, step, fmt, note, cfg_double(src), m ? strtod(m->def, NULL) : lo);
+}
+
+bool opt_block_mib(const char *key, UiTextId label, UiTextId desc) {
+    return slider_row(key, label, 0, 1024, desc, 16, "%.0f MiB", nullptr, block_mib(cfg_get(key)), 0);
 }
 
 // ---- binding rows (the remapping rows of the Controls tab): a label and three cells, each its own nav item
