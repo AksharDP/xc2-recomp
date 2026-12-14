@@ -23,6 +23,7 @@ extern "C" {
 #include "fsr_state.h"
 #include "host.h"
 #include "platform/platform.h"
+#include "ui/menu.h"
 void vk_queue_lock(void);
 void vk_queue_unlock(void);
 }
@@ -61,8 +62,8 @@ VkResult vk_sl_get_swapchain_images(VkDevice dev, VkSwapchainKHR sc, uint32_t *c
 VkResult vk_sl_acquire_next_image(VkDevice dev, VkSwapchainKHR sc, uint64_t timeout, VkSemaphore sem, VkFence fence, uint32_t *idx) {
     return vkAcquireNextImageKHR(dev, sc, timeout, sem, fence, idx);
 }
-VkResult vk_sl_queue_present(VkQueue queue, const VkPresentInfoKHR *pi, uint64_t frame_id) {
-    (void)frame_id; return vkQueuePresentKHR(queue, pi);
+VkResult vk_sl_queue_present(VkQueue queue, const VkPresentInfoKHR *pi, VkSlPresentFrame frame) {
+    (void)frame; return vkQueuePresentKHR(queue, pi);
 }
 int vk_sl_dlss_available(void) { return 0; }
 int vk_sl_dlssg_available(void) { return 0; }
@@ -72,6 +73,9 @@ int vk_sl_reflex_available(void) { return 0; }
 int vk_sl_dlss_wanted(void) { return 0; }
 int vk_sl_dlssg_wanted(void) { return 0; }
 int vk_sl_dlssg_active(void) { return 0; }
+int vk_sl_dlssg_parallel(void) { return 0; }
+int vk_sl_dlssg_pace_ready(void) { return 0; }
+void vk_sl_dlssg_before_write(VkImage depth) { (void)depth; }
 int vk_sl_dlssg_loaded(void) { return 0; }
 int vk_sl_reflex_wanted(void) { return 0; }
 int vk_sl_reflex_active(void) { return 0; }
@@ -132,11 +136,24 @@ struct HudlessImage {
     VkImageLayout layout;
 };
 
+struct DlssgInputWait {
+    VkQueue queue;
+    VkSlPresentFrame frame;
+    VkSemaphoreSubmitInfo wait;
+};
+
 struct SlState {
     HMODULE lib = nullptr;
     bool init_ok = false;
     bool bound_device = false;
     bool dlssg_loaded = false;
+    std::atomic<bool> parallel_requested{false};
+    bool parallel_active = false;
+    std::atomic<bool> pace_ready{false};
+    bool parallel_probe = false;
+    DlssgInputWait pending{};
+    VkSemaphore last_input_semaphore = VK_NULL_HANDLE;
+    uint64_t last_input_value = 0;
     std::atomic<bool> dlssg_on{false};
     std::atomic<bool> reflex_on{false};
 
@@ -226,8 +243,6 @@ struct SlState {
     // Cached DLSS log state (logged once per mode/preset/size change)
     sl::DLSSMode last_dlss_mode = sl::DLSSMode::eOff;
     sl::DLSSPreset last_dlss_preset = sl::DLSSPreset::eCount;
-    sl::DLSSPreset pending_dlss_preset = sl::DLSSPreset::eCount;
-    uint64_t pending_dlss_preset_ns = 0;
     uint32_t last_dlss_rw = 0, last_dlss_rh = 0, last_dlss_ow = 0, last_dlss_oh = 0;
 
     // DLSS-G presented frame rate accumulator
@@ -271,6 +286,7 @@ static void fill_dlssg_options(sl::DLSSGOptions &opt, sl::DLSSGMode mode, int nu
                                bool retain_when_off = true) {
     opt = sl::DLSSGOptions{};
     opt.mode = mode;
+    if (S.parallel_requested) opt.queueParallelismMode = sl::DLSSGQueueParallelismMode::eBlockNoClientQueues;
     opt.numFramesToGenerate = (uint32_t)(num_gen < 1 ? 1 : num_gen);
     opt.flags = retain_when_off ? sl::DLSSGFlags::eRetainResourcesWhenOff : sl::DLSSGFlags{};
     if (dynamic_res && mode != sl::DLSSGMode::eOff && ow && oh) {
@@ -506,9 +522,9 @@ static void free_hudless_targets(void) {
 static constexpr VkImageUsageFlags hudless_usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                                                    VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
 
-static bool ensure_hudless_targets(uint32_t w, uint32_t h, VkFormat fmt) {
+static bool ensure_hudless_targets(uint32_t w, uint32_t h, VkFormat fmt, bool direct) {
     if (!S.device || !S.phys || !w || !h || fmt == VK_FORMAT_UNDEFINED) return false;
-    if (S.hudless[0].img && S.hudless[S.HUDLESS_RING - 1].img && S.hudless_w == w && S.hudless_h == h && S.hudless_fmt == fmt)
+    if (S.hudless_w == w && S.hudless_h == h && S.hudless_fmt == fmt && (direct || S.hudless[0].img))
         return true;
     if (S.hudless[0].img) {
         vk_queue_lock();
@@ -517,7 +533,7 @@ static bool ensure_hudless_targets(uint32_t w, uint32_t h, VkFormat fmt) {
         if (idle != VK_SUCCESS) return false;
     }
     free_hudless_targets();
-    for (int i = 0; i < (int)S.HUDLESS_RING; i++) {
+    for (int i = 0; !direct && i < (int)S.HUDLESS_RING; i++) {
         VkImageCreateInfo ii{};
         ii.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
         ii.imageType = VK_IMAGE_TYPE_2D;
@@ -574,9 +590,9 @@ static sl::Resource make_sl_tex(VkImage img, VkImageView view, VkImageLayout lay
     return r;
 }
 
-static void barrier_layout(VkCommandBuffer cb, VkImage img, VkImageLayout oldL, VkImageLayout newL,
-                           VkPipelineStageFlags2 srcStage, VkAccessFlags2 srcAccess,
-                           VkPipelineStageFlags2 dstStage, VkAccessFlags2 dstAccess) {
+static VkImageMemoryBarrier2 image_barrier(VkImage img, VkImageLayout oldL, VkImageLayout newL,
+                                            VkPipelineStageFlags2 srcStage, VkAccessFlags2 srcAccess,
+                                            VkPipelineStageFlags2 dstStage, VkAccessFlags2 dstAccess) {
     VkImageMemoryBarrier2 b{};
     b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
     b.srcStageMask = srcStage;
@@ -589,11 +605,27 @@ static void barrier_layout(VkCommandBuffer cb, VkImage img, VkImageLayout oldL, 
     b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     b.image = img;
     b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    return b;
+}
+
+static void image_barriers(VkCommandBuffer cb, const VkImageMemoryBarrier2 *images, uint32_t count) {
     VkDependencyInfo dep{};
     dep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
-    dep.imageMemoryBarrierCount = 1;
-    dep.pImageMemoryBarriers = &b;
+    dep.imageMemoryBarrierCount = count;
+    dep.pImageMemoryBarriers = images;
     vkCmdPipelineBarrier2(cb, &dep);
+}
+
+static void barrier_layout(VkCommandBuffer cb, VkImage img, VkImageLayout oldL, VkImageLayout newL,
+                           VkPipelineStageFlags2 srcStage, VkAccessFlags2 srcAccess,
+                           VkPipelineStageFlags2 dstStage, VkAccessFlags2 dstAccess) {
+    auto barrier = image_barrier(img, oldL, newL, srcStage, srcAccess, dstStage, dstAccess);
+    image_barriers(cb, &barrier, 1);
+}
+
+static VkImageMemoryBarrier2 fg_input_barrier(VkImage image, VkImageLayout layout) {
+    return image_barrier(image, layout, layout, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
+                         VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT);
 }
 
 }   // namespace
@@ -691,7 +723,8 @@ int vk_sl_init(void) {
 void vk_sl_release_resources(void) {
     if (!S.init_ok) return;
     if (S.device) {
-        vk_sl_device_wait_idle(S.device);
+        VkResult idle = vk_sl_device_wait_idle(S.device);
+        if (idle != VK_SUCCESS) rt_fatal("vk: cannot release active Streamline resources (%d)", (int)idle);
         free_hudless_targets();
     }
     if (S.bound_device && S.pSlFreeResources) {
@@ -717,8 +750,6 @@ void vk_sl_shutdown(void) {
     S.dlssg_dynamic_avail = false;
     S.last_dlss_mode = sl::DLSSMode::eOff;
     S.last_dlss_preset = sl::DLSSPreset::eCount;
-    S.pending_dlss_preset = sl::DLSSPreset::eCount;
-    S.pending_dlss_preset_ns = 0;
     S.last_dlss_rw = S.last_dlss_rh = S.last_dlss_ow = S.last_dlss_oh = 0;
     S.presented_total.store(0, std::memory_order_relaxed);
     S.fps_t0 = 0;
@@ -811,9 +842,14 @@ void vk_sl_destroy_device(VkDevice dev, const VkAllocationCallbacks *alloc) {
     S.active_sc = VK_NULL_HANDLE;
 }
 
-VkResult vk_sl_device_wait_idle(VkDevice dev) {
+static VkResult device_idle(VkDevice dev) {
     if (S.init_ok && S.bound_device && S.pVkDeviceWaitIdle) return S.pVkDeviceWaitIdle(dev);
     return vkDeviceWaitIdle(dev);
+}
+
+VkResult vk_sl_device_wait_idle(VkDevice dev) {
+    vk_sl_dlssg_before_write(VK_NULL_HANDLE);
+    return device_idle(dev);
 }
 
 VkResult vk_sl_create_win32_surface(VkInstance inst, const void *sci_win32, const VkAllocationCallbacks *alloc, VkSurfaceKHR *surface) {
@@ -850,6 +886,13 @@ VkResult vk_sl_create_swapchain(VkDevice dev, const VkSwapchainCreateInfoKHR *ci
     if (want_dlssg && (!want || !S.pSlDLSSGSetOptions || !S.pSlDLSSGGetState))
         return VK_ERROR_FEATURE_NOT_PRESENT;
     S.dlssg_on = false;
+    const char *parallel = cfg_get("XC2_DLSS_FG_PARALLEL");
+    S.parallel_probe = want && parallel && !strcmp(parallel, "1");
+    S.pace_ready = false;
+    S.parallel_requested = false;
+    S.parallel_active = false;
+    S.last_input_semaphore = VK_NULL_HANDLE;
+    S.last_input_value = 0;
     S.last_dlssg_mode = sl::DLSSGMode::eOff;
     S.last_dlssg_gen = 0;
     S.last_dlssg_dyn = false;
@@ -880,6 +923,8 @@ void vk_sl_destroy_swapchain(VkDevice dev, VkSwapchainKHR sc, const VkAllocation
     if (sc && sc == S.active_sc) {
         S.active_sc = VK_NULL_HANDLE;
         S.dlssg_on = false;
+        S.pace_ready = false;
+        S.parallel_active = false;
         S.last_dlssg_mode = sl::DLSSGMode::eOff;
         S.last_dlssg_gen = 0;
         S.last_dlssg_dyn = false;
@@ -900,25 +945,98 @@ VkResult vk_sl_get_swapchain_images(VkDevice dev, VkSwapchainKHR sc, uint32_t *c
 }
 
 VkResult vk_sl_acquire_next_image(VkDevice dev, VkSwapchainKHR sc, uint64_t timeout, VkSemaphore sem, VkFence fence, uint32_t *idx) {
+    vk_sl_dlssg_before_write(VK_NULL_HANDLE);
     if (vk_sl_active() && S.pVkAcquireNextImageKHR) return S.pVkAcquireNextImageKHR(dev, sc, timeout, sem, fence, idx);
     return vkAcquireNextImageKHR(dev, sc, timeout, sem, fence, idx);
 }
 
-VkResult vk_sl_queue_present(VkQueue queue, const VkPresentInfoKHR *pi, uint64_t frame_id) {
+static void retire_dlssg_inputs(void) {
+    VkResult idle = device_idle(S.device);
+    if (idle != VK_SUCCESS) rt_fatal("vk: cannot retire DLSS-G inputs (%d)", (int)idle);
+}
+
+void vk_sl_dlssg_before_write(VkImage depth) {
+    vk_queue_lock();
+    if (S.pending.queue && (!depth || depth == S.pending.frame.depth)) {
+        const DlssgInputWait pending = S.pending;
+        VkSubmitInfo2 submit{};
+        submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2;
+        submit.waitSemaphoreInfoCount = 1;
+        submit.pWaitSemaphoreInfos = &pending.wait;
+        VkResult result = vkQueueSubmit2(pending.queue, 1, &submit, VK_NULL_HANDLE);
+        if (result != VK_SUCCESS) {
+            retire_dlssg_inputs();
+            S.pace_ready = false;
+            S.parallel_requested = false;
+            rt_log("vk: DLSS-G input wait failed (%d) for frame %llu generation %u, reverting to serial",
+                   (int)result, (unsigned long long)pending.frame.frame_id, pending.frame.generation);
+        }
+        S.pending = {};
+    }
+    vk_queue_unlock();
+}
+
+static void defer_dlssg_input_wait(VkQueue queue, VkResult present, const sl::DLSSGState &state, bool valid, VkSlPresentFrame frame) {
+    if (S.pending.queue) vk_sl_dlssg_before_write(VK_NULL_HANDLE);
+    const auto semaphore = reinterpret_cast<VkSemaphore>(state.inputsProcessingCompletionFence);
+    const uint64_t value = state.lastPresentInputsProcessingCompletionFenceValue;
+    const bool ready = (present == VK_SUCCESS || present == VK_SUBOPTIMAL_KHR) && valid &&
+                       state.status == sl::DLSSGStatus::eOk && frame.depth && frame.frame_id && semaphore && value;
+    const bool signaled = ready && (semaphore != S.last_input_semaphore || value > S.last_input_value);
+    if (signaled) {
+        S.last_input_semaphore = semaphore;
+        S.last_input_value = value;
+    }
+    S.pace_ready = S.parallel_active && signaled && state.numFramesActuallyPresented == 3 &&
+                   S.last_dlssg_gen == 2 && S.last_dlssg_mode == sl::DLSSGMode::eOn;
+    if (!S.parallel_active) {
+        if (signaled && state.numFramesActuallyPresented > 1 && S.last_dlssg_mode != sl::DLSSGMode::eOff &&
+            frame.frame_id != S.last_dlssg_opt_frame) {
+            S.parallel_requested = true;
+            S.parallel_probe = false;
+        }
+        return;
+    }
+    if (signaled) {
+        VkSemaphoreSubmitInfo wait{};
+        wait.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
+        wait.semaphore = semaphore;
+        wait.value = value;
+        wait.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        S.pending = {queue, frame, wait};
+        return;
+    }
+    retire_dlssg_inputs();
+    S.parallel_probe = valid && state.numFramesActuallyPresented <= 1 && S.parallel_requested;
+    S.parallel_requested = false;
+    rt_log("vk: DLSS-G parallel input wait unavailable (frame=%llu present=%d state=%d count=%u value=%llu), reverting to serial",
+           (unsigned long long)frame.frame_id, (int)present, (int)valid, (unsigned)state.numFramesActuallyPresented,
+           (unsigned long long)value);
+}
+
+VkResult vk_sl_queue_present(VkQueue queue, const VkPresentInfoKHR *pi, VkSlPresentFrame frame) {
     if (!vk_sl_active() || !S.pVkQueuePresentKHR) return vkQueuePresentKHR(queue, pi);
+    const uint64_t frame_id = frame.frame_id;
     if (frame_id) vk_sl_marker(VK_SL_MARKER_PRESENT_START, frame_id);
     VkResult r = S.pVkQueuePresentKHR(queue, pi);
     if (frame_id) vk_sl_marker(VK_SL_MARKER_PRESENT_END, frame_id);
 
     if (S.dlssg_on && S.pSlDLSSGGetState) {
         sl::DLSSGState gst{};
-        if (S.pSlDLSSGGetState(sl::ViewportHandle{}, gst, nullptr) == sl::Result::eOk) {
+        bool valid = S.pSlDLSSGGetState(sl::ViewportHandle{}, gst, nullptr) == sl::Result::eOk;
+        if (S.parallel_active || S.parallel_probe) defer_dlssg_input_wait(queue, r, gst, valid, frame);
+        if (valid) {
             if (gst.status != sl::DLSSGStatus::eOk) {
                 char msg[96];
                 snprintf(msg, sizeof msg, "DLSS-G runtime status 0x%x (interpolation paused)", (unsigned)gst.status);
                 warn_bit(10, msg);
             }
             S.presented_total.fetch_add(gst.numFramesActuallyPresented, std::memory_order_relaxed);
+            if (rt_trace & RT_TRACE_PRESENT)
+                rt_log("DLSS-G present: %llu %llu %u %u %d %llu %d %d", (unsigned long long)frame_id,
+                       (unsigned long long)plat_now_ns(), (unsigned)gst.numFramesActuallyPresented, (unsigned)gst.status,
+                       (int)S.parallel_active, (unsigned long long)gst.lastPresentInputsProcessingCompletionFenceValue,
+                       (int)!!S.pending.queue, (int)r);
         }
     }
     return r;
@@ -943,6 +1061,8 @@ int vk_sl_dlssg_wanted(void) {
 }
 
 int vk_sl_dlssg_active(void) { return vk_sl_active() && S.dlssg_on ? 1 : 0; }
+int vk_sl_dlssg_parallel(void) { return vk_sl_dlssg_active() && S.parallel_active; }
+int vk_sl_dlssg_pace_ready(void) { return S.pace_ready && S.parallel_requested && S.dlssg_on; }
 int vk_sl_dlssg_loaded(void) { return vk_sl_active() && S.dlssg_loaded ? 1 : 0; }
 int vk_sl_reflex_wanted(void) { return vk_sl_reflex_available() && desired_reflex_mode() != sl::ReflexMode::eOff; }
 int vk_sl_reflex_active(void) { return vk_sl_active() && S.reflex_on ? 1 : 0; }
@@ -990,6 +1110,14 @@ static sl::DLSSPreset desired_dlss_preset(void) {
     if (!strcasecmp(m, "F")) return sl::DLSSPreset::ePresetF;
     if (!strcasecmp(m, "default")) return sl::DLSSPreset::eDefault;
     return sl::DLSSPreset::ePresetK;
+}
+
+static sl::DLSSPreset select_dlss_preset(bool consts_done) {
+    sl::DLSSPreset preset = desired_dlss_preset();
+    if (S.last_dlss_preset != sl::DLSSPreset::eCount && preset != S.last_dlss_preset &&
+        (menu_is_open() || consts_done))
+        return S.last_dlss_preset;
+    return preset;
 }
 
 static const char *dlss_mode_name(sl::DLSSMode m) {
@@ -1091,23 +1219,7 @@ int vk_sl_dlss_upscale(VkCommandBuffer cb, const VkSlUpscaleParams *p) {
     dopt.preExposure = 1.0f;
     dopt.indicatorInvertAxisX = sl::Boolean::eFalse;
     dopt.indicatorInvertAxisY = sl::Boolean::eFalse;
-    sl::DLSSPreset want_preset = desired_dlss_preset();
-    sl::DLSSPreset preset = want_preset;
-    // Debounce live model changes by 120 ms so stepping rapidly through options in the menu does not
-    // recreate and destroy the 30 MiB NGX context on every intermediate item.
-    if (S.last_dlss_preset != sl::DLSSPreset::eCount && want_preset != S.last_dlss_preset) {
-        uint64_t now = plat_now_ns();
-        if (want_preset != S.pending_dlss_preset) {
-            S.pending_dlss_preset = want_preset;
-            S.pending_dlss_preset_ns = now;
-            preset = S.last_dlss_preset;
-        } else if (now - S.pending_dlss_preset_ns < 120000000ull) {
-            preset = S.last_dlss_preset;
-        }
-    } else {
-        S.pending_dlss_preset = want_preset;
-        S.pending_dlss_preset_ns = 0;
-    }
+    sl::DLSSPreset preset = select_dlss_preset(consts_done);
     dopt.dlaaPreset = preset;
     dopt.qualityPreset = preset;
     dopt.balancedPreset = preset;
@@ -1177,24 +1289,11 @@ int vk_sl_dlss_upscale(VkCommandBuffer cb, const VkSlUpscaleParams *p) {
     return 1;
 }
 
-int vk_sl_dlssg_prepare(VkCommandBuffer cb, const VkSlFgFrameParams *p, VkFormat sc_fmt) {
-    if (!vk_sl_dlssg_active() || !p || !cb || !S.pSlDLSSGSetOptions) return 0;
-    int gen = parse_dlss_fg_count();
-    if (gen <= 0 || !p->hudless || !p->depth || !p->mvec || !p->depth_view || !p->mvec_view ||
-        !p->ow || !p->oh || !p->sc_w || !p->sc_h || p->rect[2] <= 0 || p->rect[3] <= 0) {
-        vk_sl_dlssg_disable_present(p ? p->frame_id : 0);
-        return 0;
-    }
-    bool consts_done = false;
-    sl::FrameToken *tok = token_for(p->frame_id, &consts_done);
-    if (!tok) return 0;
-
-    if (!ensure_hudless_targets(p->sc_w, p->sc_h, sc_fmt)) return 0;
-    HudlessImage &dst = S.hudless[S.hudless_par];
+static void blit_hudless(VkCommandBuffer cb, const VkSlFgFrameParams *p, HudlessImage &dst) {
     S.hudless_par = (S.hudless_par + 1u) % S.HUDLESS_RING;
 
     // Clear black bars when the fitted game picture is smaller than the swapchain, then blit the HUD-less scene.
-    barrier_layout(cb, dst.img, dst.layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+    barrier_layout(cb, dst.img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                    VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0,
                    VK_PIPELINE_STAGE_2_TRANSFER_BIT | VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
 
@@ -1218,12 +1317,6 @@ int vk_sl_dlssg_prepare(VkCommandBuffer cb, const VkSlFgFrameParams *p, VkFormat
     barrier_layout(cb, p->hudless, p->hudless_layout, p->hudless_layout,
                    VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
                    VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
-    barrier_layout(cb, p->depth, p->depth_layout, p->depth_layout,
-                   VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
-                   VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT);
-    barrier_layout(cb, p->mvec, p->mvec_layout, p->mvec_layout,
-                   VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
-                   VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT);
 
     VkImageBlit region{};
     region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
@@ -1238,6 +1331,39 @@ int vk_sl_dlssg_prepare(VkCommandBuffer cb, const VkSlFgFrameParams *p, VkFormat
                    VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
                    VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
     dst.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+}
+
+int vk_sl_dlssg_prepare(VkCommandBuffer cb, const VkSlFgFrameParams *p, VkFormat sc_fmt) {
+    if (!vk_sl_dlssg_active() || !p || !cb || !S.pSlDLSSGSetOptions) return 0;
+    int gen = parse_dlss_fg_count();
+    if (gen <= 0 || !p->hudless || !p->depth || !p->mvec || !p->depth_view || !p->mvec_view ||
+        !p->ow || !p->oh || !p->sc_w || !p->sc_h || p->rect[2] <= 0 || p->rect[3] <= 0) {
+        vk_sl_dlssg_disable_present(p->frame_id);
+        return 0;
+    }
+    bool consts_done = false;
+    sl::FrameToken *tok = token_for(p->frame_id, &consts_done);
+    if (!tok) return 0;
+
+    bool direct = sc_fmt == VK_FORMAT_B8G8R8A8_UNORM && p->hudless_fmt == sc_fmt && p->hudless_view &&
+                  p->ow == p->sc_w && p->oh == p->sc_h && !p->rect[0] && !p->rect[1] &&
+                  p->rect[2] == (int)p->sc_w && p->rect[3] == (int)p->sc_h;
+    if (!ensure_hudless_targets(p->sc_w, p->sc_h, sc_fmt, direct)) return 0;
+    HudlessImage src{p->hudless, VK_NULL_HANDLE, p->hudless_view, p->hudless_layout};
+    HudlessImage &dst = direct ? src : S.hudless[S.hudless_par];
+    VkImageMemoryBarrier2 inputs[3];
+    uint32_t input_count = 0;
+    if (!direct) {
+        blit_hudless(cb, p, dst);
+    } else {
+        static bool logged;
+        if (!logged) rt_log("vk: DLSS-G direct HUDless %ux%u format %u", p->sc_w, p->sc_h, (unsigned)sc_fmt);
+        logged = true;
+        inputs[input_count++] = fg_input_barrier(dst.img, dst.layout);
+    }
+    inputs[input_count++] = fg_input_barrier(p->depth, p->depth_layout);
+    inputs[input_count++] = fg_input_barrier(p->mvec, p->mvec_layout);
+    image_barriers(cb, inputs, input_count);
 
     if (!consts_done) {
         sl::Constants consts{};
@@ -1252,16 +1378,21 @@ int vk_sl_dlssg_prepare(VkCommandBuffer cb, const VkSlFgFrameParams *p, VkFormat
 
     sl::DLSSGMode want_mode = desired_dlssg_mode();
     bool dyn_res = !strcmp(cfg_value("XC2_RENDER_SCALE"), "game");
-    if (S.last_dlssg_mode != want_mode || S.last_dlssg_gen != gen || S.last_dlssg_dyn != dyn_res ||
+    if (S.parallel_active != S.parallel_requested || S.last_dlssg_mode != want_mode || S.last_dlssg_gen != gen ||
+        S.last_dlssg_dyn != dyn_res ||
         (!dyn_res && (S.last_dlssg_rw != p->rw || S.last_dlssg_rh != p->rh))) {
         if (S.last_dlssg_opt_frame != p->frame_id) {
             sl::DLSSGOptions gopt{};
             fill_dlssg_options(gopt, want_mode, gen, sc_fmt, p->depth_fmt, sc_fmt, p->sc_w, p->sc_h, p->rw, p->rh, p->ow,
                                p->oh, dyn_res, true);
             if (S.pSlDLSSGSetOptions(sl::ViewportHandle{}, gopt) != sl::Result::eOk) {
+                S.parallel_requested = false;
                 warn_bit(6, "slDLSSGSetOptions (enable) failed");
                 return 0;
             }
+            if (S.parallel_active != S.parallel_requested)
+                rt_log("vk: DLSS-G queue parallelism %s", S.parallel_requested ? "enabled" : "disabled");
+            S.parallel_active = S.parallel_requested.load();
             S.last_dlssg_mode = want_mode;
             S.last_dlssg_gen = gen;
             S.last_dlssg_dyn = dyn_res;
@@ -1273,18 +1404,29 @@ int vk_sl_dlssg_prepare(VkCommandBuffer cb, const VkSlFgFrameParams *p, VkFormat
 
     uint32_t iw = p->img_w ? p->img_w : p->rw;
     uint32_t ih = p->img_h ? p->img_h : p->rh;
-    sl::Resource rHud = make_sl_tex(dst.img, dst.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, sc_fmt,
-                                    p->sc_w, p->sc_h, hudless_usage);
+    sl::Resource rHud = make_sl_tex(dst.img, dst.view, dst.layout, sc_fmt,
+                                    p->sc_w, p->sc_h, direct ? p->hudless_usage : hudless_usage);
     sl::Resource rDep = make_sl_tex(p->depth, p->depth_view, p->depth_layout, p->depth_fmt, iw, ih, p->depth_usage);
     sl::Resource rMv = make_sl_tex(p->mvec, p->mvec_view, p->mvec_layout, p->mvec_fmt, iw, ih, p->mvec_usage);
 
     sl::Extent extSub{(uint32_t)p->rect[1], (uint32_t)p->rect[0], (uint32_t)p->rect[2], (uint32_t)p->rect[3]};
     sl::Extent extRender{0, 0, p->rw, p->rh};
+    static const bool keep = [] {
+        const char *value = cfg_get("XC2_DLSS_FG_RETAIN");
+        return value && !strcmp(value, "1");
+    }();
+    const bool reuse = keep && direct && S.parallel_active && S.parallel_requested && gen == 2 && !dyn_res;
+    static bool reported;
+    if (reuse && !reported) {
+        rt_log("vk: DLSS-G retain paired inputs through present");
+        reported = true;
+    }
+    const auto lifetime = reuse ? sl::ResourceLifecycle::eValidUntilPresent : sl::ResourceLifecycle::eOnlyValidNow;
     sl::ResourceTag tags[] = {
-        sl::ResourceTag(&rHud, sl::kBufferTypeHUDLessColor, sl::ResourceLifecycle::eOnlyValidNow, &extSub),
+        sl::ResourceTag(&rHud, sl::kBufferTypeHUDLessColor, lifetime, &extSub),
         sl::ResourceTag(nullptr, sl::kBufferTypeBackbuffer, sl::ResourceLifecycle{}, &extSub),
-        sl::ResourceTag(&rDep, sl::kBufferTypeDepth, sl::ResourceLifecycle::eOnlyValidNow, &extRender),
-        sl::ResourceTag(&rMv, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eOnlyValidNow, &extRender),
+        sl::ResourceTag(&rDep, sl::kBufferTypeDepth, lifetime, &extRender),
+        sl::ResourceTag(&rMv, sl::kBufferTypeMotionVectors, lifetime, &extRender),
     };
     if (S.pSlSetTagForFrame(*tok, sl::ViewportHandle{}, tags, 4, cb) != sl::Result::eOk) {
         warn_bit(7, "slSetTagForFrame (DLSS-G) failed");
@@ -1300,7 +1442,10 @@ void vk_sl_dlssg_disable_present(uint64_t frame_id) {
     sl::DLSSGOptions gopt{};
     fill_dlssg_options(gopt, sl::DLSSGMode::eOff, 1, S.hudless_fmt, VK_FORMAT_R32_SFLOAT, S.hudless_fmt, S.hudless_w,
                        S.hudless_h, 0, 0, 0, 0, false, true);
-    S.pSlDLSSGSetOptions(sl::ViewportHandle{}, gopt);
+    if (S.pSlDLSSGSetOptions(sl::ViewportHandle{}, gopt) != sl::Result::eOk) return;
+    if (S.parallel_requested.exchange(false)) S.parallel_probe = true;
+    S.pace_ready = false;
+    S.parallel_active = false;
     S.last_dlssg_mode = sl::DLSSGMode::eOff;
     S.last_dlssg_opt_frame = frame_id;
     bool consts_done = false;

@@ -39,6 +39,7 @@ void rt_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 int ov_language_shipped(const char *code);   // ov.h (pulls in gfx.h)
 void vk_queue_lock(void);
 void vk_queue_unlock(void);
+void wsys_client_size(int *width, int *height);
 void res_sizes(unsigned out[2], unsigned scene[2]);
 int rt_patch_set(const char *name);
 int rt_patch_held(int set);
@@ -113,6 +114,10 @@ extern "C" void menu_event_focus(int focused) { push({EV_FOCUS, focused, 0, 0, 0
 
 static void drain_events(ImGuiIO &io) {
     Ev q[EV_MAX];
+    int client_width = 0, client_height = 0;
+    if (vk_dlssg_height() && vk_sl_dlssg_active()) wsys_client_size(&client_width, &client_height);
+    float scale_x = client_width > 0 ? io.DisplaySize.x / client_width : 1.0f;
+    float scale_y = client_height > 0 ? io.DisplaySize.y / client_height : 1.0f;
     plat_mutex_lock(&ev_lock);
     int n = ev_n;
     for (int i = 0; i < n; i++) q[i] = ev_q[i];
@@ -122,7 +127,10 @@ static void drain_events(ImGuiIO &io) {
         const Ev &e = q[i];
         switch (e.type) {
         case EV_KEY: io.AddKeyEvent((ImGuiKey)e.a, e.b != 0); break;
-        case EV_POS: io.AddMousePosEvent(e.x, e.y); break;
+        case EV_POS:
+            if (e.x < 0 || e.y < 0) io.AddMousePosEvent(e.x, e.y);
+            else io.AddMousePosEvent(e.x * scale_x, e.y * scale_y);
+            break;
         case EV_BUTTON: io.AddMouseButtonEvent(e.a, e.b != 0); break;
         case EV_WHEEL: io.AddMouseWheelEvent(e.x, e.y); break;
         case EV_FOCUS: io.AddFocusEvent(e.a != 0); break;

@@ -81,7 +81,7 @@ static void present_pair(const PresentJob *j, uint64_t f) {
     if (dt > 0 && dt < 1e8) interval = interval > 0 ? interval + (dt - interval) * 0.1 : dt;
     last_gen = now;
     vk_present_flip();
-    vk_sync_fence_wait(f, 1000000000ull);
+    vk_sync_fence_wait_at(f, 1000000000ull, "present_pair");
     wait_until(now + (uint64_t)(interval / 2));
     uint64_t t = kern_now_ns();
     vk_present_flip();
@@ -90,12 +90,58 @@ static void present_pair(const PresentJob *j, uint64_t f) {
                (unsigned long long)j->frame, dt / 1e6, (t - now) / 1e6);
 }
 
+static void pace_dlssg(const PresentJob *frame, int native, int steady, int adaptive) {
+    static uint64_t last_slot, deadline, last_frame, last_value;
+    const uint64_t period = 16666667;
+    const uint64_t lead = adaptive ? period / 3 : native ? 7000000 : 8000000;
+    uint64_t max_wait = native ? 3500000 : 4000000;
+    uint64_t gap = frame->at - last_slot;
+    int skipped = adaptive && last_frame && frame->frame != last_frame + 1;
+    last_slot = frame->at;
+    last_frame = frame->frame;
+    if (skipped || gap < 13000000 || gap > 21000000 || !gfx_window_focused() || !vk_sl_dlssg_pace_ready() ||
+        strcmp(cfg_value("XC2_FPS_LIMIT"), "60")) {
+        deadline = 0;
+        last_value = 0;
+        return;
+    }
+    uint64_t previous = last_value;
+    last_value = adaptive ? frame->value : 0;
+    uint64_t target = frame->at + lead;
+    if (deadline) {
+        uint64_t next = deadline + period;
+        uint64_t correction = (target > next ? target - next : next - target) / 8;
+        if (steady && correction > 80000) correction = 80000;
+        target = target > next ? next + correction : next - correction;
+    }
+    deadline = target;
+    uint64_t now = plat_now_ns();
+    if (target <= now) {
+        if (steady) deadline = now - target > 3500000 ? 0 : now;
+        return;
+    }
+    if (adaptive && previous && frame->value > previous && vk_sync_fence_done() < previous) max_wait = 500000;
+    if (target > now + max_wait) target = now + max_wait;
+    if (!steady) {
+        wait_until(target);
+        return;
+    }
+    const uint64_t spin = 150000;
+    if (target - now > spin) wait_until(target - spin);
+    while (plat_now_ns() < target) plat_pause();
+}
+
 static void present_main(void *arg) {
     (void)arg;
     flight_thread_self(0, "vk present");
     if (cfg_bool("XC2_TIMER_1MS")) plat_timer_1ms();   // as main (main.c): the opt-out keeps the default timer resolution for comparison runs
     plat_thread_priority(PLAT_PRIO_ABOVE_NORMAL);   // the slot wait must not lose its CPU to guest/replay work (skipped without RLIMIT_NICE/CAP_SYS_NICE on Linux)
     uint64_t last = 0, last_queued = 0;
+    const char *pace = cfg_get("XC2_DLSS_FG_PACE");
+    int steady = pace && !strcmp(pace, "steady");
+    int adaptive = pace && !strcmp(pace, "adaptive");
+    int native_pace = steady || adaptive || (pace && !strcmp(pace, "native"));
+    int paced = native_pace || (pace && !strcmp(pace, "1"));
     plat_mutex_lock(&pl);
     for (;;) {
         while (!pending) plat_cond_wait(&pcv, &pl);
@@ -107,6 +153,9 @@ static void present_main(void *arg) {
         if (flight_on) vk_thumbs_frame(j.frame);
         vk_fsr3_frame_show(&j.fsr);
         vk_sl_set_present_frame(j.sl_frame);
+        uint64_t ready_ns = rt_trace & RT_TRACE_PRESENT ? plat_now_ns() : 0;
+        if (paced) pace_dlssg(&j, native_pace, steady, adaptive);
+        uint64_t blit_ns = rt_trace & RT_TRACE_PRESENT ? plat_now_ns() : 0;
         int pair = vk_present_blit_pair(j.image, VK_IMAGE_LAYOUT_GENERAL, j.format, j.w, j.h, j.has_crop ? j.crop : NULL);
         plat_mutex_lock(&pl);
         blit_seq = j.seq;   // the game's image of this present is free to write once its blit is queued
@@ -132,10 +181,12 @@ static void present_main(void *arg) {
         // XC2_TRACE=present: one line per present: the host present's interval, the interval of the game's present
         // calls (when the host present went out before back-edge pacing), the wait and how far past its target it went
         if (rt_trace & RT_TRACE_PRESENT)
-            rt_log("present: frame %llu interval %.3f ms, game %.3f ms, waited %.3f ms, %.3f ms past target",
+            rt_log("present: frame %llu interval %.3f ms, game %.3f ms, waited %.3f ms, %.3f ms past target, "
+                   "slot %llu queued %llu ready %llu blit %llu",
                    (unsigned long long)j.frame, last ? (t1 - last) / 1e6 : 0.0,
                    last_queued ? (j.queued - last_queued) / 1e6 : 0.0, (t1 - t0) / 1e6,
-                   j.at && t1 > j.at ? (t1 - j.at) / 1e6 : 0.0);
+                   j.at && t1 > j.at ? (t1 - j.at) / 1e6 : 0.0, (unsigned long long)j.at,
+                   (unsigned long long)j.queued, (unsigned long long)ready_ns, (unsigned long long)blit_ns);
         last = t1;
         last_queued = j.queued;
         vk_pipeline_autosave();   // starts the autosave thread once
@@ -329,6 +380,8 @@ static void replay_main(void *arg) {
     (void)arg;
     perf_replay_thread();
     flight_thread_self(0, "vk replay");
+    const char *priority = cfg_get("XC2_DLSS_FG_REPLAY");
+    if (priority && !strcmp(priority, "1")) plat_thread_priority(PLAT_PRIO_ABOVE_NORMAL);
     plat_mutex_lock(&rl);
     for (;;) {
         while (!rq_n) plat_cond_wait(&rcv, &rl);
@@ -767,11 +820,12 @@ static void flight_bound(void) {
     }
     if (max <= 0) return;
     uint64_t ahead = vk_sync_reserved(), done = vk_sync_fence_done();
-    if (ahead > done + (uint64_t)max) vk_sync_fence_wait(ahead - (uint64_t)max, UINT64_MAX);
+    if (ahead > done + (uint64_t)max) vk_sync_fence_wait_at(ahead - (uint64_t)max, UINT64_MAX, "flight_bound");
 }
 
 static void wait_capture_writeback(void) {
-    if (last_capture_fence > vk_sync_fence_done() && !vk_sync_fence_wait(last_capture_fence, 200000000ull)) {
+    if (last_capture_fence > vk_sync_fence_done() &&
+        !vk_sync_fence_wait_at(last_capture_fence, 200000000ull, "capture_writeback")) {
         static int warned;
         if (!warned) rt_log("vk: mirror write-back pending after 200 ms, keeping in-flight ranges protected");
         warned = 1;
@@ -852,7 +906,7 @@ static void vk_be_read_texels(const tex_t *t, const view_t *v, const NVNcopyRegi
     plat_mutex_unlock(&rl);
     if (f && vk_sync_fence_done() < f) {
         uint64_t t0 = kern_now_ns();
-        vk_sync_fence_wait(f, UINT64_MAX);   // counts as a fence wait in perf
+        vk_sync_fence_wait_at(f, UINT64_MAX, "read_texels");
         uint64_t d = kern_now_ns() - t0;
         plat_mutex_lock(&rl);
         dr_waits[DR_READ_TEXELS]++, dr_twaits[DR_READ_TEXELS]++;
@@ -912,7 +966,7 @@ static void vk_be_guest_read(uint64_t addr, uint64_t size) {
         if (f && vk_sync_fence_done() < f) {
             uint64_t t0 = kern_now_ns();
             NVN_BLOCKING();
-            vk_sync_fence_wait(f, UINT64_MAX);
+            vk_sync_fence_wait_at(f, UINT64_MAX, "guest_read");
             uint64_t d = kern_now_ns() - t0;
             plat_mutex_lock(&rl);
             dr_waits[DR_GUEST_READ]++, dr_twaits[DR_GUEST_READ]++;
@@ -932,6 +986,10 @@ static void vk_be_cpu_synced(uint64_t fence) {
     vk_texture_write_back_small(fence);
 }
 
+static int vk_be_fence_wait(uint64_t value, uint64_t timeout_ns) {
+    return vk_sync_fence_wait_at(value, timeout_ns, "nvn");
+}
+
 const GfxBackend gfx_vulkan_backend = {
     .name = "vulkan",
     .pool_init = vk_be_pool_init,
@@ -942,7 +1000,7 @@ const GfxBackend gfx_vulkan_backend = {
     .texture_release = vk_be_texture_release,
     .program_release = vk_be_program_release,
     .submit = vk_be_submit,
-    .fence_wait = vk_sync_fence_wait,
+    .fence_wait = vk_be_fence_wait,
     .fence_done = vk_sync_fence_done,
     .present = vk_be_present,
     .finish = vk_be_finish,

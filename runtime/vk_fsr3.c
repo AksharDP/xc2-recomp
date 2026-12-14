@@ -103,6 +103,8 @@ typedef struct {
 static struct {
     int tried, ok;
     int want_dlss, use_dlss;       // Latch the choice at scene resolve and switch contexts once the output size is known.
+    int native_taa;
+    int native_supported;
     Lib l;
     ffxContext ctx;
     int builtin_ctx;               // API_BUILTIN's context exists (vk_ffx_up_create)
@@ -349,6 +351,17 @@ static int init(VkCtx *c) {
         rt_log("vk: upscaler off: its pipelines could not be created");
         return 0;
     }
+    const char *mode = cfg_get("XC2_DLSS_FG_NATIVE_TAA");
+    if (mode && !strcmp(mode, "1")) {
+        VkFormatProperties src, dst;
+        vkGetPhysicalDeviceFormatProperties(c->phys, PICTURE_FORMAT, &src);
+        vkGetPhysicalDeviceFormatProperties(c->phys, VK_FORMAT_B8G8R8A8_UNORM, &dst);
+        VkFormatFeatureFlags needed = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT |
+                                      VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+        F.native_supported = (src.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) &&
+                             (dst.optimalTilingFeatures & needed) == needed;
+        if (!F.native_supported) rt_log("vk: native TAA unavailable, required blit formats unsupported");
+    }
     return F.ok = 1;
 }
 
@@ -466,13 +479,17 @@ static int make_image(VkCtx *c, int i, int p, uint32_t w, uint32_t h) {
                             // the mask is only copied into and read: R8 storage images are optional in Vulkan
                             .usage = (i == IMG_REACTIVE ? 0 : VK_IMAGE_USAGE_STORAGE_BIT) | VK_IMAGE_USAGE_SAMPLED_BIT |
                                      VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};
+    if (i == IMG_OUT && F.native_taa) {
+        ci.format = VK_FORMAT_B8G8R8A8_UNORM;
+        ci.usage &= ~VK_IMAGE_USAGE_STORAGE_BIT;
+    }
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
     if (vmaCreateImage(c->vma, &ci, &ai, &F.img[i][p], &F.alloc[i][p], NULL) != VK_SUCCESS) {
         F.img[i][p] = VK_NULL_HANDLE;
         return 0;
     }
     VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = F.img[i][p],
-                                .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = image_format[i],
+                                .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = ci.format,
                                 .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
     if (vkCreateImageView(c->device, &vi, NULL, &F.view[i][p]) != VK_SUCCESS) {
         F.view[i][p] = VK_NULL_HANDLE;
@@ -550,7 +567,7 @@ static int make_context(uint32_t w, uint32_t h, const char *want) {
 // Both output images, the context, and the version the setting asks for. A changed setting (a new version, or auto
 // where a version was pinned) makes a new context.
 static int ensure_output(VkCtx *c, uint32_t w, uint32_t h) {
-    const char *want = F.want_dlss ? "dlss" : cfg_value("XC2_FSR_VERSION");
+    const char *want = F.native_taa ? "bgra" : F.want_dlss ? "dlss" : cfg_value("XC2_FSR_VERSION");
     if (F.img[IMG_OUT][0] && F.img[IMG_OUT][1] && F.ow == w && F.oh == h &&
         F.use_dlss == F.want_dlss && !strcmp(want, F.pinned)) return 1;
     if (have_context() || F.img[IMG_OUT][0]) wait_idle(c);
@@ -634,6 +651,11 @@ static void note_picture(VkExec *ex) {
     } else if (F.stage == STAGE_TONED && in->addr == F.tone_addr) {
         F.stage = STAGE_NONE;
         F.misses = 0;
+        if (F.native_taa && (F.rw != ex->pass_w || F.rh != ex->pass_h)) {
+            F.last_frame = 0;
+            FR.valid = FR.fresh = 0;
+            return;
+        }
         if (ensure_output(vk_ctx(), ex->pass_w, ex->pass_h)) ex->fsr3_armed = VK_FSR3_UPSCALE;
         else warn_once(2, "its output could not be created");
     }
@@ -854,9 +876,23 @@ static void note_resolve(VkExec *ex, int unfinished) {
     if (!c4 || c4[3 * 4] < 1.0f || c4[3 * 4 + 1] < 1.0f || c4[5 * 4 + 2] <= 0.0f)
         return warn_once(1, "the resolve's uniform block is not readable");
     if (!ensure_input(c, ex->pass_w, ex->pass_h)) return warn_once(4, "its images could not be created");
-    F.par ^= 1;   // this frame's depth, motion and output; the other pair stays readable for the present
+    F.par ^= 1;
+    vk_sl_dlssg_before_write(F.img[IMG_DEPTH][F.par]);
     F.rw = (uint32_t)c4[3 * 4] < F.w ? (uint32_t)c4[3 * 4] : F.w;
     F.rh = (uint32_t)c4[3 * 4 + 1] < F.h ? (uint32_t)c4[3 * 4 + 1] : F.h;
+    int native_taa = 0;
+    if (F.native_supported && F.want_dlss && vk_sl_dlssg_wanted() && !strcmp(cfg_value("XC2_RENDER_SCALE"), "100")) {
+        unsigned output[2], scene_size_px[2];
+        res_sizes(output, scene_size_px);
+        native_taa = c4[3 * 4] == output[0] && c4[3 * 4 + 1] == output[1] &&
+                     ex->pass_w == output[0] && ex->pass_h == output[1];
+    }
+    if (F.native_taa != native_taa) {
+        F.native_taa = native_taa;
+        F.last_frame = 0;
+        F.logged = 0;
+        FR.valid = FR.fresh = 0;
+    }
     // The projection moves the picture by -2 * c4[2].x in x and -2 * c4[2].y in y, in device coordinates with y up. FSR
     // takes pixels, and its y runs down the picture. Checked in Goldmouth: of the four sign choices this is the sharpest.
     F.jitter[0] = -c4[2 * 4] * (float)F.rw;
@@ -880,15 +916,20 @@ static void note_resolve(VkExec *ex, int unfinished) {
     ex->fsr3_armed = VK_FSR3_RESOLVE;
 }
 
-static void memory_barrier(VkCommandBuffer cb) {
+static void memory_and_images(VkCommandBuffer cb, const VkImageMemoryBarrier2 *images, uint32_t count) {
     VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
                            .srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
                            .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT};
-    VkDependencyInfo d = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &mb};
+    VkDependencyInfo d = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &mb,
+                          .imageMemoryBarrierCount = count, .pImageMemoryBarriers = images};
     vkCmdPipelineBarrier2(cb, &d);
 }
 
-static void image_layout(VkCommandBuffer cb, VkImage img, VkImageLayout from, VkImageLayout to) {
+static void memory_barrier(VkCommandBuffer cb) {
+    memory_and_images(cb, NULL, 0);
+}
+
+static VkImageMemoryBarrier2 layout_change(VkImage img, VkImageLayout from, VkImageLayout to) {
     VkImageMemoryBarrier2 b = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
                                .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
                                .srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT,
@@ -897,9 +938,20 @@ static void image_layout(VkCommandBuffer cb, VkImage img, VkImageLayout from, Vk
                                .oldLayout = from, .newLayout = to, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = img,
                                .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    return b;
+}
+
+static void image_layout(VkCommandBuffer cb, VkImage img, VkImageLayout from, VkImageLayout to) {
+    VkImageMemoryBarrier2 b = layout_change(img, from, to);
     VkDependencyInfo d = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1,
                           .pImageMemoryBarriers = &b};
     vkCmdPipelineBarrier2(cb, &d);
+}
+
+static void resolve_barriers(VkCommandBuffer cb, VkImageLayout from, VkImageLayout to) {
+    VkImageMemoryBarrier2 images[] = {layout_change(F.img[IMG_DEPTH][F.par], from, to),
+                                      layout_change(F.img[IMG_MOTION][F.par], from, to)};
+    memory_and_images(cb, images, 2);
 }
 
 static void copy_picture(VkCommandBuffer cb, VkImage src, VkImage dst, VkImageLayout dst_layout, const VkExecTarget *t) {
@@ -917,9 +969,13 @@ static void record_resolve(VkExec *ex) {
         F.stage = STAGE_NONE;
         return;
     }
-    memory_barrier(cb);
-    image_layout(cb, F.img[IMG_DEPTH][F.par], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
-    image_layout(cb, F.img[IMG_MOTION][F.par], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+    if (F.native_taa) {
+        resolve_barriers(cb, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+    } else {
+        memory_barrier(cb);
+        image_layout(cb, F.img[IMG_DEPTH][F.par], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+        image_layout(cb, F.img[IMG_MOTION][F.par], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+    }
     VkDescriptorImageInfo ii[4];
     VkWriteDescriptorSet w[4];
     for (uint32_t i = 0; i < 4; i++) {
@@ -935,16 +991,20 @@ static void record_resolve(VkExec *ex) {
     rec_push(F.push, cb, VK_PIPELINE_BIND_POINT_COMPUTE, F.layout, 0, 4, w);
     vkCmdPushConstants(cb, F.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
     vkCmdDispatch(cb, (F.rw + 7) / 8, (F.rh + 7) / 8, 1);
-    copy_picture(cb, F.scene, out->image, VK_IMAGE_LAYOUT_GENERAL, out);
-    F.have_mask = F.mask != VK_NULL_HANDLE;
+    if (!F.native_taa) copy_picture(cb, F.scene, out->image, VK_IMAGE_LAYOUT_GENERAL, out);
+    F.have_mask = !F.want_dlss && F.mask != VK_NULL_HANDLE;
     if (F.have_mask) {   // copied as depth and motion are: the game may reuse its image before the upscale runs
         image_layout(cb, F.img[IMG_REACTIVE][0], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         copy_picture(cb, F.mask, F.img[IMG_REACTIVE][0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, NULL);
         image_layout(cb, F.img[IMG_REACTIVE][0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     }
-    image_layout(cb, F.img[IMG_DEPTH][F.par], VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    image_layout(cb, F.img[IMG_MOTION][F.par], VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    memory_barrier(cb);
+    if (F.native_taa) {
+        resolve_barriers(cb, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    } else {
+        image_layout(cb, F.img[IMG_DEPTH][F.par], VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        image_layout(cb, F.img[IMG_MOTION][F.par], VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        memory_barrier(cb);
+    }
 }
 
 static struct FfxApiResource resource(int i, int p, uint32_t usage, uint32_t state) {
@@ -1014,10 +1074,29 @@ static int dispatch_upscale(VkCommandBuffer cb, int reset, float ms, uint64_t sl
 }
 
 // Step 3: the tone-mapped picture to the output size, over what the stretch drew
+static void copy_native_scene(VkCommandBuffer cb, const VkExecTarget *out) {
+    VkImageBlit region = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, out->level, out->base_layer, 1},
+                          .srcOffsets = {{0, 0, 0}, {(int)F.ow, (int)F.oh, 1}},
+                          .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                          .dstOffsets = {{0, 0, 0}, {(int)F.ow, (int)F.oh, 1}}};
+    VkImageMemoryBarrier2 output = layout_change(F.img[IMG_OUT][F.par], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+    memory_and_images(cb, &output, 1);
+    vkCmdBlitImage(cb, out->image, VK_IMAGE_LAYOUT_GENERAL, F.img[IMG_OUT][F.par], VK_IMAGE_LAYOUT_GENERAL, 1,
+                   &region, VK_FILTER_NEAREST);
+    memory_barrier(cb);
+}
+
 static void record_upscale(VkExec *ex) {
     const VkExecTarget *out = &ex->color[0];
     VkCommandBuffer cb = ex->cb;
     if (!have_context() || !out->image || ex->fbl_mask & 1) return;
+    if (F.native_taa && (!out->img || !(out->img->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) ||
+                        out->samples > 1 || out->is3d || out->layers != 1 || out->width < F.ow || out->height < F.oh ||
+                        out->img->format != PICTURE_FORMAT || out->img->image != out->image)) {
+        F.last_frame = 0;
+        FR.valid = FR.fresh = 0;
+        return;
+    }
     uint64_t frame = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), now = kern_now_ns();
     // A gap means the setting was off or the game drew no scene for a while: the history would not match the picture
     int reset = !F.last_frame || frame > F.last_frame + 2;
@@ -1031,6 +1110,16 @@ static void record_upscale(VkExec *ex) {
     cam.cut_pending = 0;
     F.last_frame = frame;
     F.last_ns = now;
+    uint64_t sl_frame_id = vk_sl_replay_frame();
+    if (F.native_taa) {
+        if (!F.logged) {
+            F.logged = 1;
+            rt_log("vk: game TAA %ux%u -> %ux%u, DLSS-G inputs without SR, jitter %.3f %.3f",
+                   F.rw, F.rh, F.ow, F.oh, F.jitter[0], F.jitter[1]);
+        }
+        copy_native_scene(cb, out);
+        goto publish;
+    }
     if (!F.logged) {
         F.logged = 1;
         rt_log("vk: %s%s upscales %ux%u to %ux%u: near %g far %g, fov %.1f degrees, jitter %.3f %.3f",
@@ -1042,7 +1131,6 @@ static void record_upscale(VkExec *ex) {
     copy_picture(cb, F.tone, F.img[IMG_COLOUR][0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, NULL);
     image_layout(cb, F.img[IMG_COLOUR][0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     image_layout(cb, F.img[IMG_OUT][F.par], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
-    uint64_t sl_frame_id = vk_sl_replay_frame();
     if (!dispatch_upscale(cb, reset, ms, sl_frame_id)) {
         rt_log("vk: %s off: the upscale could not be recorded", F.use_dlss ? "DLSS" : "FSR");
         if (F.use_dlss) __atomic_store_n(&dlss_failed, 1, __ATOMIC_RELEASE);
@@ -1080,8 +1168,10 @@ static void record_upscale(VkExec *ex) {
     vkCmdBlitImage(cb, F.img[IMG_OUT][F.par], VK_IMAGE_LAYOUT_GENERAL, out->image, VK_IMAGE_LAYOUT_GENERAL, 1, &region,
                    VK_FILTER_NEAREST);
     memory_barrier(cb);
+publish:
     // This frame, for frame generation: the depth and motion it reads, and the scene without the HUD it interpolates.
     FR = (VkFsrFrame){.valid = 1, .fresh = 1, .gen = __atomic_load_n(&images_gen, __ATOMIC_ACQUIRE),
+                      .hudless_format = F.native_taa ? VK_FORMAT_B8G8R8A8_UNORM : image_format[IMG_OUT],
                       .depth = F.img[IMG_DEPTH][F.par], .motion = F.img[IMG_MOTION][F.par], .hudless = F.img[IMG_OUT][F.par],
                       .depth_view = F.view[IMG_DEPTH][F.par], .motion_view = F.view[IMG_MOTION][F.par],
                       .hudless_view = F.view[IMG_OUT][F.par], .sl_frame_id = sl_frame_id,
@@ -1179,7 +1269,7 @@ static void jitter_phases(int on) {
 // At every present. A frame's materials are drawn before FSR is recorded, so they take the bias of the frame before, and
 // the game moves the camera by the count of an earlier one.
 void vk_fsr3_frame_take(VkFsrFrame *out) {
-    int on = FR.valid && FR.fresh;
+    int on = FR.valid && FR.fresh && !F.native_taa;
     vk_sampler_scene_bias(on ? mip_bias() : 0.0f);
     jitter_phases(on);
     *out = FR;

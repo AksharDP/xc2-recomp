@@ -46,6 +46,13 @@ static uint64_t reserved;         // asynchronous replay: newest value handed ou
 static int stop;
 static Pending *queue;            // side effects in the order they were added
 static int qhead, qn, qcap;
+enum { FENCE_HISTORY = 256 };
+typedef struct {
+    uint64_t value, frame, issued_ns, observed_ns, published_ns;
+    uint64_t record_ns, recorded_ns, queue_ns, locked_ns, returned_ns;
+} FenceTiming;
+static FenceTiming fence_history[FENCE_HISTORY];
+static int trace_fences, ws_on;
 
 // ---- GPU time (XC2_TRACE=perf): each submission part (vk_sync_split) writes a timestamp when it starts and when it
 // ends, into a ring of query pairs. The completion thread reads a pair once the part's value is reached and adds the
@@ -65,7 +72,6 @@ static volatile int64_t ts_busy_ns, ts_parts, ts_missed;
 // part is charged to the present it precedes, whenever its timestamps are read (vk_sync_frame_mark, perf_gpu_part).
 static volatile uint64_t ts_frame = 1;
 static uint64_t ts_read_frame;   // completion thread: the frame of the latest part read
-
 // On the first submission that wants timing (perf_gpu_timing: XC2_TRACE=perf or the full performance overlay).
 static void ts_setup(VkCtx *c) {
     ts_state = -1;
@@ -185,25 +191,54 @@ WEAK int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint
     return 0;
 }
 
+static uint64_t completed_timeline(VkCtx *ctx, uint64_t want) {
+    uint64_t submitted = __atomic_load_n(&issued, __ATOMIC_ACQUIRE);
+    if (submitted <= want) return want;
+    uint64_t counter = 0;
+    VkResult result = vkGetSemaphoreCounterValue(ctx->device, ctx->timeline, &counter);
+    if (result != VK_SUCCESS) {
+        vk_device_fault_report(result);
+        if (result == VK_ERROR_DEVICE_LOST) rt_fatal("vk: timeline device lost (%d)", (int)result);
+        return want;
+    }
+    if (counter > submitted) return submitted;
+    return counter > want ? counter : want;
+}
+
+static int timeline_wait_ok(VkResult result, uint64_t want, unsigned *timeouts) {
+    if (result == VK_SUCCESS) {
+        *timeouts = 0;
+        return 1;
+    }
+    if (result == VK_TIMEOUT) {
+        if (++*timeouts >= 300)
+            rt_fatal("vk: timeline stalled at target %llu for %u consecutive 100 ms waits",
+                     (unsigned long long)want, *timeouts);
+        return 0;
+    }
+    vk_device_fault_report(result);
+    rt_fatal("vk: vkWaitSemaphores failed (%d), target %llu", (int)result, (unsigned long long)want);
+}
+
 static void completion_main(void *arg) {
     VkCtx *c = arg;
+    unsigned timeouts = 0;
     plat_mutex_lock(&st_lock);
     for (;;) {
         while (!stop && done == issued && !(qn && queue[qhead].fence <= done))
             plat_cond_wait(&cv_work, &st_lock);
         if (stop) break;
-        uint64_t reached = done;
+        uint64_t reached = done, observed_ns = 0;
         if (issued > done) {
             uint64_t want = done + 1;
             plat_mutex_unlock(&st_lock);
             VkSemaphoreWaitInfo wi = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .semaphoreCount = 1,
                                       .pSemaphores = &c->timeline, .pValues = &want};
             VkResult r = vkWaitSemaphores(c->device, &wi, 100000000ull);   // 100 ms: stop is checked between waits
-            if (r != VK_SUCCESS && r != VK_TIMEOUT) {
-                vk_device_fault_report(r);
-                rt_fatal("vk: vkWaitSemaphores failed (%d; device lost?)", (int)r);
+            if (timeline_wait_ok(r, want, &timeouts)) {
+                reached = completed_timeline(c, want);
+                if (trace_fences) observed_ns = kern_now_ns();
             }
-            vkGetSemaphoreCounterValue(c->device, c->timeline, &reached);
             plat_mutex_lock(&st_lock);
             if (reached > issued) reached = issued;
         }
@@ -215,6 +250,18 @@ static void completion_main(void *arg) {
             plat_mutex_lock(&st_lock);
         }
         if (reached > done) {
+            if (trace_fences) {
+                uint64_t published_ns = kern_now_ns();
+                uint64_t count = reached - done;
+                if (count > FENCE_HISTORY) count = FENCE_HISTORY;
+                for (uint64_t offset = 0; offset < count; ++offset) {
+                    FenceTiming *entry = &fence_history[(reached - offset) % FENCE_HISTORY];
+                    if (entry->value == reached - offset) {
+                        entry->observed_ns = observed_ns;
+                        entry->published_ns = published_ns;
+                    }
+                }
+            }
             __atomic_store_n(&done, reached, __ATOMIC_RELEASE);   // publish first: vk_mem_collect reads vk_sync_fence_done, so collecting before this left the newest batch for a later pass
             plat_cond_broadcast(&cv_done);
             plat_mutex_unlock(&st_lock);
@@ -239,14 +286,23 @@ void vk_sync_start(void) {
         if (!ts_state && perf_gpu_timing()) ts_setup(c);
         perf_gpu_stats = gpu_stats;
         uint64_t now = 0;
-        vkGetSemaphoreCounterValue(c->device, c->timeline, &now);
+        VkResult counter_result = vkGetSemaphoreCounterValue(c->device, c->timeline, &now);
+        if (counter_result != VK_SUCCESS) {
+            vk_device_fault_report(counter_result);
+            rt_fatal("vk: initial timeline query failed (%d)", (int)counter_result);
+        }
         if (issued > now) {   // a new device after vk_shutdown: values keep increasing for the front end
             VkSemaphoreSignalInfo si = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO, .semaphore = c->timeline,
                                         .value = issued};
             if (vkSignalSemaphore(c->device, &si) != VK_SUCCESS) rt_fatal("vk: timeline restart at %llu", (unsigned long long)issued);
             now = issued;
         }
+        const char *trace = getenv("XC2_FENCE_TRACE");
+        const char *sites = getenv("XC2_WAIT_SITES");
         plat_mutex_lock(&st_lock);
+        trace_fences = trace && !strcmp(trace, "1");
+        ws_on = sites && !strcmp(sites, "1");
+        if (trace_fences) memset(fence_history, 0, sizeof fence_history);
         issued = done = now;
         if (reserved < now) reserved = now;
         stop = 0;
@@ -286,6 +342,12 @@ static CmdSlot *take_slot(VkCtx *c, uint64_t fence) {
     return &slots[cur_slot];
 }
 
+static void recording_check(VkResult result, const char *stage) {
+    if (result == VK_SUCCESS) return;
+    vk_device_fault_report(result);
+    rt_fatal("vk: %s failed (%d)", stage, (int)result);
+}
+
 // The copies the replay's first accesses to VRAM mirrors queued (vk_memory.c), in a command buffer of their own that is
 // submitted right before the part that needs them and timed like a part; VK_NULL_HANDLE when there are none. After the
 // part was recorded, sub_lock held; may move slots[].
@@ -297,11 +359,11 @@ static VkCommandBuffer prologue(VkCtx *c, uint64_t fence) {
     VkCommandBuffer cb = slots[i].cb;
     VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
                                    .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
-    vkBeginCommandBuffer(cb, &bi);
+    recording_check(vkBeginCommandBuffer(cb, &bi), "begin mirror prologue");
     int pair = ts_open(cb);
     vk_mem_mirror_prologue(cb, fence);
     ts_close(cb, pair, fence);
-    vkEndCommandBuffer(cb);
+    recording_check(vkEndCommandBuffer(cb), "end mirror prologue");
     return cb;
 }
 
@@ -309,7 +371,7 @@ VkCommandBuffer vk_sync_split(void) {
     VkCtx *c = vk_ctx();
     VkCommandBuffer cb = slots[cur_slot].cb;
     ts_end(cb, cur_fence);
-    if (!rec_end_cb(cb, 0, 0)) vkEndCommandBuffer(cb);   // every command of the part is in cb, ended by its recorder
+    if (!rec_end_cb(cb, 0, 0)) recording_check(vkEndCommandBuffer(cb), "end replay part");
     vk_upload_flush(0);   // the uploads this part asked for precede it in queue order
     VkCommandBuffer pro = prologue(c, cur_fence);
     VkCommandBufferSubmitInfo cbi[2] = {{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = pro},
@@ -327,7 +389,7 @@ VkCommandBuffer vk_sync_split(void) {
     CmdSlot *s = take_slot(c, cur_fence);   // the submitted part keeps its slot until the value is reached
     VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
                                    .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
-    vkBeginCommandBuffer(s->cb, &bi);
+    recording_check(vkBeginCommandBuffer(s->cb, &bi), "begin replay part");
     vk_crumb(s->cb, VK_CRUMB_SUBMIT, cur_fence);
     ts_begin(s->cb);
     rec_begin(s->cb);
@@ -349,6 +411,7 @@ uint64_t vk_sync_submit(const uint64_t *handles, int n) {
     vk_sync_start();
     VkCtx *c = vk_ctx();
     plat_mutex_lock(&sub_lock);
+    uint64_t record_ns = trace_fences ? kern_now_ns() : 0;
     vk_mem_dirty_submit();   // XC2_TRACE=perf: what a mirror would upload before this submit
     uint64_t fence = __atomic_load_n(&issued, __ATOMIC_ACQUIRE) + 1;
     cur_fence = fence;
@@ -356,7 +419,7 @@ uint64_t vk_sync_submit(const uint64_t *handles, int n) {
     VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
                                    .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     uint64_t t0 = perf_begin();
-    vkBeginCommandBuffer(s->cb, &bi);
+    recording_check(vkBeginCommandBuffer(s->cb, &bi), "begin replay");
     vk_crumb(s->cb, VK_CRUMB_SUBMIT, fence);
     ts_begin(s->cb);
     rec_begin(s->cb);
@@ -365,7 +428,8 @@ uint64_t vk_sync_submit(const uint64_t *handles, int n) {
     if (recorded) ts_end(s->cb, fence);
     else ts_drop();
     // The recorder is done with the part: the end-of-submission crumb, then the end, by the recorder when it records.
-    if (!rec_end_cb(s->cb, VK_CRUMB_SUBMIT_END, fence)) vkEndCommandBuffer(s->cb);
+    if (!rec_end_cb(s->cb, VK_CRUMB_SUBMIT_END, fence)) recording_check(vkEndCommandBuffer(s->cb), "end replay");
+    uint64_t recorded_ns = trace_fences ? kern_now_ns() : 0;
     perf_replay(t0);
     // After the recording: the uploads it asked for (and every earlier one) precede it in queue order.
     vk_upload_flush(0);
@@ -379,8 +443,11 @@ uint64_t vk_sync_submit(const uint64_t *handles, int n) {
                         .commandBufferInfoCount = (pro ? 1u : 0u) + (recorded ? 1u : 0u),
                         .pCommandBufferInfos = pro ? cbi : cbi + 1, .signalSemaphoreInfoCount = 1,
                         .pSignalSemaphoreInfos = &sig};
+    uint64_t queue_ns = trace_fences ? kern_now_ns() : 0;
     vk_queue_lock();
+    uint64_t locked_ns = trace_fences ? kern_now_ns() : 0;
     VkResult r = vkQueueSubmit2(c->gfx_queue, 1, &si, VK_NULL_HANDLE);
+    uint64_t returned_ns = trace_fences ? kern_now_ns() : 0;
     vk_queue_unlock();
     if (r != VK_SUCCESS) {
         vk_device_fault_report(r);
@@ -389,6 +456,12 @@ uint64_t vk_sync_submit(const uint64_t *handles, int n) {
     s->fence = recorded ? fence : 0;
     vk_mem_note_submit(fence);
     plat_mutex_lock(&st_lock);
+    if (trace_fences) {
+        fence_history[fence % FENCE_HISTORY] = (FenceTiming){
+            .value = fence, .frame = __atomic_load_n(&ts_frame, __ATOMIC_RELAXED), .issued_ns = kern_now_ns(),
+            .record_ns = record_ns, .recorded_ns = recorded_ns, .queue_ns = queue_ns,
+            .locked_ns = locked_ns, .returned_ns = returned_ns};
+    }
     __atomic_store_n(&issued, fence, __ATOMIC_RELEASE);
     plat_cond_broadcast(&cv_work);
     plat_mutex_unlock(&st_lock);
@@ -426,15 +499,12 @@ void vk_completion_add(uint64_t fence, void (*fn)(void *), void *arg) {
     plat_mutex_unlock(&st_lock);
 }
 
-static int fence_wait_impl(uint64_t value, uint64_t timeout_ns);
-
 // XC2_WAIT_SITES=1 (diagnostics): time spent in fence waits by caller (return address), logged every 2 s of waiting
 // threads' time; map the addresses with nm on the binary.
 #define WS_N 16
 static struct { void *ra; uint64_t n, ns; } wsite[WS_N];
 static PlatMutex ws_lock = PLAT_MUTEX_INIT;
 static uint64_t ws_t0;
-static int ws_on = -1;
 
 static void wait_site(void *ra, uint64_t ns) {
     plat_mutex_lock(&ws_lock);
@@ -453,19 +523,12 @@ static void wait_site(void *ra, uint64_t ns) {
     plat_mutex_unlock(&ws_lock);
 }
 
-int vk_sync_fence_wait(uint64_t value, uint64_t timeout_ns) {
-    uint64_t p0 = perf_begin(), w0 = kern_now_ns();
-    int ok = fence_wait_impl(value, timeout_ns);
-    perf_end(PERF_FENCE, p0);
-    perf_gpu_wait(p0);
-    if (ws_on < 0) ws_on = getenv("XC2_WAIT_SITES") && !strcmp(getenv("XC2_WAIT_SITES"), "1");
-    if (ws_on) wait_site(__builtin_return_address(0), kern_now_ns() - w0);
-    return ok;
-}
-
-static int fence_wait_impl(uint64_t value, uint64_t timeout_ns) {
+static int fence_wait_impl(uint64_t value, uint64_t timeout_ns, const char *site, void *caller) {
+    uint64_t begin = perf_begin();
     vk_sync_start();
     plat_mutex_lock(&st_lock);
+    uint64_t entered = trace_fences ? kern_now_ns() : 0;
+    uint64_t issued_at_entry = issued, done_at_entry = done;
     int ok;
     if (value > issued && value > reserved) {
         ok = 0;   // never submitted nor queued: never reached (as in the null back end)
@@ -482,8 +545,33 @@ static int fence_wait_impl(uint64_t value, uint64_t timeout_ns) {
         }
         ok = done >= value;
     }
+    FenceTiming timing = {0};
+    if (trace_fences && fence_history[value % FENCE_HISTORY].value == value)
+        timing = fence_history[value % FENCE_HISTORY];
     plat_mutex_unlock(&st_lock);
+    uint64_t end = trace_fences ? kern_now_ns() : 0;
+    perf_end(PERF_FENCE, begin);
+    perf_gpu_wait(begin);
+    if (ws_on) wait_site(caller, kern_now_ns() - begin);
+    if (trace_fences && (!ok || end - begin >= 100000)) {
+        rt_log("vk: fence trace %s %u %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %d %llu %llu %llu %llu %llu",
+               site, (unsigned)plat_thread_id(), (unsigned long long)value, (unsigned long long)timing.frame,
+               (unsigned long long)begin, (unsigned long long)entered, (unsigned long long)timing.issued_ns,
+               (unsigned long long)timing.observed_ns, (unsigned long long)timing.published_ns,
+               (unsigned long long)end, (unsigned long long)issued_at_entry, (unsigned long long)done_at_entry, ok,
+               (unsigned long long)timing.record_ns, (unsigned long long)timing.recorded_ns,
+               (unsigned long long)timing.queue_ns, (unsigned long long)timing.locked_ns,
+               (unsigned long long)timing.returned_ns);
+    }
     return ok;
+}
+
+int vk_sync_fence_wait_at(uint64_t value, uint64_t timeout_ns, const char *site) {
+    return fence_wait_impl(value, timeout_ns, site, __builtin_return_address(0));
+}
+
+int vk_sync_fence_wait(uint64_t value, uint64_t timeout_ns) {
+    return fence_wait_impl(value, timeout_ns, "other", __builtin_return_address(0));
 }
 
 uint64_t vk_sync_fence_done(void) { return __atomic_load_n(&done, __ATOMIC_ACQUIRE); }
@@ -497,7 +585,7 @@ uint64_t vk_sync_reserved(void) {
 
 void vk_sync_finish(void) {
     vk_sync_start();
-    vk_sync_fence_wait(__atomic_load_n(&issued, __ATOMIC_ACQUIRE), UINT64_MAX);
+    vk_sync_fence_wait_at(__atomic_load_n(&issued, __ATOMIC_ACQUIRE), UINT64_MAX, "finish");
     vk_upload_flush(1);
 }
 

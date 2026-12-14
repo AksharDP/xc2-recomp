@@ -46,6 +46,12 @@ typedef struct {
     uint64_t frame_id;
 } VkSlFgFrameParams;
 
+typedef struct {
+    uint64_t frame_id;
+    VkImage depth;
+    uint32_t generation;
+} VkSlPresentFrame;
+
 // Startup & teardown (vk_device.c)
 int vk_sl_init(void);
 void vk_sl_release_resources(void);
@@ -69,7 +75,7 @@ void vk_sl_ensure_dlssg_loaded(int loaded);
 void vk_sl_destroy_swapchain(VkDevice dev, VkSwapchainKHR sc, const VkAllocationCallbacks *alloc);
 VkResult vk_sl_get_swapchain_images(VkDevice dev, VkSwapchainKHR sc, uint32_t *count, VkImage *images);
 VkResult vk_sl_acquire_next_image(VkDevice dev, VkSwapchainKHR sc, uint64_t timeout, VkSemaphore sem, VkFence fence, uint32_t *idx);
-VkResult vk_sl_queue_present(VkQueue queue, const VkPresentInfoKHR *pi, uint64_t frame_id);
+VkResult vk_sl_queue_present(VkQueue queue, const VkPresentInfoKHR *pi, VkSlPresentFrame frame);
 
 // Feature availability (meaningful after physical device probe / device creation)
 int vk_sl_dlss_available(void);
@@ -82,6 +88,10 @@ int vk_sl_reflex_available(void);
 int vk_sl_dlss_wanted(void);     // XC2_DLSS=1 and DLSS supported
 int vk_sl_dlssg_wanted(void);    // XC2_DLSS_FG!=off, DLSS-G supported, and DLSS or FSR3 provides scene inputs
 int vk_sl_dlssg_active(void);    // swapchain is running with DLSS-G enabled for present
+int vk_sl_dlssg_parallel(void);
+int vk_sl_dlssg_pace_ready(void);
+uint32_t vk_dlssg_height(void);
+void vk_sl_dlssg_before_write(VkImage depth);
 int vk_sl_dlssg_loaded(void);    // kFeatureDLSS_G is currently loaded on the device
 int vk_sl_reflex_wanted(void);   // XC2_REFLEX!=off OR DLSS-G wanted
 int vk_sl_reflex_active(void);

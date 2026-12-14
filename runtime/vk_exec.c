@@ -633,6 +633,7 @@ static void pass_open(VkExec *ex, uint32_t fbl) {
     ex->in_pass = 1;
 }
 
+
 void vk_exec_pass_end(VkExec *ex) {
     if (!ex->in_pass) return;
     vk_exec_oq_pass_end(ex);
@@ -899,7 +900,7 @@ static void set_rt(VkExec *ex, const p_set_rt *r) {
 // (vkQueueSubmit2, a command buffer, the mirror prologue), and a fight frame of 2,000 draws made 15 parts on the 7900X;
 // a millisecond of recording is a fraction of a millisecond of GPU work, so the GPU still starts early.
 static int split_n = -1, split_draws, part_start;
-static uint64_t split_ns, part_t0;
+static uint64_t split_ns, first_split_ns, part_t0;
 static uint64_t n_parts, n_subs;
 
 static void maybe_split(VkExec *ex) {
@@ -912,11 +913,22 @@ static void maybe_split(VkExec *ex) {
         if (split_n < 0) split_n = 0;
         int us = cfg_int("XC2_SPLIT_US");
         split_ns = us > 0 ? (uint64_t)us * 1000 : 0;
+        first_split_ns = split_ns;
+        const char *first = getenv("XC2_SPLIT_FIRST_US");
+        if (first && *first && split_n && split_ns) {
+            char *end = NULL;
+            long first_us = strtol(first, &end, 10);
+            if (end != first && !*end && first_us > 0 && first_us < us) {
+                first_split_ns = (uint64_t)first_us * 1000;
+                rt_log("vk: first replay part minimum %ld us", first_us);
+            }
+        }
         rt_log("vk: replay command buffer split every %d draws between passes, parts of at least %d us%s", split_n,
                us > 0 ? us : 0, split_n ? "" : " (off)");
     }
     if (!split_n || ex->in_pass || split_draws < split_n) return;
-    if (split_ns && kern_now_ns() - part_t0 < split_ns) return;   // split_draws stays: the next draw asks again
+    uint64_t minimum_ns = part_start ? split_ns : first_split_ns;
+    if (minimum_ns && kern_now_ns() - part_t0 < minimum_ns) return;
     split_draws = 0;
     if (ex->recorded == part_start) return;
     ex->cb = vk_sync_split();
