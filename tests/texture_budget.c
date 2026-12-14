@@ -31,16 +31,22 @@ void vmaGetAllocationInfo(VmaAllocator vma, VmaAllocation a, VmaAllocationInfo *
     info->memoryType = (uintptr_t)a == 6 ? 1 : 0;
     info->size = 4096;
 }
+static uintptr_t expected_image(unsigned index) {
+    // Image 8 is covered by a later write. The rest stay in release order.
+    return index < 2 ? 8 - index : 7 + index;
+}
 void vk_exec_image_gone(VkImage image) {
-    assert((uintptr_t)image == 7 + invalidated++);
+    assert((uintptr_t)image == expected_image(invalidated++));
 }
 void vk_defer_image(VkImage image, VmaAllocation a) {
-    assert((uintptr_t)image == 7 + retired++ && a);
+    assert((uintptr_t)image == expected_image(retired++) && a);
 }
 static void add(uintptr_t i) {
     Tex *e = calloc(1, sizeof *e);
     assert(e);
     e->key.addr = 4096 * i;
+    e->pub.addr = e->key.addr;
+    e->t.L.size = 4096;
     e->pub.image = (VkImage)i;
     e->released = 1;
     e->alloc = i == 1 ? NULL : (VmaAllocation)i;
@@ -96,6 +102,25 @@ int main(void) {
     rel_tail->gpu_dirty = 1;
     assert(!released_cpu_backed_bytes(&context, rel_tail));
     rel_tail->gpu_dirty = 0;
+    uint64_t addr = 8 * 4096;
+    Tex *target = nvn_hm_get(&by_addr, &addr);
+    Tex writer = {0};
+    Tex *owners[] = {&writer};
+    owned = owners;
+    nowned = 1;
+    writer.pub.addr = addr - 128;
+    max_owned = writer.t.L.size = 4096 + 128;
+    assert(!covered_since_release(target));
+    ++gpu_writes;
+    assert(!covered_since_release(target));  // unrelated write
+    writer.gpu_seq = gpu_writes;
+    writer.t.L.size--;
+    assert(!covered_since_release(target));  // one byte short
+    writer.t.L.size++;
+    writer.released = 1;
+    assert(!covered_since_release(target));
+    writer.released = 0;
+    assert(covered_since_release(target));
     usage += 4097;
     rt_trace = RT_TRACE_PERF;
     sweep_budget(90);
@@ -130,6 +155,11 @@ int main(void) {
     report_evictions();
     rt_trace = 0;
     add(41);
+    // Cover even the protected and non-local entries. The two passes must
+    // still leave those alone and retire at most 32 eligible images in total.
+    writer.pub.addr = 4096;
+    max_owned = writer.t.L.size = 41 * 4096;
+    writer.gpu_seq = ++gpu_writes;
     usage = capacity;
     sweep_budget(90);
     assert(retired == 34 && nreleased == 7);
@@ -139,6 +169,9 @@ int main(void) {
     sweep_budget(90);
     assert(retired == 35 && invalidated == retired && nreleased == 6);
     assert(allocation_queries == 36);
+    owned = NULL;
+    nowned = 0;
+    max_owned = 0;
     assert(by_key.n == 6 && by_addr.n == 6);
     while (rel_head) {
         Tex *e = rel_head;

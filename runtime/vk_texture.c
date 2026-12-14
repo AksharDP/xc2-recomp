@@ -57,6 +57,7 @@ typedef struct Tex {
     uint8_t alloc_local;          // valid when alloc_bytes is nonzero
     uint32_t gpu_gen;             // page generation when the GPU write that set gpu_dirty was recorded
     uint64_t gpu_seq;             // order of that GPU write among all of them (gpu_writes)
+    uint64_t released_seq;        // GPU write sequence at the most recent release
     uint64_t gpu_fence;           // fence of the submission that made that write (0: not recorded in one)
     uint64_t wr_fence;            // any entry: newest submission recorded to write its image (render, copy, clear,
                                   // storage binding); ReadTexels waits for it instead of draining the replay queue
@@ -486,6 +487,7 @@ static void own_remove(Tex *e) {
 
 static void rel_append(Tex *e) {
     e->released_at = submit_epoch;
+    e->released_seq = gpu_writes;
     e->rel_next = NULL;
     e->rel_prev = rel_tail;
     if (rel_tail) rel_tail->rel_next = e;
@@ -593,6 +595,31 @@ static void trim_released(void) {
 
 #define PRESSURE_INTERVAL 8
 
+// Ranking hint only. Look back a bounded distance in the existing sorted
+// ownership list for a newer live image covering the entire storage range.
+// A missed match simply leaves this image in normal release order.
+static int covered_since_release(const Tex *e) {
+    uint64_t addr = e->pub.addr, size = e->t.L.size;
+    if (!size || size > UINT64_MAX - addr || e->released_seq == gpu_writes) return 0;
+    int i = owned_lower(addr + 1);
+    for (int left = 8; i && left; --left) {
+        const Tex *p = owned[--i];
+        uint64_t offset = addr - p->pub.addr;
+        if (offset >= max_owned) break;
+        if (!p->released && p->gpu_seq > e->released_seq && p->t.L.size >= offset + size)
+            return 1;
+    }
+    return 0;
+}
+
+static uint64_t retire_local(VkCtx *c, Tex *e) {
+    uint64_t size = released_cpu_backed_bytes(c, e);
+    if (!size || !e->alloc_local) return 0;
+    trace_eviction(&e->key, 1);
+    destroy_tex(e);
+    return size;
+}
+
 // Like trim_released, called at a submit boundary with tex_lock held. A texture
 // often comes back within a few submits. Give it a full interval before eviction.
 static void sweep_budget(unsigned percent) {
@@ -606,23 +633,32 @@ static void sweep_budget(unsigned percent) {
 
     VkCtx *c = vk_ctx();
     if (!c) return;
-    unsigned dropped = 0;
+    unsigned dropped = 0, preferred = 0;
     uint64_t retired = 0;
+    // No sorting or allocation under pressure. Both passes share one limit.
+    Tex *candidate = nowned ? rel_head : NULL;
+    for (unsigned i = 0; candidate && i < RELEASED_SWEEP_LIMIT && retired < used - limit; ++i) {
+        Tex *e = candidate;
+        if (submit_epoch - e->released_at < PRESSURE_INTERVAL) break;
+        candidate = e->rel_next;
+        if (reloadable(e) && covered_since_release(e)) {
+            uint64_t size = retire_local(c, e);
+            retired += size;
+            if (size) preferred++;
+        }
+    }
+    dropped = preferred;
     for (Tex *e = rel_head; e && dropped < RELEASED_SWEEP_LIMIT && retired < used - limit;) {
         if (submit_epoch - e->released_at < PRESSURE_INTERVAL) break;
         Tex *next = e->rel_next;
-        uint64_t size = released_cpu_backed_bytes(c, e);
-        if (size && e->alloc_local) {
-            retired += size;
-            trace_eviction(&e->key, 1);
-            destroy_tex(e);
-            dropped++;
-        }
+        uint64_t size = retire_local(c, e);
+        retired += size;
+        if (size) dropped++;
         e = next;
     }
     if (dropped && (rt_trace & RT_TRACE_PERF))
-        rt_log("perf: texture pressure: %.1f/%.1f MiB (%s), retired %u images (%.1f MiB deferred)",
-               used / 1048576.0, budget / 1048576.0, exact ? "driver" : "allocator", dropped, retired / 1048576.0);
+        rt_log("perf: texture pressure: %.1f/%.1f MiB (%s), retired %u images (%u covered, %.1f MiB deferred)",
+               used / 1048576.0, budget / 1048576.0, exact ? "driver" : "allocator", dropped, preferred, retired / 1048576.0);
 }
 
 static uint64_t released_target(void) {
