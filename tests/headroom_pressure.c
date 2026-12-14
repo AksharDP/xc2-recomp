@@ -21,6 +21,15 @@ int main(void) {
     assert(vk_large_heap_block("-1", 1) == VK_COMPACT_BLOCK_BYTES);
     assert(!vk_large_heap_block("1025", 0) && !vk_large_heap_block("64x", 0));
     assert(!vk_large_heap_block("4294967360", 0));
+    assert(!block_mib(NULL) && !block_mib("") && !block_mib("0") && !block_mib("-1"));
+    assert(!block_mib("1025") && !block_mib("1.5") && !block_mib("1e2"));
+    assert(vk_large_heap_block("1e2", 1) == VK_COMPACT_BLOCK_BYTES);
+    for (int i = 1; i <= 1024; ++i) {
+        char text[12];
+        snprintf(text, sizeof text, "%d", i);
+        assert(block_mib(text) == i);
+        assert(vk_large_heap_block(text, 1) == (VkDeviceSize)i << 20);
+    }
     assert(vk_large_heap_block("1024", 0) == (1024ull << 20));
     ctx.vma_block = vk_large_heap_block("64", 1);
     assert(block_size(&ctx, 0) == (64ull << 20));
