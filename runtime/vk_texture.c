@@ -43,6 +43,7 @@ typedef struct Tex {
     tex_t t;                      // the newest texture object seen with this key
     TexVkFormat f;
     VmaAllocation alloc;          // own memory; NULL when bound into pool memory
+    VkDeviceSize alloc_bytes;      // lazy, shared by the two released-list sweeps
     VmaAllocation bound_to;       // the pool memory it is bound into
     uint32_t wgen;                // page generation of the last upload check
     uint32_t lwgen[16];           // per-level page generation of the last upload (see level_mask)
@@ -53,6 +54,7 @@ typedef struct Tex {
     int last_ch;                  // last vk_mem_changed result of make_fresh: 1 written, 0 clean, -1 not tracked
     struct Tex *next_at;          // other entries at the same storage address
     uint8_t gpu_dirty;            // mirrored, and the GPU wrote the image after the last write-back to the storage
+    uint8_t alloc_local;          // valid when alloc_bytes is nonzero
     uint32_t gpu_gen;             // page generation when the GPU write that set gpu_dirty was recorded
     uint64_t gpu_seq;             // order of that GPU write among all of them (gpu_writes)
     uint64_t gpu_fence;           // fence of the submission that made that write (0: not recorded in one)
@@ -531,11 +533,18 @@ static int reloadable(const Tex *e) {
     return e->released && e->alloc && e->pub.mirrored && !e->pub.gpu_owned && !e->gpu_dirty && !e->wr_fence;
 }
 
-static uint64_t released_cpu_backed_bytes(VkCtx *c, const Tex *e) {
+// The allocation stays with this image until destruction. Cache its size and
+// heap class under tex_lock, but always check the current ownership and fences.
+static uint64_t released_cpu_backed_bytes(VkCtx *c, Tex *e) {
     if (!reloadable(e)) return 0;
-    VmaAllocationInfo ai;
-    vmaGetAllocationInfo(c->vma, e->alloc, &ai);
-    return ai.size;
+    if (!e->alloc_bytes) {
+        VmaAllocationInfo ai;
+        vmaGetAllocationInfo(c->vma, e->alloc, &ai);
+        uint32_t heap = c->mem_props.memoryTypes[ai.memoryType].heapIndex;
+        e->alloc_local = !!(c->mem_props.memoryHeaps[heap].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT);
+        e->alloc_bytes = ai.size;
+    }
+    return e->alloc_bytes;
 }
 
 // Reclaim only released, reloadable images. The ordinary destruction path invalidates
@@ -572,15 +581,11 @@ static void sweep_budget(unsigned percent) {
     for (Tex *e = rel_head; e && dropped < RELEASED_SWEEP_LIMIT && retired < used - limit;) {
         if (submit_epoch - e->released_at < PRESSURE_INTERVAL) break;
         Tex *next = e->rel_next;
-        if (reloadable(e)) {
-            VmaAllocationInfo ai;
-            vmaGetAllocationInfo(c->vma, e->alloc, &ai);
-            uint32_t heap = c->mem_props.memoryTypes[ai.memoryType].heapIndex;
-            if (c->mem_props.memoryHeaps[heap].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
-                retired += ai.size;
-                destroy_tex(e);
-                dropped++;
-            }
+        uint64_t size = released_cpu_backed_bytes(c, e);
+        if (size && e->alloc_local) {
+            retired += size;
+            destroy_tex(e);
+            dropped++;
         }
         e = next;
     }

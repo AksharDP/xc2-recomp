@@ -5,7 +5,7 @@
 
 static VkCtx context;
 static uint64_t usage, capacity;
-static unsigned queries, invalidated, retired;
+static unsigned queries, invalidated, retired, allocation_queries;
 static int mib, compact, low;
 unsigned rt_trace;
 
@@ -25,6 +25,7 @@ int vk_mem_vram(uint64_t *used, uint64_t *budget, int *exact) {
 }
 void vmaGetAllocationInfo(VmaAllocator vma, VmaAllocation a, VmaAllocationInfo *info) {
     (void)vma;
+    ++allocation_queries;
     info->memoryType = (uintptr_t)a == 6 ? 1 : 0;
     info->size = 4096;
 }
@@ -78,6 +79,21 @@ int main(void) {
     usage = 9000000;
     sweep_budget(90);
     assert(queries == 2 && !retired);
+    assert(!allocation_queries);
+    // Repeated byte scans and pressure sweeps share allocation metadata.
+    for (unsigned pass = 0; pass < 100; ++pass) {
+        uint64_t bytes = 0;
+        for (Tex *e = rel_head; e; e = e->rel_next)
+            bytes += released_cpu_backed_bytes(&context, e);
+        assert(bytes == 35 * 4096);
+    }
+    assert(allocation_queries == 35);
+    rel_tail->wr_fence = 1;
+    assert(!released_cpu_backed_bytes(&context, rel_tail));
+    rel_tail->wr_fence = 0;
+    rel_tail->gpu_dirty = 1;
+    assert(!released_cpu_backed_bytes(&context, rel_tail));
+    rel_tail->gpu_dirty = 0;
     usage += 4097;
     sweep_budget(90);
     assert(retired == 2 && nreleased == 38);
@@ -90,6 +106,7 @@ int main(void) {
     submit_epoch += 8;
     sweep_budget(90);
     assert(retired == 35 && invalidated == retired && nreleased == 6);
+    assert(allocation_queries == 36);
     assert(by_key.n == 6 && by_addr.n == 6);
     while (rel_head) {
         Tex *e = rel_head;
