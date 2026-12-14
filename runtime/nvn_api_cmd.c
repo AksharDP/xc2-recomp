@@ -20,6 +20,7 @@
 #include "cfg.h"
 #include "gfx.h"
 #include "host.h"
+#include "memory_pressure.h"
 #include "nvn_api.h"
 #include "nvn_hmap.h"
 #include "platform/platform.h"
@@ -76,13 +77,37 @@ static void put_hdr(uint8_t *p, uint32_t op, uint32_t size) {
     memcpy(p, &h, sizeof h);
 }
 
+static void release_cached_copies(void);
+
+// A growing recording belongs to its writer. Retry outside the copy locks and
+// let other guest threads run while the host makes memory available.
+static uint8_t *retry_recording(uint8_t *old, size_t cap) {
+    release_cached_copies();
+    uint8_t *p = realloc(old, cap);
+    if (p) return p;
+    NVN_BLOCKING();
+    for (unsigned i = 0; i < 10; i++) {
+        plat_sleep_ms(10);
+        p = realloc(old, cap);
+        if (p) break;
+    }
+    return p;
+}
+
 static void cmd_reserve(cmd_t *o, size_t need) {
-    if (o->seg && o->cur + need + OP_RESERVE <= o->end) return;
+    if (o->seg && (size_t)(o->end - o->cur) >= OP_RESERVE &&
+        need <= (size_t)(o->end - o->cur) - OP_RESERVE) return;
     size_t used = o->seg ? (size_t)(o->cur - o->seg) : 0;
     size_t cap = o->seg ? (size_t)(o->end - o->seg) : 0;
     if (!cap) cap = 64 << 10;
-    while (used + need + OP_RESERVE > cap) cap *= 2;
+    if (used > PTRDIFF_MAX - OP_RESERVE || need > PTRDIFF_MAX - OP_RESERVE - used)
+        rt_fatal("nvn: command recording size overflow");
+    while (used + need + OP_RESERVE > cap) {
+        if (cap > PTRDIFF_MAX / 2) rt_fatal("nvn: command recording capacity overflow");
+        cap *= 2;
+    }
     uint8_t *b = realloc(o->seg, cap);
+    if (!b) b = retry_recording(o->seg, cap);
     if (!b) rt_fatal("nvn: command recording buffer of %zu bytes", cap);
     o->seg = b;
     o->cur = b + used;
@@ -218,6 +243,16 @@ static int fl_n;
 static uint64_t fl_bytes;
 static PlatMutex fl_lock = PLAT_MUTEX_INIT;
 
+// Only blocks already returned by copy_free are disposable. Leave live handles
+// and copies still referenced by queued submissions alone.
+static void release_cached_copies(void) {
+    mem_request_trim();
+    plat_mutex_lock(&fl_lock);
+    while (fl_n) free(fl[--fl_n].p);
+    fl_bytes = 0;
+    plat_mutex_unlock(&fl_lock);
+}
+
 static int copy_cache_on(void) {
     static int on = -1;
     if (on < 0) on = !(cfg_is_set("XC2_COPY_CACHE") && !cfg_bool("XC2_COPY_CACHE"));
@@ -244,6 +279,11 @@ static copy_prefix *copy_alloc(uint64_t bytes) {
         plat_mutex_unlock(&fl_lock);
     }
     if (!p) p = malloc(need);
+    if (!p) {
+        // Submit can hold copy_lock here. Reclaim idle blocks and retry once without sleeping.
+        release_cached_copies();
+        p = malloc(need);
+    }
     if (!p) rt_fatal("nvn: out of memory (recording copy, %zu bytes)", need);
     ((copy_prefix *)p)->cap = got;   // a reused block can be up to twice the need: copy_free caches it at this size
     return p;
