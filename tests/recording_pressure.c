@@ -23,13 +23,15 @@ static void *try_alloc(size_t n) { return fail() ? NULL : malloc(n); }
 uint32_t mem_trim_pending;
 static jmp_buf fatal;
 static cmd_t cmd;
+// This single-threaded fixture checks lock ownership without the SDL platform layer.
+void plat_mutex_lock(PlatMutex *m) { assert(!m->p); m->p = m; }
+void plat_mutex_unlock(PlatMutex *m) { assert(m->p == m); m->p = NULL; }
 int cfg_is_set(const char *name) { return 0; }
 int cfg_bool(const char *name) { return 0; }
 int kern_core_away(void) { assert(!away); return away = 1; }
 void kern_core_back(int *token) { assert(*token && away); away = 0; }
 void test_sleep(uint32_t delay) {
-    assert(away && delay == 10 && plat_mutex_trylock(&fl_lock));
-    plat_mutex_unlock(&fl_lock);
+    assert(away && delay == 10 && !fl_lock.p && !copy_lock.p);
     ++sleeps;
 }
 void rt_fatal(const char *fmt, ...) { longjmp(fatal, 1); }

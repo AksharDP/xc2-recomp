@@ -14,7 +14,7 @@ def main():
         for case in ("commit", "texture", "headroom", "recording"):
             exe = Path(tmp) / case
             sources = [f"tests/{case}_pressure.c"]
-            if case != "headroom":
+            if case in ("commit", "texture"):
                 sources += ["runtime/platform/linux.c"]
             subprocess.run(["clang", *flags, *sources, "-lm", "-pthread", "-o", exe], cwd=ROOT, check=True)
             subprocess.run([exe], check=True, timeout=15)

@@ -26,5 +26,5 @@ jobs:
       - name: Check command recording allocation recovery
         run: |
           clang -Iruntime -O1 -ffunction-sections -fdata-sections -Wl,--gc-sections \
-            tests/recording_pressure.c runtime/platform/linux.c -lm -pthread -o "$RUNNER_TEMP/recording-pressure"
+            tests/recording_pressure.c -lm -o "$RUNNER_TEMP/recording-pressure"
           timeout 15 "$RUNNER_TEMP/recording-pressure"
