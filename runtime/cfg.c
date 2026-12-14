@@ -33,23 +33,23 @@ static int save_ok = 1;                         // the last cfg_save_to wrote (o
 // Every name the runtime reads (and the patch sets in generated/), without the prefix. A file key outside this list is
 // logged as unknown. A new variable goes here too, or its ini key logs a harmless "unknown key" line.
 static const char *const known[] = {
-    "AA", "AB", "APP_POOL", "ASSUME_FOCUS", "ASTC", "ASTC_TIME", "ASYNC_PREEMPT", "AUDIO", "AUDIO_OFF", "AUDIO_PREFILL_MS",
+    "AA", "AB", "ANISOTROPY", "APP_POOL", "ASSUME_FOCUS", "ASTC", "ASTC_TIME", "ASYNC_PREEMPT", "AUDIO", "AUDIO_DEVICE", "AUDIO_OFF", "AUDIO_PREFILL_MS",
     "BACKGROUND_WINDOW", "BIND_A", "BIND_B", "BIND_DOWN", "BIND_L", "BIND_LCLICK", "BIND_LEFT", "BIND_LSTICK_DOWN", "BIND_LSTICK_LEFT",
     "BIND_LSTICK_RIGHT", "BIND_LSTICK_UP", "BIND_MINUS",
     "BIND_PLUS", "BIND_R", "BIND_RCLICK", "BIND_RIGHT", "BIND_RSTICK_DOWN", "BIND_RSTICK_LEFT", "BIND_RSTICK_RIGHT", "BIND_RSTICK_UP",
     "BIND_SKIP", "BIND_STATS", "BIND_UP", "BIND_X", "BIND_Y",
     "BIND_ZL", "BIND_ZR", "BLOCK_VIEWS_3D", "CALLCAP", "CALLCAP_FILES", "CALLCAP_MB", "CALLCAP_MS", "CAPTURE", "CLOTH_REALTIME", "CORE_DIAG", "CORE_FLOAT", "COPY_CACHE", "COPY_PAR", "COPY_PAR_MIN", "CRASH_DUMP", "CRASH_TEST", "CRIT", "CRIT_OUT", "CUTSCENE_30", "DEBUG_CONSOLE", "DESC_TEMPLATE", "DEVICE_PROFILE", "DRAW_CALLERS", "DUMP", "DUMP_BUF", "DUMP_DIR", "DUMP_LOG", "DUMP_MESH", "DUMP_ONLY", "DUMP_PASS", "DUMP_PASS_ONLY", "DUMP_RAWF", "DUMP_SKIP_RUNS", "DUMP_TEX", "DUMP_UBO",
     "EFFSPD_FIX", "EXEFS", "FEEDBACK", "FEEDBACK_SNAP", "FIX_C0", "FIX_ZERO", "FLIGHT", "FLIGHT_AT", "FLIGHT_CPU", "FLIGHT_DIR", "FLIGHT_EXIT", "FLIGHT_FRAMES",
-    "FLIGHT_SLOW_MS", "FNPROF", "FLIGHT_SPIKE_MS", "FLIGHT_THUMBS", "FPS60", "FPS_LIMIT", "FRAME_BOUND", "FRAME_GEN", "FRAME_GEN_TEST", "FRAME_GUARD","FREEZE_IDLE", "FREE_CORES", "FSR3", "FSR_BUILTIN", "FSR_DEBUG_VIEW", "FSR_JITTER", "FSR_MIP_BIAS", "FSR_REACTIVE", "FSR_SHARPNESS", "FSR_VERSION", "GAME_TAA", "FULLSCREEN", "GAME_LANGS", "GATHER_BIAS", "GLOW_AUDIT", "GLOW_FULL", "GLOW_ORTHO", "GPL", "GPL_DRAW_BUILD", "GPU",
+    "FLIGHT_SLOW_MS", "FNPROF", "FLIGHT_SPIKE_MS", "FLIGHT_THUMBS", "FPS60", "FPS_LIMIT", "FRAME_BOUND", "FRAME_GEN", "FRAME_GEN_TEST", "FRAME_GUARD","FREEZE_IDLE", "FREE_CORES", "FSR3", "FSR_BUILTIN", "FSR_DEBUG_VIEW", "FSR_JITTER", "FSR_MIP_BIAS", "FSR_REACTIVE", "FSR_SHARPNESS", "FSR_VERSION", "GAME_TAA", "FULLSCREEN", "GAMEPAD_ONLY", "GAME_LANGS", "GATHER_BIAS", "GLOW_AUDIT", "GLOW_FULL", "GLOW_ORTHO", "GPL", "GPL_DRAW_BUILD", "GPU",
     "GPU_INDEX", "GPU_NAME", "HANG_DUMP", "HIGHFPS_FIX", "HID_TRACE", "HUD_CENTER", "INFLATE_CACHE", "INFLATE_STATS", "INPUT", "INPUT_RECORD", "INPUT_SCRIPT", "JIGGLE_GUARD", "JOB_POLL", "LANG", "LIB_PREBUILD",
-    "LIB_PREBUILD_KEEP", "LIB_PREBUILD_THREADS", "LOCALE", "LOD_GUARD", "LOW_TEXTURE_CACHE", "LSTICK_DEADZONE", "MEMORY", "MENU_LANG", "MENU_TEST",
+    "LIB_PREBUILD_KEEP", "LIB_PREBUILD_THREADS", "LOCALE", "LOD_GUARD", "LOW_TEXTURE_CACHE", "LSTICK_DEADZONE", "MATERIAL_LOD_BIAS", "MEMORY", "MENU_LANG", "MENU_TEST",
     "MENU_TEST_DIR", "MENU_TEST_SET", "MINIMAL_LAYOUT", "MIRROR_GAP", "MIRROR_LAZY", "MIRROR_STAGE", "MIRROR_WB", "MODS_BUILD", "MODS_DIR", "MODS_DISABLED", "MODS_ORDER", "MOTION", "MOUSE_SENS", "MOVIE_HOST", "MOVIE_PACE",
-    "ONE_PER_CORE", "ONLY_PROG", "OPERATION_MODE", "NO_GAME_SHARPEN", "OQ_GPU", "OQ_VISIBLE", "OUTPUT_RES", "PACE", "PAD_LAYOUT", "PATCH_OUTPUT", "PATCH_SCENE", "PERF_OVERLAY", "PERF_SLOW_MS", "PICTURE_FIT", "PIPELINE_CACHE", "PIPE_MEMO", "PIPE_PREBUILD", "PIPE_SKIP", "PIPE_SYNC", "PIPE_WAIT",
+    "ONE_PER_CORE", "ONLY_PROG", "OPERATION_MODE", "NO_GAME_SHARPEN", "OQ_GPU", "OQ_VISIBLE", "OUTPUT_RES", "PACE", "PAD_BACKGROUND", "PAD_LAYOUT", "PATCH_OUTPUT", "PATCH_SCENE", "PERF_OVERLAY", "PERF_SLOW_MS", "PICTURE_FIT", "PIPELINE_CACHE", "PIPE_MEMO", "PIPE_PREBUILD", "PIPE_SKIP", "PIPE_SYNC", "PIPE_WAIT",
     "POWER_THROTTLING", "PREWARM_XLATE", "PROBE_MOVIE", "PROBE_MOVIE_SHOT", "PROFILE", "PROFILE_CHAINS", "PROFILE_DIR", "PROFILE_FRAMES",
     "PROFILE_MAIN", "PROFILE_RENDER", "PROG_COPY", "PROMPTS", "PULSE_FIX", "PUSH_SKIP", "PUSH_STAGE", "QTE_FIX", "QTE_GRADE_BY_RING", "RDOC", "RDOC_DIR", "RDOC_DLL", "REALTIME", "REC_END", "REEXEC",
     "RENDER_SCALE", "REPLAY_ASYNC", "RES_BUFFER",
     "REPLAY_CHECK", "RESOLVE_CHECK", "ROMFS", "ROMFS_INDEX", "ROMFS_MMAP", "ROMFS_MODS", "ROMFS_PATCHES",
-    "ROMFS_PROOF_DIR", "ROMFS_VERIFY", "RSTICK_DEADZONE", "RUMBLE", "RUMBLE_CURVE", "RUMBLE_STRENGTH", "RUMBLE_TRIGGERS", "SEA_TOP", "SHADER_CACHE", "SHADOW", "SHADOW_CAPTURE",
+    "ROMFS_PROOF_DIR", "ROMFS_VERIFY", "RSTICK_DEADZONE", "RUMBLE", "RUMBLE_CURVE", "RUMBLE_STRENGTH", "RUMBLE_TRIGGERS", "SEA_TOP", "SHADER_CACHE", "HALF_SHADOWS", "SHADOW", "SHADOW_CAPTURE",
     "SHADER_MEMO", "SHARED_FONTS", "SHARPNESS", "SHOTS", "SHOTS_DIR", "SHOTS_FULL", "SNAP_SYNC", "SPEED_PROBE", "SPIN", "SPIN_HANDOFF_US", "SPLIT_DRAWS", "SUBMIT_WAIT", "SPLIT_US", "STG_LAZY", "STICK_DEADZONE", "STOP_FRAME", "SWKBD_ANSWER",
     "SWKBD_TEST", "TEST_PAD", "TEST_PREPARE_SHADERS", "TEX_ALIAS", "TEX_ASYNC", "TEX_MEMO", "TIMER_1MS", "TRACE", "UBO_SNAPSHOT", "UPSCALER", "VARYING_REPAIR", "VK_DYN_A2C", "VK_DYN_VERTEX", "VK_NO_FLOAT64",
     "VK_API", "VK_HIDE_EXT", "VK_KHR_DISPATCH", "VK_PRESENT", "VK_RECORDER", "VK_SSBO_ALIGN", "VK_SUBGROUP", "VK_SUBGROUP_PIN", "VK_VALIDATION", "VOLUME", "VRAM_HEADROOM", "VRAM_LIMIT", "VS_OUTS",
@@ -61,17 +61,19 @@ static const struct { const char *key, *section; } sections[] = {
     {"FPS_LIMIT", "frame rate"}, {"FPS60", "frame rate"}, {"CUTSCENE_30", "frame rate"},
     {"REALTIME", "frame rate"}, {"CLOTH_REALTIME", "frame rate"}, {"HIGHFPS_FIX", "frame rate"}, {"JIGGLE_GUARD", "frame rate"},
     {"FULLSCREEN", "display"}, {"WINDOW_SIZE", "display"}, {"PERF_OVERLAY", "display"}, {"VK_PRESENT", "display"},
-    {"GPU_INDEX", "display"}, {"OUTPUT_RES", "display"}, {"HUD_CENTER", "display"}, {"RENDER_SCALE", "display"}, {"UPSCALER", "display"},
+    {"GPU_INDEX", "display"}, {"OUTPUT_RES", "display"}, {"ANISOTROPY", "display"}, {"MATERIAL_LOD_BIAS", "display"}, {"HUD_CENTER", "display"}, {"RENDER_SCALE", "display"}, {"UPSCALER", "display"},
     {"GAME_TAA", "display"}, {"NO_GAME_SHARPEN", "display"}, {"AA", "display"}, {"SHARPNESS", "display"},
-    {"PICTURE_FIT", "display"},
+    {"PICTURE_FIT", "display"}, {"HALF_SHADOWS", "display"},
     {"FSR3", "display"}, {"FSR_VERSION", "display"}, {"FSR_SHARPNESS", "display"},
     {"FRAME_GEN", "display"},
     {"DEVICE_PROFILE", "display"},
     {"MODS_DIR", "mods"}, {"MODS_ORDER", "mods"}, {"MODS_DISABLED", "mods"}, {"MODS_BUILD", "mods"},
     {"MENU_LANG", "language"}, {"LANG", "language"}, {"GAME_LANGS", "language"}, {"OPERATION_MODE", "language"},
-    {"VOLUME", "audio"},
+    {"VOLUME", "audio"}, {"AUDIO_DEVICE", "audio"},
     {"MOTION", "input"}, {"RUMBLE_STRENGTH", "input"}, {"RUMBLE_CURVE", "input"}, {"RUMBLE_TRIGGERS", "input"},
+    {"GAMEPAD_ONLY", "input"},
     {"PAD_LAYOUT", "input"}, {"PROMPTS", "input"}, {"STICK_DEADZONE", "input"}, {"LSTICK_DEADZONE", "input"}, {"RSTICK_DEADZONE", "input"},
+    {"PAD_BACKGROUND", "input"},
     {"MOUSE_SENS", "input"}, {"WALK_KEY", "input"}, {"WALK_SCALE", "input"}, {"INPUT_RECORD", "input"},
     {"BIND_A", "input"}, {"BIND_B", "input"}, {"BIND_X", "input"}, {"BIND_Y", "input"}, {"BIND_LCLICK", "input"},
     {"BIND_RCLICK", "input"}, {"BIND_L", "input"}, {"BIND_R", "input"}, {"BIND_ZL", "input"}, {"BIND_ZR", "input"},
@@ -102,13 +104,15 @@ static const CfgMeta metas[] = {
     {"FULLSCREEN", "0", "0|1", LIVE}, {"WINDOW_SIZE", "1920x1080", NULL, LIVE},
     {"VK_PRESENT", "mailbox", "mailbox|fifo|immediate", LIVE}, {"GPU_INDEX", "", NULL, RESTART},
     {"PERF_OVERLAY", "off", "off|fps|full", LIVE},
+    {"ANISOTROPY", "0", "0|1|2|4|8|16", RESTART}, {"MATERIAL_LOD_BIAS", "0", "-2..2", RESTART},
     {"OUTPUT_RES", "1280x720", NULL, RESTART}, {"RENDER_SCALE", "game", "game|50|67|75|100", RESTART},
     {"HUD_CENTER", "1", "0|1", RESTART},
-    {"GAME_TAA", "1", "0|1", RESTART}, {"NO_GAME_SHARPEN", "0", "0|1", RESTART}, {"AA", "off", "off|fxaa|smaa", LIVE},
+    {"GAME_TAA", "1", "0|1", RESTART}, {"NO_GAME_SHARPEN", "0", "0|1", RESTART},
+    {"HALF_SHADOWS", "0", "0|1", RESTART}, {"AA", "off", "off|fxaa|smaa", LIVE},
     {"UPSCALER", "fsr", "fsr|bilinear", LIVE}, {"SHARPNESS", "80", "0..100", LIVE},
     {"PICTURE_FIT", "keep", "keep|stretch", LIVE}, {"FSR3", "0", "0|1", LIVE},
     {"FSR_VERSION", "auto", "auto|4|3", LIVE}, {"FSR_SHARPNESS", "0", "0..100", LIVE}, {"FRAME_GEN", "0", "0|1", LIVE},
-    {"DEVICE_PROFILE", "auto", "auto|desktop|deck", RESTART},
+    {"DEVICE_PROFILE", "auto", "auto|desktop|deck|compact", RESTART},
     // Game
     {"FPS_LIMIT", "120", "30|40|45|60|90|120|144|display", LIVE}, {"FPS60", "1", "0|1", LIVE},
     {"CUTSCENE_30", "1", "1|mixed|0", RESTART},
@@ -120,8 +124,11 @@ static const CfgMeta metas[] = {
     {"OPERATION_MODE", "docked", "docked|handheld", RESTART},
     // Sound, Controls
     {"VOLUME", "100", "0..100", LIVE},
+    {"AUDIO_DEVICE", "default", NULL, RESTART},
     {"MOTION", "1", "0|1", LIVE}, {"RUMBLE_STRENGTH", "130", "0..300", LIVE}, {"RUMBLE_CURVE", "0.6", "0.2..1.5", LIVE},
+    {"GAMEPAD_ONLY", "0", "0|1", LIVE},
     {"RUMBLE_TRIGGERS", "0", "0|1", LIVE}, {"PAD_LAYOUT", "auto", "auto|nintendo|xbox", LIVE},
+    {"PAD_BACKGROUND", "default", "default|auto|0|1", RESTART},
     {"PROMPTS", "auto", "auto|switch|xbox|playstation|keyboard", RESTART},
     {"STICK_DEADZONE", "8", "0..50", LIVE},
     {"LSTICK_DEADZONE", "", "0..50", LIVE}, {"RSTICK_DEADZONE", "", "0..50", LIVE},
@@ -178,7 +185,11 @@ static int is_known(const char *key) {
     return !strncmp(key, "CHEAT_", 6);   // cheats.c and the cheat patch sets (tools/cheats.py)
 }
 
+enum { PROFILE_DESKTOP, PROFILE_DECK, PROFILE_COMPACT };
+static int profile = -1;
+
 static void clear(void) {
+    profile = -1;   // cfg_load also starts a fresh profile in the configuration probe
     for (int i = 0; i < n_entries; i++) free(entries[i].key), free(entries[i].value);
     n_entries = 0;
 }
@@ -264,17 +275,23 @@ int cfg_load(const char *path) {
 
 // ---- device profiles: defaults for a known machine, below the environment and xc2.ini and above the table, so any
 // key the player sets wins and resetting a key in the menu returns to the profile's value. XC2_DEVICE_PROFILE = auto
-// (default: the Steam Deck when the firmware says so), desktop (none) or deck.
+// (default: the Steam Deck when the firmware says so), desktop (none), deck or compact.
 //
 // The Steam Deck (LCD Jupiter, OLED Galileo; 1280x800, 16:10, 4 Zen 2 cores, RDNA 2 with 8 CUs sharing 16 GB): the game
 // at 1280x720 with its own 5/6 scene, letterboxed in the 16:10 screen (XC2_PICTURE_FIT) until the game draws 16:10
 // itself; fullscreen and vsync, as gamescope composes Game Mode; 40 fps, which divides 40 Hz (and 120 Hz on the OLED).
 // Starting points to replace with measured ones (docs/tester-guide.md, Steam Deck).
-static const struct { const char *key, *value; } DECK[] = {
+typedef struct { const char *key, *value; } ProfileSetting;
+static const ProfileSetting DECK[] = {
     {"FULLSCREEN", "1"}, {"WINDOW_SIZE", "1280x800"}, {"OUTPUT_RES", "1280x720"}, {"RENDER_SCALE", "game"},
     {"VK_PRESENT", "fifo"}, {"FPS_LIMIT", "40"},
 };
-static int profile = -1;   // 0 none, 1 Steam Deck
+// Never infer a memory budget from the GPU model. Opt in once, then override individual
+// defaults in xc2.ini or the environment if translation or texture reloads become costly.
+static const ProfileSetting COMPACT[] = {
+    {"LOW_TEXTURE_CACHE", "1"}, {"VRAM_HEADROOM", "0"},
+    {"PREWARM_XLATE", "1"}, {"XLATE_PROCS", "1"},
+};
 
 static int read_line(const char *path, char *out, size_t n) {
     FILE *f = fopen(path, "r");
@@ -301,14 +318,20 @@ static int profile_of(void) {
     int p = __atomic_load_n(&profile, __ATOMIC_ACQUIRE);
     if (p >= 0) return p;
     const char *set = raw_get(PREFIX "DEVICE_PROFILE");
-    if (set && !strcmp(set, "deck")) p = 1;
-    else if (set && *set && strcmp(set, "auto")) p = 0;
-    else p = on_steam_deck();
+    if (set && !strcmp(set, "compact")) p = PROFILE_COMPACT;
+    else if (set && !strcmp(set, "deck")) p = PROFILE_DECK;
+    else if (set && *set && strcmp(set, "auto")) p = PROFILE_DESKTOP;
+    else p = on_steam_deck() ? PROFILE_DECK : PROFILE_DESKTOP;
     __atomic_store_n(&profile, p, __ATOMIC_RELEASE);
     return p;
 }
 
-const char *cfg_device_profile(void) { return profile_of() ? "deck" : "desktop"; }
+const char *cfg_device_profile(void) {
+    static const char *const names[] = {"desktop", "deck", "compact"};
+    return names[profile_of()];
+}
+
+int cfg_compact(void) { return profile_of() == PROFILE_COMPACT; }
 
 static const char *raw_get(const char *name) {
     const char *e = env_get(name);
@@ -323,9 +346,13 @@ static const char *raw_get(const char *name) {
 const char *cfg_get(const char *name) {
     const char *v = raw_get(name);
     const char *key = key_of(name);
-    if (v || !key || !profile_of()) return v;
-    for (size_t i = 0; i < sizeof DECK / sizeof *DECK; i++)
-        if (!strcasecmp(DECK[i].key, key)) return DECK[i].value;
+    if (v || !key) return v;
+    int p = profile_of();
+    if (p == PROFILE_DESKTOP) return NULL;
+    const ProfileSetting *settings = p == PROFILE_DECK ? DECK : COMPACT;
+    size_t count = p == PROFILE_DECK ? sizeof DECK / sizeof *DECK : sizeof COMPACT / sizeof *COMPACT;
+    for (size_t i = 0; i < count; i++)
+        if (!strcasecmp(settings[i].key, key)) return settings[i].value;
     return NULL;
 }
 
@@ -581,6 +608,9 @@ int cfg_save_to(const char *path) {
         for (int i = 0; i < nl; i++) {
             line_text(&lines[i], i == 0, t, sizeof t);
             if (line_key(t, 0, k, sizeof k) && !strcmp(k, entries[e].key)) {
+                // add() ignores empty values. Clear every spelling, or an older value
+                // (including a legacy XCX_ line) becomes active again on reload.
+                if (!*entries[e].value) replace[i] = e;
                 if (strncasecmp(t, LEGACY_PREFIX, PREFIX_LEN)) last = i;
                 else legacy_last = i;
             }
@@ -608,7 +638,8 @@ int cfg_save_to(const char *path) {
     Out o = {0};
     for (int i = 0; i < nl; i++) {
         if (drop[i]) {
-            // the line leaves the file; keys inserted after it still need a line ending before them
+            // The UTF-8 marker belongs to the file, even when Reset removes its first setting.
+            if (i == 0 && lines[i].n >= 3 && !memcmp(lines[i].s, "\xEF\xBB\xBF", 3)) put(&o, lines[i].s, 3);
         } else if (replace[i] >= 0) {
             // keep the line's indentation and key spelling, put the new value after " = "
             const char *s = lines[i].s;
@@ -708,7 +739,9 @@ static void load_ini(void) {
 
 void cfg_init(void) {
     load_ini();
-    if (profile_of())
+    if (cfg_compact())
+        rt_log("cfg: compact profile: smaller Vulkan blocks and reduced cache and shader worker defaults");
+    else if (profile_of() == PROFILE_DECK)
         rt_log("cfg: device profile Steam Deck: defaults for the keys xc2.ini does not set (XC2_DEVICE_PROFILE=desktop "
                "turns it off)");
 }

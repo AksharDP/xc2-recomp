@@ -69,6 +69,35 @@ int probe_cfg(void) {
     CHECK(cfg_load(path) == 0, "missing file is not an error");
     CHECK(cfg_get("XC2_FPS60") == NULL, "missing file leaves no keys");
 
+    static const char compact[] = "[display]\ndevice_profile = compact\n[performance]\nprewarm_xlate = 3\n";
+    // Clearing only XC2_ would expose inherited legacy XCX_ overrides.
+    static const char *const profile_keys[] = {
+        "DEVICE_PROFILE", "XLATE_PROCS", "PREWARM_XLATE", "VRAM_HEADROOM", "LOW_TEXTURE_CACHE", "FPS_LIMIT"
+    };
+    for (size_t i = 0; i < sizeof profile_keys / sizeof *profile_keys; ++i) {
+        char var[64];
+        snprintf(var, sizeof var, "XC2_%s", profile_keys[i]);
+        plat_setenv(var, NULL);
+        snprintf(var, sizeof var, "XCX_%s", profile_keys[i]);
+        plat_setenv(var, NULL);
+    }
+    CHECK(plat_file_write(path, compact, sizeof compact - 1) && cfg_load(path), "load compact profile");
+    CHECK(cfg_compact() && EQ(cfg_device_profile(), "compact"), "compact selected");
+    CHECK(EQ(cfg_get("XC2_XLATE_PROCS"), "1") && EQ(cfg_get("XC2_VRAM_HEADROOM"), "0"),
+          "compact limits runtime translation and spare blocks");
+    CHECK(cfg_bool("XC2_LOW_TEXTURE_CACHE") && !cfg_is_set("XC2_LOW_TEXTURE_CACHE"), "compact cache default");
+    CHECK(EQ(cfg_get("XC2_PREWARM_XLATE"), "3"), "ini wins over compact default");
+    plat_setenv("XC2_PREWARM_XLATE", "2");
+    CHECK(EQ(cfg_get("XC2_PREWARM_XLATE"), "2"), "environment wins over ini");
+    plat_setenv("XC2_PREWARM_XLATE", NULL);
+    plat_setenv("XC2_DEVICE_PROFILE", "deck");
+    CHECK(cfg_load(path) && !cfg_compact() && EQ(cfg_get("XC2_FPS_LIMIT"), "40"), "Deck retains its defaults");
+    plat_setenv("XC2_DEVICE_PROFILE", "desktop");
+    CHECK(cfg_load(path) && !cfg_compact() && !cfg_get("XC2_XLATE_PROCS"), "desktop keeps normal shader workers");
+    plat_setenv("XC2_DEVICE_PROFILE", NULL);
+    plat_file_delete(path);
+    CHECK(!cfg_load(path), "clear test profile");
+
     // cfg_set / cfg_save: only changed lines move, comments stay, a missing key goes under its section
     static const char before[] =
         "\xEF\xBB\xBF# my settings\r\n"
@@ -157,10 +186,32 @@ int probe_cfg(void) {
     CHECK(cfg_meta("BIND_A") == NULL && cfg_meta("FPS_COUNTER") == NULL && cfg_meta("NO_SUCH") == NULL,
           "meta: keys the menu does not show are NULL");
 
+    // Switching the last disabled mod back on saves an empty list. Older lines must not reappear on reload.
+    static const char disabled[] = "[mods]\n# mods_disabled = Example\nXCX_MODS_DISABLED = Old\n"
+                                   "mods_disabled = A\nXC2_MODS_DISABLED = B\nmods_order = B|A\n";
+    plat_setenv("XC2_MODS_DISABLED", NULL);
+    plat_setenv("XCX_MODS_DISABLED", NULL);
+    CHECK(plat_file_write(path, disabled, sizeof disabled - 1) && cfg_load(path) &&
+          EQ(cfg_get("XC2_MODS_DISABLED"), "B"), "load repeated disabled mod lists");
+    cfg_set("XC2_MODS_DISABLED", "");
+    CHECK(cfg_save_to(path) && cfg_load(path) && !cfg_get("XC2_MODS_DISABLED"),
+          "enabling all mods survives reload with repeated and legacy settings");
+    got = plat_file_read(path, &got_n);
+    CHECK(got && strstr((const char *)got, "# mods_disabled = Example\n") &&
+          strstr((const char *)got, "mods_order = B|A\n"), "clearing the list preserves comments and mod order");
+    free(got);
+
     // cfg_reset: the key's active lines leave xc2.ini, the commented example stays
     static const char rbase[] = "[audio]\n# volume = 100\n[input]\nmotion = 0\n";
     static const char *const vol[] = {"VOLUME"};
     plat_setenv("XC2_VOLUME", NULL);
+    static const char bom_ini[] = "\xEF\xBB\xBFvolume = 40\r\n# caf\xC3\xA9\r\n";
+    static const char bom_keep[] = "\xEF\xBB\xBF# caf\xC3\xA9\r\n";
+    CHECK(plat_file_write(path, bom_ini, sizeof bom_ini - 1) && cfg_load(path), "load a first-line setting after a BOM");
+    CHECK(cfg_reset(vol, 1) == 1 && cfg_save_to(path), "reset the first setting after a BOM");
+    got = plat_file_read(path, &got_n);
+    CHECK(got && got_n == sizeof bom_keep - 1 && !memcmp(got, bom_keep, got_n), "reset keeps the BOM and following comment");
+    free(got);
     CHECK(plat_file_write(path, rbase, sizeof rbase - 1), "write the reset ini");
     CHECK(cfg_load(path) == 1, "load the reset ini");
     cfg_set("XC2_VOLUME", "40");

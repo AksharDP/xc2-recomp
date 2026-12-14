@@ -24,6 +24,8 @@ void rt_log(const char *format, ...) { (void)format; }
 _Noreturn void rt_fatal(const char *format, ...) { (void)format; fixture_unexpected(); }
 const char *cfg_get(const char *name) { (void)name; return NULL; }
 int cfg_bool(const char *name) { (void)name; return 0; }
+static int compact;
+int cfg_compact(void) { return compact; }
 int vk_fsr3_libraries(void) { return 0; }
 void vk_caps_driver(VkPhysicalDevice pd) { (void)pd; }
 void vk_caps_features(VkPhysicalDeviceFeatures *features) { (void)features; }
@@ -152,6 +154,7 @@ VKAPI_ATTR void VKAPI_CALL vkGetDeviceQueue(VkDevice device, uint32_t family, ui
 VkResult vmaCreateAllocator(const VmaAllocatorCreateInfo *info, VmaAllocator *allocator) {
     allocated++;
     assert(info->vulkanApiVersion == g_vk.api_version);
+    assert(info->preferredLargeHeapBlockSize == (compact ? VK_COMPACT_BLOCK_BYTES : 0));
     *allocator = (VmaAllocator)(uintptr_t)44;
     return VK_SUCCESS;
 }
@@ -178,9 +181,12 @@ static void reset(int extensions) {
 }
 int main(void) {
     for (int path = 0; path < 2; path++) {
-        reset(path);
-        assert(create_device());
-        assert(created == 1 && allocated == 1 && proc_count == 19 && queried == 1);
+        for (int mode = 0; mode < 2; mode++) {
+            compact = mode;
+            reset(path);
+            assert(create_device());
+            assert(created == 1 && allocated == 1 && proc_count == 19 && queried == 1);
+        }
     }
     for (missing_feature = 0; missing_feature < 4; missing_feature++) {
         reset(1);

@@ -525,6 +525,7 @@ static int create_device(void) {
     vk_caps_init(&g_vk);
 
     VmaAllocatorCreateInfo ai = {.physicalDevice = g_vk.phys, .device = g_vk.device, .instance = g_vk.instance,
+                                 .preferredLargeHeapBlockSize = cfg_compact() ? VK_COMPACT_BLOCK_BYTES : 0,
                                  .vulkanApiVersion = g_vk.api_version,
                                  .flags = (g_vk.has_buffer_device_address ? VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT : 0) |
                                           (g_vk.has_memory_budget ? VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT : 0),
