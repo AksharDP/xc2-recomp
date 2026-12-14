@@ -129,12 +129,15 @@ static int xc2_title_up(void) {
 // screen, the main menu, Options, the Events Theater lists) and 7 while the theater plays a scenario or Blade Quest
 // event (state object main+0xb40878), measured on 3.0.1. The theater's events keep the title up (xc2_title_up), so the
 // title test alone counted them as the title screen (issue 293).
-static int xc2_title_backdrop(void) {
+// The title's scene state, -1 while the title is not up or the state cannot be read.
+static int64_t xc2_title_state(void) {
     uint64_t title = 0;
     uint32_t state = 0;
     return xc2_title_up() && plat_mem_read(RT_MAIN_BASE + 0xc232e8, &title, sizeof title) &&
-           plat_mem_read(title + 0x2e8, &state, sizeof state) && state == 2;
+           plat_mem_read(title + 0x2e8, &state, sizeof state) ? (int64_t)state : -1;
 }
+
+static int xc2_title_backdrop(void) { return xc2_title_state() == 2; }
 
 // Cutscenes and pre-rendered movies run at 30 fps, as the console runs them: their text and animation advance per frame (a movie's subtitles ran
 // ahead of the picture at 120 fps). A movie is a live host decoder (ov_movie.c movie_playing). The game's event state, a 32-bit field at
@@ -159,8 +162,11 @@ static int xc2_cutscene(void) {
         int title = on && xc2_title_backdrop();
         static uint8_t was;
         static int was_title;
+        // The title's scene state goes in the log: which states the theater's events use is measured, not known for all
         if (on != was || title != was_title)
-            rt_log("frame rate: %s", !on ? "cutscene ends" : title ? "title screen (event scene), at the limit" : "cutscene starts"),
+            rt_log("frame rate: %s (title scene state %lld)",
+                   !on ? "cutscene ends" : title ? "title screen (event scene), at the limit" : "cutscene starts",
+                   (long long)xc2_title_state()),
                 was = on, was_title = title;
         return on && !title;
     }
