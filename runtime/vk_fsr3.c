@@ -741,11 +741,16 @@ void vk_fsr3_skipped(void) { aa.armed = 0; }
 
 static void note_resolve(VkExec *ex, int unfinished);
 
+static int event_view(void) {
+    int title_up;
+    return frame_menu_kind(&title_up) == 2 && !title_up;
+}
+
 // Events can draw a second view before presenting (e.g. a 23.9 degree camera followed
 // by a 40 degree camera). Only the first completed upscale owns the single FSR history.
 // Leave subsequent views on the game's resolve, including its original colour output.
 static int secondary_event_view(uint64_t frame) {
-    if (!F.last_ns || F.last_frame != frame || frame_menu_kind() != 2) return 0;
+    if (!F.last_ns || F.last_frame != frame || !event_view()) return 0;
     cam.seen = 0;   // discard this camera without advancing the primary camera's cut detector
     return 1;
 }
@@ -999,7 +1004,7 @@ static void record_upscale(VkExec *ex) {
     unsigned effects = vk_ray_effects();
     // In-engine dialogue has depth. Decoded movies do not. Leave their original grading intact.
     if (effects && movie_playing()) effects = 0;
-    if (effects && frame_menu_kind() == 2) effects |= 8u;
+    if (effects && event_view()) effects |= 8u;
     if (effects && rtao_ready(vk_ctx(), effects)) {
         image_layout(cb, F.img[IMG_COLOUR][0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
         rtao_record(cb, effects);

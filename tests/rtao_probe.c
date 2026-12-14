@@ -18,13 +18,17 @@ void rec_push(PFN_vkCmdPushDescriptorSetKHR fn, VkCommandBuffer cb, VkPipelineBi
 
 #define OK(call) do { VkResult result = (call); if (result) { fprintf(stderr, "%s failed %d\n", #call, result); exit(1); } } while (0)
 enum { W = 192, H = 108, N = W*H };
-static int menu_kind;
-int frame_menu_kind(void) { return menu_kind; }
+static int menu_kind, title_visible;
+int frame_menu_kind(int *title_up) { *title_up = title_visible; return menu_kind; }
 
 int main(int argc, char **argv) {
     // First view, a second event camera in the same present, then the next primary.
     cam.seen = 1;
     menu_kind = 2;
+    title_visible = 1;
+    if (event_view()) return 1;
+    title_visible = 0;
+    if (!event_view()) return 1;
     if (secondary_event_view(0) || !cam.seen) return 1;
     F.last_frame = 1230;
     F.last_ns = 1;
