@@ -315,6 +315,7 @@ int vk_mem_vram(uint64_t *used, uint64_t *budget, int *exact);
 // block of each memory type in use ahead of the render thread.
 const VmaDeviceMemoryCallbacks *vk_headroom_callbacks(void);
 void vk_headroom_start(void);
+void vk_headroom_try_release(const VkCtx *c);   // after mem_request_trim, before retrying an allocation
 void vk_headroom_stop(void);   // before vmaDestroyAllocator
 int vk_mem_resolve(uint64_t addr, uint64_t size, VkMemSpan *out);   // 1 when all of [addr, addr+size) is backed
 extern volatile int vk_capture_on;                       // XC2_CAPTURE: the measured frame is being replayed (vk_capture.c)

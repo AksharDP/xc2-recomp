@@ -154,6 +154,14 @@ void vk_headroom_stop(void) {
     H.started = 0;
 }
 
+// The worker may still be allocating. Don't wait behind it or consume its trim
+// request here: it must still observe the request and pause its next top-up.
+void vk_headroom_try_release(const VkCtx *c) {
+    if (!H.inited || !plat_mutex_trylock(&H.lock)) return;
+    for (uint32_t t = 0; t < 64; ++t) drop_anchor(c, t);
+    plat_mutex_unlock(&H.lock);
+}
+
 void vk_headroom_start(void) {
     if (!H.on || H.started) return;
     if (!H.inited) {

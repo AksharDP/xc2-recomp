@@ -310,6 +310,20 @@ static void init_image(Tex *e, VkCommandBuffer cb) {
     }
 }
 
+static VkResult allocate_texture_image(const VkCtx *c, const VkImageCreateInfo *ci, VkImage *img, VmaAllocation *alloc) {
+    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    VkResult r = vmaCreateImage(c->vma, ci, &ai, img, alloc, NULL);
+    if (r != VK_ERROR_OUT_OF_DEVICE_MEMORY && r != VK_ERROR_OUT_OF_HOST_MEMORY) return r;
+
+    // We hold the texture lock. Leave texture eviction to the next submit so
+    // references in the current draw stay valid. Collect only completed work
+    // and retry once without sleeping or submitting the open upload batch.
+    mem_request_trim();
+    vk_headroom_try_release(c);
+    vk_mem_collect();
+    return vmaCreateImage(c->vma, ci, &ai, img, alloc, NULL);
+}
+
 // defer_init: the caller records the image's first transition (init_image or alias_copy).
 static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
     static volatile int32_t n_unmapped, n_unsupported, n_failed, n_unbound;
@@ -400,10 +414,8 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
         }
     }
     if (!img) {
-        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
-        VkResult r = vmaCreateImage(c->vma, &ci, &ai, &img, &e->alloc, NULL);
+        VkResult r = allocate_texture_image(c, &ci, &img, &e->alloc);
         if (r != VK_SUCCESS) {
-            if (r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY) mem_request_trim();
             log_limited(&n_failed, "image creation failed (%d): nvn fmt %#x %ux%ux%u target %d levels %u layers %u", (int)r,
                         d->format, w, h, depth, d->target, levels, layers);
             free(e);

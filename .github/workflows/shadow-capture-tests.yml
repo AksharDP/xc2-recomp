@@ -35,6 +35,11 @@ jobs:
           with Path(os.environ['GITHUB_ENV']).open('a', encoding='utf-8') as out:
               out.write(f'VMA_INCLUDE_DIR={vma}\nVULKAN_INCLUDE_DIR={vulkan}\n')
           PY
+      - name: Check texture allocation recovery without a GPU
+        run: |
+          clang -Iruntime -I"$VMA_INCLUDE_DIR" -I"$VULKAN_INCLUDE_DIR" -O1 -ffunction-sections -fdata-sections \
+            -Wl,--gc-sections tests/image_pressure.c -lm -o "$RUNNER_TEMP/image-pressure"
+          timeout 15 "$RUNNER_TEMP/image-pressure"
       - name: Check capture destination lifetime without a GPU or game files
         env:
           CC: clang
