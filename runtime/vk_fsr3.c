@@ -770,12 +770,15 @@ static int event_view(void) {
 // Events can draw a second view before presenting (e.g. a 23.9 degree camera followed
 // by a 40 degree camera). Only the first completed upscale owns the single FSR history.
 // Leave subsequent views on the game's resolve, including its original colour output.
-// Events Theater events count too, although the title stays up under them (frame_rate.c
-// frame_menu_kind), which event_view leaves out. A second view of another size would
-// otherwise make FSR replace its context and images twice a frame (issue 342).
+// Everything under the title screen counts too: the Events Theater keeps the title up while
+// it plays an event (frame_rate.c frame_menu_kind), which event_view leaves out, and which
+// of the title's scene states its Blade awakenings use is not measured. A second view of
+// another size would otherwise make FSR replace its context and images twice a frame
+// (issue 342). A frame with one view is not affected.
 static int secondary_event_view(uint64_t frame) {
     int title_up;
-    if (!F.last_ns || F.last_frame != frame || frame_menu_kind(&title_up) != 2) return 0;
+    if (!F.last_ns || F.last_frame != frame) return 0;
+    if (frame_menu_kind(&title_up) != 2 && !title_up) return 0;
     cam.seen = 0;   // discard this camera without advancing the primary camera's cut detector
     return 1;
 }

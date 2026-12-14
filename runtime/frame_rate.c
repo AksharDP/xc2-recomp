@@ -156,6 +156,18 @@ static int xc2_cutscene(void) {
     if (xc2_game) {   // XC2: a byte at main+0xbd8f40, 1 while a cutscene plays (Xenoblade2DynFPS's 2.1.0 0xbd7f40, + 0x1000)
         uint8_t on = 0;
         plat_mem_read(RT_MAIN_BASE + 0xbd8f40, &on, 1);
+        // The title's scene states as they change, with the cutscene byte: which states the Events Theater's kinds of
+        // event use is measured for scenarios and Blade Quests only (7), and an event that leaves the byte down would
+        // otherwise log nothing here. Only the first changes are logged, as the title can cycle through its states.
+        static int64_t last_state = -1;
+        static unsigned state_logs;
+        int64_t state = xc2_title_state();
+        if (state != last_state && state_logs < 32) {
+            state_logs++;
+            rt_log("frame rate: title scene state %lld -> %lld, cutscene byte %u", (long long)last_state, (long long)state,
+                   on);
+        }
+        last_state = state;
         // The title screen is an event scene and sets the byte too, but it has no lip sync: its animation follows the
         // game's step (the idle loop repeats after the same game seconds at 30 and at 120 fps), so it runs at the limit.
         // An event the Events Theater plays is a cutscene, though the title stays up under it (xc2_title_backdrop).
