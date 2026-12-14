@@ -1,6 +1,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include "../runtime/vk_headroom.c"
+#include "../runtime/vk_block.h"
 
 uint32_t mem_trim_pending;
 static uint64_t ms;
@@ -13,6 +14,18 @@ void vmaFreeMemory(VmaAllocator allocator, VmaAllocation allocation) {
 
 int main(void) {
     static VkCtx ctx;
+    ctx.mem_props.memoryHeaps[0].size = 4ull << 30;
+    assert(!vk_large_heap_block(NULL, 0) && !vk_large_heap_block("0", 0));
+    assert(block_size(&ctx, 0) == (256ull << 20));
+    assert(vk_large_heap_block("0", 1) == VK_COMPACT_BLOCK_BYTES);
+    assert(vk_large_heap_block("-1", 1) == VK_COMPACT_BLOCK_BYTES);
+    assert(!vk_large_heap_block("1025", 0) && !vk_large_heap_block("64x", 0));
+    assert(!vk_large_heap_block("4294967360", 0));
+    assert(vk_large_heap_block("1024", 0) == (1024ull << 20));
+    ctx.vma_block = vk_large_heap_block("64", 1);
+    assert(block_size(&ctx, 0) == (64ull << 20));
+    ctx.mem_props.memoryHeaps[0].size = 1ull << 30;
+    assert(block_size(&ctx, 0) == (128ull << 20));
     ctx.vma = (VmaAllocator)&ctx;
     uint64_t resume = 0;
     H.anchor[0] = (VmaAllocation)&H.anchor[0];

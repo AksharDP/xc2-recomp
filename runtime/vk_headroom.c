@@ -62,7 +62,7 @@ const VmaDeviceMemoryCallbacks *vk_headroom_callbacks(void) {
 static VkDeviceSize block_size(const VkCtx *c, uint32_t type) {
     VkDeviceSize heap = c->mem_props.memoryHeaps[c->mem_props.memoryTypes[type].heapIndex].size;
     if (heap <= HR_SMALL_HEAP) return heap / 8;
-    return cfg_compact() ? VK_COMPACT_BLOCK_BYTES : 256ull << 20;
+    return c->vma_block ? c->vma_block : 256ull << 20;
 }
 
 static int room(const VkCtx *c, uint32_t type, VkDeviceSize block) {
