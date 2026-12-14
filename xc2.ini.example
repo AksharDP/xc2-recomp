@@ -81,6 +81,12 @@
 # tex_alias = 1
 # Trim released textures backed by CPU memory toward 64 MiB. Reusing evicted textures requires reuploading them.
 # low_texture_cache = 0
+
+# Optional texture-only Vulkan pool. Restart to apply. 0 keeps the shared allocator.
+# 1..1024 MiB per block. Try 64 to separate small textures from long-lived buffers.
+# Images at least a quarter block in size get their own allocations. Very small
+# blocks can increase allocation counts. The pool can retain one empty block until shutdown.
+# tex_block_mib = 0
 # Submissions a 2 MiB guest-memory region must go without writes before the runtime marks it read-only, so the
 # write-watch queries skip it until it is written again; 0 turns this off. On an Iris Xe at 720p, one scene, 0 raised
 # the 1 % low from about 20 to 25 fps at the same average. Read at launch.
