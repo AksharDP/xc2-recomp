@@ -11,9 +11,19 @@
 #include "vk.h"
 #include "vk_block.h"
 #include "vk_require.h"
+#include "vk_rtao_device.h"
 #include "platform/platform.h"
 
 static VkCtx g_vk;
+static int rtao_enabled;
+static unsigned ray_effects;
+
+static unsigned requested_effects(void) {
+    return (cfg_bool("XC2_RTAO") ? 1u : 0u) | (cfg_bool("XC2_RT_REFLECTIONS") ? 2u : 0u) |
+           (cfg_bool("XC2_RT_GI") ? 4u : 0u);
+}
+
+unsigned vk_ray_effects(void) { return rtao_enabled ? ray_effects : 0; }
 static int g_ready;
 static PlatMutex g_lock = PLAT_MUTEX_INIT;
 
@@ -155,6 +165,17 @@ static int name_has(const char *s, const char *sub) {
     return 0;
 }
 
+static int ray_capable(VkPhysicalDevice pd) {
+    uint32_t n = 0;
+    if (dev_exts(pd, NULL, &n, NULL) != VK_SUCCESS || !n) return 0;
+    VkExtensionProperties *ep = calloc(n, sizeof *ep);
+    if (!ep) return 0;
+    int supported = dev_exts(pd, NULL, &n, ep) == VK_SUCCESS && rtao_extensions(ep, n);
+    free(ep);
+    return supported && rtao_features(pd);
+}
+
+// With temporal FSR and RTAO selected, prefer a usable GPU with ray queries before ranking by type.
 // First discrete GPU that meets vk_require.h (Vulkan 1.3, the required extensions and features) and has a
 // graphics+present queue; XC2_GPU_INDEX (index) or XC2_GPU_NAME (case-insensitive part of the name) overrides. The
 // features are checked here too, not only at device creation, so a laptop whose discrete GPU lacks one plays on its
@@ -168,6 +189,7 @@ static int pick_device(void) {
     const char *e = cfg_get("XC2_GPU_INDEX");   // no fixed default: the best device when unset
     int want = e && *e ? atoi(e) : -1;
     const char *name = cfg_get("XC2_GPU_NAME");
+    int prefer_ray = want < 0 && (!name || !*name) && requested_effects() && cfg_bool("XC2_FSR3");
     int best = -1, best_score = -1, best_import = 0;
     for (uint32_t i = 0; i < n; i++) {
         VkPhysicalDeviceProperties p;
@@ -195,8 +217,9 @@ static int pick_device(void) {
         uint32_t fam = find_gfx_family(pd[i], qp, nq);
         free(qp);
         if (fam == UINT32_MAX) { rt_log("vk: gpu %u skipped: no graphics+compute+present queue family", i); continue; }
-        int score = (int)i == want ? 100 : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 3
-                  : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 2 : 1;
+        int capable = prefer_ray && ray_capable(pd[i]);
+        if (prefer_ray) rt_log("vk: gpu %u (%s): Vulkan ray queries %s", i, p.deviceName, capable ? "available" : "unavailable");
+        int score = rtao_score(p.deviceType, prefer_ray, capable);
         if (score > best_score) { best_score = score; best = (int)i; best_import = req.host_import; }
     }
     if (best < 0) {
@@ -311,7 +334,7 @@ static int create_device(void) {
     dev_exts(g_vk.phys, NULL, &ne, NULL);
     VkExtensionProperties *ep = calloc(ne ? ne : 1, sizeof *ep);
     dev_exts(g_vk.phys, NULL, &ne, ep);
-    const char *ext[40];   // the required ones and every optional one below
+    const char *ext[43];   // the required ones and every optional one below
     uint32_t n_ext = 0;
     for (int i = 0; i < VK_REQUIRE_EXT_COUNT; i++) ext[n_ext++] = vk_require_ext[i];
     // Optional (vk_require.h): without it the CPU-visible pools get shadow storage (vk_memory.c mirror_mode)
@@ -393,6 +416,9 @@ static int create_device(void) {
         gpl_link = tail;
         CHAIN(gpl, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT);
     }
+    ray_effects = requested_effects();
+    int want_ao = ray_effects != 0;
+    int ray_ext = want_ao && rtao_extensions(ep, ne);
     free(ep);
 
     // The driver fills the chain with what it supports; the same chain then enables all of it (robustBufferAccess
@@ -450,7 +476,9 @@ static int create_device(void) {
     }
     VkDeviceCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &c->f2, .queueCreateInfoCount = nqi,
                              .pQueueCreateInfos = qi, .enabledExtensionCount = n_ext, .ppEnabledExtensionNames = ext};
-    VkResult r = vkCreateDevice(g_vk.phys, &di, NULL, &g_vk.device);
+    VkResult r = rtao_create_device(g_vk.phys, &di, &c->f2, ext, ray_ext && g_vk.has_buffer_device_address,
+                                    &g_vk.device, &rtao_enabled);
+    if (want_ao) rt_log("vk: ray tracing %s", rtao_enabled ? "available during FSR temporal upscale" : "off, ray queries unavailable");
     free(c);
     if (r != VK_SUCCESS) { rt_log("vk: vkCreateDevice failed (%d)", (int)r); return 0; }
     vkGetDeviceQueue(g_vk.device, g_vk.gfx_family, 0, &g_vk.gfx_queue);

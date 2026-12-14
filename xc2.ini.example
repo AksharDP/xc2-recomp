@@ -216,6 +216,18 @@
 # remove amd_fidelityfx_loader_vk.dll: with no loader next to the game, the shim it installs as amd_fidelityfx_vk.dll is
 # used.
 # fsr3 = 0
+# Experimental ray tracing. Each option requires fsr3 = 1 and a Vulkan ray query GPU.
+# Restart after changing. Traces against visible depth only. May miss thin objects, shimmer at edges
+# or reduce frame rate. Unsupported devices keep the normal picture.
+# With FSR and any effect enabled, automatic selection prefers a GPU with ray queries, including
+# compatible NVIDIA RTX and AMD Radeon devices. Set gpu_index to keep a specific adapter.
+# In-engine event close-ups soften contact shading and glare, and take more diffuse samples.
+# Pre-rendered movies are excluded. Regular field dialogue may use the gameplay lighting.
+# rtao = 0
+# Reflections use approximate surface reflectivity. Off-screen objects are missing.
+# rt_reflections = 0
+# One diffuse bounce from the visible, tone-mapped scene colour.
+# rt_gi = 0
 # Which upscaler to ask AMD's library for: auto (the newest the GPU and driver support: FSR Upscaling 4.x on Radeon RX
 # 6000 and newer with a recent driver, FSR 3.1 elsewhere), 4 or 3 to pin one. Without that library (Linux) it changes
 # nothing: FSR 3.1 runs. Changes take effect at once.
