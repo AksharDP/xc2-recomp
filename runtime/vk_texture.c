@@ -22,6 +22,7 @@
 #include "flight.h"
 #include "gfx.h"
 #include "host.h"
+#include "memory_pressure.h"
 #include "nvn_api.h"
 #include "nvn_hmap.h"
 #include "nvn_tex.h"
@@ -150,9 +151,15 @@ static void tex_gen_bump(uint64_t addr) {
     slots_gen_bump();
 }
 
+static int material_anisotropy;
+static float material_lod_bias;
 static volatile int32_t tex_ready;
 static void tex_init(void *p) {
     (void)p;
+    double bias = cfg_double("XC2_MATERIAL_LOD_BIAS");
+    if (bias >= -2 && bias <= 2) material_lod_bias = (float)bias;
+    int af = cfg_int("XC2_ANISOTROPY");
+    if (af == 1 || af == 2 || af == 4 || af == 8 || af == 16) material_anisotropy = af;
     __atomic_store_n(&tex_ready, 1, __ATOMIC_RELEASE);
     return;
 }
@@ -396,6 +403,7 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
         VkResult r = vmaCreateImage(c->vma, &ci, &ai, &img, &e->alloc, NULL);
         if (r != VK_SUCCESS) {
+            if (r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY) mem_request_trim();
             log_limited(&n_failed, "image creation failed (%d): nvn fmt %#x %ux%ux%u target %d levels %u layers %u", (int)r,
                         d->format, w, h, depth, d->target, levels, layers);
             free(e);
@@ -513,8 +521,64 @@ static void destroy_tex(Tex *e) {
 // Dropping all of them at once when the count passed 4096 destroyed thousands of images in one frame: 333-422 ms
 // frames every 40-50 s on a GTX 1050 Ti, then the textures still in use were created and uploaded again.
 #define RELEASED_MAX 2048
+#define RELEASED_LOW_MEMORY_BYTES (64ull * 1024 * 1024)
+#define RELEASED_SWEEP_INTERVAL 16
+#define RELEASED_SWEEP_LIMIT 32
+
+static int reloadable(const Tex *e) {
+    return e->released && e->alloc && e->pub.mirrored && !e->pub.gpu_owned && !e->gpu_dirty && !e->wr_fence;
+}
+
+static uint64_t released_cpu_backed_bytes(VkCtx *c, const Tex *e) {
+    if (!reloadable(e)) return 0;
+    VmaAllocationInfo ai;
+    vmaGetAllocationInfo(c->vma, e->alloc, &ai);
+    return ai.size;
+}
+
+// Reclaim only released, reloadable images. The ordinary destruction path invalidates
+// cached views and defers GPU destruction until the last use has retired.
+static void trim_released(void) {
+    unsigned dropped = 0;
+    for (Tex *e = rel_head; e && dropped < RELEASED_SWEEP_LIMIT;) {
+        Tex *next = e->rel_next;
+        if (reloadable(e)) {
+            destroy_tex(e);
+            ++dropped;
+        }
+        e = next;
+    }
+}
+
 static void sweep_released(void) {
     while (nreleased > RELEASED_MAX && rel_head) destroy_tex(rel_head);
+
+    static int low_memory = -1;
+    // cfg_bool, as the menu's toggle reads it: any value but 0 turns it on (default 0, runtime/cfg.c)
+    if (low_memory < 0) low_memory = cfg_bool("XC2_LOW_TEXTURE_CACHE");
+    if (!low_memory) return;
+
+    // Leave recently released images available for immediate reuse. Check periodically
+    // and limit each sweep so a burst of releases cannot destroy the cache in one call.
+    static unsigned releases;
+    if (++releases % RELEASED_SWEEP_INTERVAL) return;
+    VkCtx *c = vk_ctx();
+    uint64_t bytes = 0;
+    for (Tex *e = rel_head; e; e = e->rel_next)
+        bytes += released_cpu_backed_bytes(c, e);
+
+    unsigned dropped = 0;
+    uint64_t target = cfg_compact() ? (1ull << 20) : RELEASED_LOW_MEMORY_BYTES;
+    for (Tex *e = rel_head; e && bytes > target && dropped < RELEASED_SWEEP_LIMIT;) {
+        Tex *next = e->rel_next;
+        uint64_t size = released_cpu_backed_bytes(c, e);
+        if (size) {
+            destroy_tex(e);
+            bytes -= size;
+            dropped++;
+        }
+        e = next;
+    }
 }
 
 // ---------------------------------------------------------------- uploads
@@ -1515,6 +1579,7 @@ uint32_t vk_texture_epoch(void) { return __atomic_load_n(&submit_epoch, __ATOMIC
 
 void vk_texture_new_submit(void) {
     lock();
+    if (mem_take_trim(TRIM_TEXTURES)) trim_released();
     if (!++submit_epoch) submit_epoch = 1;
     static uint64_t log_at;
     uint64_t f = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) / 60;
@@ -2111,10 +2176,17 @@ static VkSampler make_sampler(VkCtx *c, const samp_par *d) {
     if (mf <= NVN_MIN_FILTER_LINEAR) si.maxLod = si.minLod + 0.25f;   // not mipmapped: stay on the base level
     if (si.maxLod < si.minLod) si.maxLod = si.minLod;
     float lim = c->props.limits.maxSamplerLodBias;
-    si.mipLodBias = fmaxf(-lim, fminf(lim, d->lod_bias));
-    if (d->aniso > 1) {
+    // Test the original material descriptor even when the user turns anisotropy off.
+    float aniso = d->aniso, bias = d->lod_bias;   // includes any scene bias from FSR
+    if (aniso > 1 && !d->cmp_mode && !d->reduction &&
+        si.minFilter == VK_FILTER_LINEAR && si.magFilter == VK_FILTER_LINEAR && mf > NVN_MIN_FILTER_LINEAR) {
+        if (material_anisotropy) aniso = (float)material_anisotropy;
+        if (material_lod_bias) bias += material_lod_bias;
+    }
+    si.mipLodBias = fmaxf(-lim, fminf(lim, bias));
+    if (aniso > 1) {
         si.anisotropyEnable = VK_TRUE;
-        si.maxAnisotropy = fminf(d->aniso, c->props.limits.maxSamplerAnisotropy);
+        si.maxAnisotropy = fminf(aniso, c->props.limits.maxSamplerAnisotropy);
     }
     if (d->cmp_mode) {
         si.compareEnable = VK_TRUE;

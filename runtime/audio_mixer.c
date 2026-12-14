@@ -19,6 +19,7 @@
 
 #include "cfg.h"
 #include "audio_effects.h"
+#include "audio_output.h"
 #include "audio_reverb.h"
 #include "audren.h"
 #include "host.h"
@@ -149,6 +150,43 @@ static void SDLCALL sdl_pull(void *user, SDL_AudioStream *stream, int additional
     }
 }
 
+// The Sound tab owns the copies. Do not retain SDL pointers after enumeration or write
+// truncated names, line breaks or quoted values that would change on an ini round trip.
+int audio_output_names(char names[][AUDIO_OUTPUT_NAME]) {
+    if (!SDL_WasInit(SDL_INIT_AUDIO)) return 0;
+    int count = 0, used = 0;
+    SDL_AudioDeviceID *ids = SDL_GetAudioPlaybackDevices(&count);
+    for (int i = 0; ids && i < count && used < AUDIO_OUTPUT_MAX; ++i) {
+        const char *name = SDL_GetAudioDeviceName(ids[i]);
+        if (!name || !*name || !strcmp(name, "default") || strpbrk(name, "\r\n")) continue;
+        size_t n = strlen(name);
+        if (n >= AUDIO_OUTPUT_NAME || strspn(name, " \t") || strchr(" \t", name[n-1]) ||
+            (name[0] == '"' && name[n-1] == '"')) continue;
+        int j = 0;
+        while (j < used && strcmp(names[j], name)) ++j;
+        if (j == used) memcpy(names[used++], name, n + 1);
+    }
+    SDL_free(ids);
+    return used;
+}
+
+static SDL_AudioStream *open_stream(Mixer *m, const SDL_AudioSpec *spec) {
+    const char *wanted = cfg_value("XC2_AUDIO_DEVICE");
+    if (strcmp(wanted, "default")) {
+        int count = 0;
+        SDL_AudioDeviceID *ids = SDL_GetAudioPlaybackDevices(&count);
+        SDL_AudioStream *stream = NULL;
+        for (int i = 0; ids && i < count && !stream; ++i) {
+            const char *name = SDL_GetAudioDeviceName(ids[i]);
+            if (name && !strcmp(name, wanted)) stream = SDL_OpenAudioDeviceStream(ids[i], spec, sdl_pull, m);
+        }
+        SDL_free(ids);
+        if (stream) return stream;
+        rt_log("audio: selected output unavailable, trying system default");
+    }
+    return SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, spec, sdl_pull, m);
+}
+
 static void output_open(Mixer *m, int rate) {
     const char *mode = cfg_get("XC2_AUDIO");
     if ((mode && !strcmp(mode, "none")) || cfg_get("XC2_AUDIO_OFF")) {
@@ -160,15 +198,17 @@ static void output_open(Mixer *m, int rate) {
         return;
     }
     SDL_AudioSpec spec = {SDL_AUDIO_F32, 2, rate};
-    m->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, sdl_pull, m);
+    m->stream = open_stream(m, &spec);
     if (!m->stream) {
         rt_log("audio: no output device (%s): mixing without sound", SDL_GetError());
+        SDL_QuitSubSystem(SDL_INIT_AUDIO);
         return;
     }
     if (!SDL_ResumeAudioStreamDevice(m->stream)) {
         rt_log("audio: starting the output failed (%s): mixing without sound", SDL_GetError());
         SDL_DestroyAudioStream(m->stream);
         m->stream = NULL;
+        SDL_QuitSubSystem(SDL_INIT_AUDIO);
         return;
     }
     m->device_ok = 1;

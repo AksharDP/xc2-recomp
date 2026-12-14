@@ -101,5 +101,6 @@ Only set these when asked; each forces a fallback the build picks by itself on G
 Each switch makes the first launch translate every shader again.
 
 `XC2_VARYING_REPAIR=0` (`varying_repair = 0` in `xc2.ini`) turns off the cloud sea's interpolation repair on a GPU that
-supports it, so quad draws use the GPU's own interpolation again. Try it when quads or menus look wrong only on a GPU
-whose log says `cloud-sea interpolation repair on`. It needs no new shader translation.
+supports it (through fragment shader barycentrics, or on Intel through a geometry stage), so quad draws use the GPU's
+own interpolation again. Try it when quads or menus look wrong only on a GPU whose log says
+`cloud-sea interpolation repair on`. It needs no new shader translation.
