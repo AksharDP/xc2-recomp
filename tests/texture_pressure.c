@@ -3,6 +3,10 @@
 #include "../runtime/vk_texture.c"
 
 static unsigned invalidated, deferred;
+unsigned rt_trace;
+uint64_t plat_now_ns(void) { abort(); }
+void plat_mutex_lock(PlatMutex *m) { (void)m; abort(); }
+void plat_mutex_unlock(PlatMutex *m) { (void)m; abort(); }
 void vk_exec_image_gone(VkImage image) {
     assert((uintptr_t)image == invalidated + 6);
     ++invalidated;
