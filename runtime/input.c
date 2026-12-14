@@ -239,6 +239,19 @@ static void rec_apply(uint64_t b, const int32_t sl[2], const int32_t sr[2]) {
     if (wrote) fflush(rec);
 }
 
+// Under the input lock. Scale the camera step, keeping the stick axes and direction buttons intact.
+static float stick_sens_get(void) {
+    static unsigned seen;
+    static float speed;
+    unsigned ver = cfg_version();
+    if (!speed || seen != ver) {
+        double v = cfg_double("XC2_STICK_SENS");
+        speed = (float)(v < 0.1 ? 0.1 : v > 3 ? 3 : v);
+        seen = ver;
+    }
+    return speed;
+}
+
 static float mouse_sens = -1;              // XC2_MOUSE_SENS, 0 = mouse camera off; live (cfg_version)
 static unsigned mouse_sens_seen;
 
@@ -302,12 +315,12 @@ static void walk_get(void) {
 // got there at any sensitivity, so the slider seemed to do nothing. The patch set xc2fps scales the camera's yaw and
 // pitch speeds by the patch page's +0x5c, which frame_rate.c writes as the frame step times this.
 #define MOUSE_BOOST_MAX 8.0f
-static _Atomic float mouse_boost = 1.0f;
+static _Atomic float camera_boost = 1.0f;
 
-float input_camera_boost(void) { return atomic_load_explicit(&mouse_boost, memory_order_relaxed); }
+float input_camera_boost(void) { return atomic_load_explicit(&camera_boost, memory_order_relaxed); }
 
 // The mouse camera as a right-stick sample, held for the whole presented frame. Under `lock`.
-static void mouse_camera(int32_t out[2], int discard) {
+static float mouse_camera(int32_t out[2], int discard) {
     static uint64_t frame = ~0ull, t0;
     static int32_t held[2];
     static float boost = 1.0f;
@@ -333,9 +346,9 @@ static void mouse_camera(int32_t out[2], int discard) {
             boost = 1.0f;
         }
     }
-    atomic_store_explicit(&mouse_boost, boost, memory_order_relaxed);
     out[0] = held[0];
     out[1] = held[1];
+    return boost;
 }
 
 static float stick_dead[2] = {-1, -1};     // input_pad_deadzone of the left and right stick; live (cfg_version)
@@ -538,6 +551,8 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
                        // Share, DualSense microphone button), outside the npad bits and the bindings
     plat_mutex_lock(&lock);
     if (!state) start();
+    int32_t mouse[2] = {0};
+    float boost = 1.0f;
     int cursor_changed = 0;
     if (state > 0) {
         binds_refresh();
@@ -584,10 +599,11 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
             input_map_stick(down, 1, k);
             if (walk) k[0] = (int32_t)(k[0] * walk_scale), k[1] = (int32_t)(k[1] * walk_scale);
             pick(&sr[0], &sr[1], k[0], k[1]);
-            mouse_camera(k, 0);
-            pick(&sr[0], &sr[1], k[0], k[1]);
+            boost = mouse_camera(mouse, 0);
         }
     }
+    float speed = input_camera_merge(sr, stick_sens_get(), mouse, boost);
+    atomic_store_explicit(&camera_boost, speed, memory_order_relaxed);
     script_apply(&b, sl, sr, &capture);
     dbgcon_apply(&b, sl, sr);
     rec_apply(b, sl, sr);
