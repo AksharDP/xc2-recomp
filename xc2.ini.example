@@ -18,6 +18,10 @@
 # jiggle_guard = 1
 
 [performance]
+# Preferred Vulkan allocation block size on heaps larger than 1 GiB. Restart to apply.
+# 0 keeps the profile default (16 MiB on compact, allocator default otherwise).
+# 1..1024 MiB overrides it. Smaller blocks can reduce unused space but increase allocation frequency.
+# vma_block_mib = 0
 # The keys of this section and of [diagnostics] are for testing and troubleshooting, and take effect at the next start.
 # The Advanced tab of the settings menu (F1) shows all of them except freeze_idle, zstd_native and zstd_check.
 

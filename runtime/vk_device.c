@@ -9,6 +9,7 @@
 #include "cfg.h"
 #include "host.h"
 #include "vk.h"
+#include "vk_block.h"
 #include "vk_require.h"
 #include "platform/platform.h"
 
@@ -464,8 +465,9 @@ static int create_device(void) {
     }
     vk_caps_init(&g_vk);
 
+    g_vk.vma_block = vk_large_heap_block(cfg_get("XC2_VMA_BLOCK_MIB"), cfg_compact());
     VmaAllocatorCreateInfo ai = {.physicalDevice = g_vk.phys, .device = g_vk.device, .instance = g_vk.instance,
-                                 .preferredLargeHeapBlockSize = cfg_compact() ? VK_COMPACT_BLOCK_BYTES : 0,
+                                 .preferredLargeHeapBlockSize = g_vk.vma_block,
                                  .vulkanApiVersion = VK_API_VERSION_1_3,
                                  .flags = (g_vk.has_buffer_device_address ? VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT : 0) |
                                           (g_vk.has_memory_budget ? VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT : 0),
@@ -618,6 +620,8 @@ int probe_vkdevice(void) {
     VkCtx *c = vk_ctx();
     if (rc || !c) { printf("probe-vkdevice: FAILED (selftest %d)\n", rc ? rc : 1); vk_shutdown(); return 1; }
     uint32_t v = c->props.apiVersion;
+    printf("probe-vkdevice: preferred large heap block %llu MiB (0 uses VMA default)\n",
+           (unsigned long long)(c->vma_block >> 20));
     printf("probe-vkdevice: device %d \"%s\" api %u.%u.%u, gfx queue family %u, transfer family %u%s, host import alignment %#x\n",
            c->device_index, c->props.deviceName, VK_API_VERSION_MAJOR(v), VK_API_VERSION_MINOR(v), VK_API_VERSION_PATCH(v),
            c->gfx_family, c->xfer_family, c->xfer_shared ? " (shared queue)" : "", c->min_imported_host_alignment);
