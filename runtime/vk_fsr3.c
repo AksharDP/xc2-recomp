@@ -465,9 +465,10 @@ static int make_image(VkCtx *c, int i, int p, uint32_t w, uint32_t h) {
 }
 
 // Before the images or the context are replaced, with ex the replay's state (NULL outside a replay). Earlier submissions
-// may still use them on the GPU, and the submission being recorded may have used them already: two views of different
-// sizes in one submission, as an Events Theater event draws them. Its commands are not submitted yet, so no wait covers
-// them, and destroying AMD's context under them broke the next upscale's recording inside the driver (issue 342). So the
+// may still use them on the GPU, and the submission being recorded may have used them already: a Create Blade event of
+// the Events Theater draws at 1280x720 whatever the output size, and the submission in which it ends upscales its last
+// frame at that size and the theater's next one at the output size. Its commands are not submitted yet, so no wait
+// covers them, and destroying AMD's context under them broke the next upscale's recording inside the driver (issue 342). So the
 // part recorded so far goes to the queue first (vk_exec_split); earlier submissions are submitted before this one is
 // recorded. Then the device is waited for: vkDeviceWaitIdle needs every queue externally synchronized, so it holds the
 // queue lock (as vk_fsr.c ensure_images).
