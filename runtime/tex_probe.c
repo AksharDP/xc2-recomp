@@ -550,6 +550,13 @@ static int test_textures(pool_t *tpool, pool_t *phys) {
     free(gl[0]);
     uint64_t images, ups, reups;
     vk_texture_stats(&images, &ups, &reups);
+    VkCtx *ctx = vk_ctx();
+    if (ctx->texture_block) {
+        VmaStatistics stats = {0};
+        if (ctx->texture_pool) vmaGetPoolStatistics(ctx->vma, ctx->texture_pool, &stats);
+        printf("probe-vkmem: texture pool %llu MiB blocks, %u blocks, %u allocations\n",
+               (unsigned long long)(ctx->texture_block >> 20), stats.blockCount, stats.allocationCount);
+    }
     printf("probe-vkmem: textures: RGBA8 3 levels and BC1 equal to the CPU reference after upload, re-upload after CPU "
            "writes, physical-pool alias WriteTexels/ReadTexels, slot redirect, samplers (%llu images, %llu uploads, "
            "%llu re-uploads)\n", (unsigned long long)images, (unsigned long long)ups, (unsigned long long)reups);

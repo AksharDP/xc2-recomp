@@ -62,7 +62,7 @@ const VmaDeviceMemoryCallbacks *vk_headroom_callbacks(void) {
 static VkDeviceSize block_size(const VkCtx *c, uint32_t type) {
     VkDeviceSize heap = c->mem_props.memoryHeaps[c->mem_props.memoryTypes[type].heapIndex].size;
     if (heap <= HR_SMALL_HEAP) return heap / 8;
-    return cfg_compact() ? VK_COMPACT_BLOCK_BYTES : 256ull << 20;
+    return c->vma_block ? c->vma_block : 256ull << 20;
 }
 
 static int room(const VkCtx *c, uint32_t type, VkDeviceSize block) {
@@ -152,6 +152,14 @@ void vk_headroom_stop(void) {
     plat_thread_join(H.thread);
     H.thread = NULL;
     H.started = 0;
+}
+
+// The worker may still be allocating. Don't wait behind it or consume its trim
+// request here: it must still observe the request and pause its next top-up.
+void vk_headroom_try_release(const VkCtx *c) {
+    if (!H.inited || !plat_mutex_trylock(&H.lock)) return;
+    for (uint32_t t = 0; t < 64; ++t) drop_anchor(c, t);
+    plat_mutex_unlock(&H.lock);
 }
 
 void vk_headroom_start(void) {

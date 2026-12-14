@@ -1349,14 +1349,34 @@ uint32_t vk_pipeline_target_wmask(const VkPipeState *s, int i) { return target_w
 typedef struct VaryingPair VaryingPair;
 static const VaryingPair *varying_pair(const VkPipeState *s);
 
+// The opening clouds composite a half-resolution image over the sky on large boxes, not quads.
+// Clipped box faces lose precision in the projected UV just like the sea. Match the position-only
+// mesh and its colour and two depth samples so ordinary triangle pipelines keep their libraries.
+static int cloud_volume_composite(const VkPipeState *s) {
+    if (s->prim != NVN_DRAW_PRIMITIVE_TRIANGLES || s->color_fmt[0] != NVN_FORMAT_R11G11B10F ||
+        s->depth_fmt != NVN_FORMAT_DEPTH24_STENCIL8 || !s->ds.dt || s->ds.dw ||
+        !(s->color.blend_en & 1) || s->blend[0].src_rgb != NVN_BLEND_FUNC_ONE ||
+        s->blend[0].dst_rgb != NVN_BLEND_FUNC_ONE_MINUS_SRC_ALPHA ||
+        s->vstream[0].stride != 12 || gfx_shader_inputs(s->vs, NULL) != 1) return 0;
+    const GfxShaderRes *tex;
+    if (gfx_shader_resources(s->fs, GFX_RES_TEX, &tex) != 3) return 0;
+    unsigned slots = 0;
+    for (int i = 0; i < 3; i++) {
+        if (tex[i].type != 3 || (unsigned)tex[i].slot > 6) return 0;
+        slots |= 1u << tex[i].slot;
+    }
+    return slots == ((1u << 0) | (1u << 5) | (1u << 6));
+}
+
 static void gkey_fill(const VkPipeState *s, GKey *k) {
     memset(k, 0, sizeof *k);
     k->vs = s->vs, k->fs = s->fs, k->gs = s->gs;
     k->indep = (uint8_t)P.indep;
-    // Set only for a pair the rewrite repaired: a quad pair it declines keeps its shaders, so it keeps the GPL paths too.
+    // A pair the rewrite declines keeps its shaders and graphics pipeline libraries.
+    int quad = s->prim == NVN_DRAW_PRIMITIVE_QUADS || s->prim == NVN_DRAW_PRIMITIVE_QUAD_STRIP;
     k->varying = P.varying_repair && s->fs && !s->gs && s->samples <= 1 && !s->raster_discard &&
-                 s->poly.cull == NVN_FACE_NONE && s->poly.mode == NVN_POLYGON_MODE_FILL &&
-                 (s->prim == NVN_DRAW_PRIMITIVE_QUADS || s->prim == NVN_DRAW_PRIMITIVE_QUAD_STRIP) &&
+                 s->poly.mode == NVN_POLYGON_MODE_FILL &&
+                 ((quad && s->poly.cull == NVN_FACE_NONE) || cloud_volume_composite(s)) &&
                  varying_pair(s) != NULL;
     k->n_color = (uint8_t)target_count(s);
     for (int i = 0; i < k->n_color; i++) k->color[i] = target_format(s->color_fmt[i], NULL, NULL);

@@ -22,7 +22,10 @@ _Noreturn void fixture_unexpected(void) {
 }
 void rt_log(const char *format, ...) { (void)format; }
 _Noreturn void rt_fatal(const char *format, ...) { (void)format; fixture_unexpected(); }
-const char *cfg_get(const char *name) { (void)name; return NULL; }
+static int override_block;
+const char *cfg_get(const char *name) {
+    return override_block && !strcmp(name, "XC2_VMA_BLOCK_MIB") ? "64" : NULL;
+}
 int cfg_bool(const char *name) { (void)name; return 0; }
 static int compact;
 int cfg_compact(void) { return compact; }
@@ -154,7 +157,7 @@ VKAPI_ATTR void VKAPI_CALL vkGetDeviceQueue(VkDevice device, uint32_t family, ui
 VkResult vmaCreateAllocator(const VmaAllocatorCreateInfo *info, VmaAllocator *allocator) {
     allocated++;
     assert(info->vulkanApiVersion == g_vk.api_version);
-    assert(info->preferredLargeHeapBlockSize == (compact ? VK_COMPACT_BLOCK_BYTES : 0));
+    assert(info->preferredLargeHeapBlockSize == (override_block ? 64ull << 20 : compact ? VK_COMPACT_BLOCK_BYTES : 0));
     *allocator = (VmaAllocator)(uintptr_t)44;
     return VK_SUCCESS;
 }
@@ -181,8 +184,9 @@ static void reset(int extensions) {
 }
 int main(void) {
     for (int path = 0; path < 2; path++) {
-        for (int mode = 0; mode < 2; mode++) {
-            compact = mode;
+        for (int mode = 0; mode < 4; mode++) {
+            compact = mode & 1;
+            override_block = mode & 2;
             reset(path);
             assert(create_device());
             assert(created == 1 && allocated == 1 && proc_count == 19 && queried == 1);
