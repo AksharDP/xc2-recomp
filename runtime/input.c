@@ -124,29 +124,32 @@ static void script_log(const ScriptEv *event, uint64_t frame, uint64_t tick, int
 
 // The debug console's hold command (dbgcon.c): button names of the input script, LSTICK x y and RSTICK x y, pressed
 // on top of everything else until it ends.
-static void dbgcon_apply(uint64_t *b, int32_t sl[2], int32_t sr[2]) {
+static int dbgcon_apply(uint64_t *b, int32_t sl[2], int32_t sr[2]) {
     char buf[256], *save = NULL;
-    if (!dbgcon_hold(buf, sizeof buf)) return;
+    if (!dbgcon_hold(buf, sizeof buf)) return 0;
+    int wrote_right = 0;
     for (char *t = strtok_r(buf, " \r\n", &save); t; t = strtok_r(NULL, " \r\n", &save)) {
         if (!strcmp(t, "LSTICK") || !strcmp(t, "RSTICK")) {
             char *x = strtok_r(NULL, " \r\n", &save), *y = x ? strtok_r(NULL, " \r\n", &save) : NULL;
             if (!y) break;
             int32_t *s = t[0] == 'L' ? sl : sr;
+            if (s == sr) wrote_right = 1;
             s[0] = (int32_t)strtol(x, NULL, 10), s[1] = (int32_t)strtol(y, NULL, 10);
             continue;
         }
         for (size_t i = 0; i < sizeof script_buttons / sizeof *script_buttons; i++)
             if (!strcmp(t, script_buttons[i].name)) *b |= 1ull << script_buttons[i].bit;
     }
+    return wrote_right;
 }
 
 // *capture is set while a CAPTURE event holds.
-static void script_apply(uint64_t *b, int32_t sl[2], int32_t sr[2], int *capture) {
+static int script_apply(uint64_t *b, int32_t sl[2], int32_t sr[2], int *capture) {
     if (!script_state) script_load();
-    if (!script_n) return;
+    if (!script_n) return 0;
     uint64_t frame = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
-    input_script_apply(script_ev, script_n, frame, frame_step_ticks(), frame_step_world_us(),
-                       b, sl, sr, capture, script_log);
+    return input_script_apply(script_ev, script_n, frame, frame_step_ticks(), frame_step_world_us(),
+                              b, sl, sr, capture, script_log);
 }
 
 // XC2_INPUT_RECORD=<file>: writes the merged input as XC2_INPUT_SCRIPT lines, one per button press and per stick
@@ -602,10 +605,10 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
             boost = mouse_camera(mouse, 0);
         }
     }
-    float speed = input_camera_merge(sr, stick_sens_get(), mouse, boost);
-    atomic_store_explicit(&camera_boost, speed, memory_order_relaxed);
-    script_apply(&b, sl, sr, &capture);
-    dbgcon_apply(&b, sl, sr);
+    // A scripted right stick replaces even a full mouse deflection and its boost.
+    int override_right = script_apply(&b, sl, sr, &capture);
+    override_right |= dbgcon_apply(&b, sl, sr);
+    float speed = override_right ? stick_sens_get() : input_camera_merge(sr, stick_sens_get(), mouse, boost);
     rec_apply(b, sl, sr);
     // One screenshot per press of the Capture button. The game never sees the button, as on the Switch, where the
     // system takes the shot. Every poller (the game, the text entry) shares the latch, so a press counts once.
@@ -619,6 +622,7 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
     static int overlay_held;   // L3+R3 step the performance overlay (F10)
     int overlay = input_overlay_gate(&overlay_held, &b);
     sl[0] = st[0], sl[1] = st[1], sr[0] = st[2], sr[1] = st[3];
+    atomic_store_explicit(&camera_boost, sr[0] || sr[1] ? speed : 1.0f, memory_order_relaxed);
     plat_mutex_unlock(&lock);
     if (cursor_changed) ikb_cursor_update();
     if (toggle) menu_toggle();

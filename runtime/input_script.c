@@ -34,8 +34,9 @@ const char *input_script_parse_head(const char *line, int first, int *timed, uin
     return end + off;
 }
 
-void input_script_apply(ScriptEv *events, int count, uint64_t frame, uint64_t tick, int64_t world_us,
-                        uint64_t *buttons, int32_t left[2], int32_t right[2], int *capture, ScriptLog log) {
+int input_script_apply(ScriptEv *events, int count, uint64_t frame, uint64_t tick, int64_t world_us,
+                       uint64_t *buttons, int32_t left[2], int32_t right[2], int *capture, ScriptLog log) {
+    int wrote_right = 0;
     for (int i = 0; i < count; i++) {
         ScriptEv *event = &events[i];
         // Tick events remain eligible after the millisecond clock starts. Mixing
@@ -49,9 +50,11 @@ void input_script_apply(ScriptEv *events, int count, uint64_t frame, uint64_t ti
         }
         if (event->stick) {
             int32_t *stick = event->stick == 1 ? left : right;
+            if (stick == right) wrote_right = 1;
             stick[0] = event->x;
             stick[1] = event->y;
         } else if (event->bit == SCRIPT_CAPTURE) *capture = 1;
         else *buttons |= 1ull << event->bit;
     }
+    return wrote_right;
 }
