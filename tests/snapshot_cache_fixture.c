@@ -68,7 +68,16 @@ int main(int argc, char **argv) {
     if (argc != 2) return 2;
     const size_t mib = 1u << 20;
     uint8_t *p[80];
-    if (!strcmp(argv[1], "burst")) {
+    if (!strcmp(argv[1], "gpu-pool")) {
+        uint64_t addresses[] = {RT_GPU_VA_BASE, RT_GPU_VA_BASE + RT_GPU_VA_SIZE - 4096};
+        for (int i = 0; i < 2; ++i) {
+            uint64_t addr = addresses[i];
+            uint32_t old = pool_chunk_of(addr), low = pool_chunk_of(0);
+            pool_gen_bump_range(addr, addr + 4096);
+            check(pool_chunk_of(addr) != old, "GPU-only pool retained a stale resolve generation");
+            check(pool_chunk_of(0) == low, "GPU-only pool invalidated unrelated low memory");
+        }
+    } else if (!strcmp(argv[1], "burst")) {
         for (int i = 0; i < 24; i++) p[i] = take(mib, i);
         for (int i = 0; i < 24; i++) snap_release(p[i]);
         check(fixture_live_bytes <= 16 * mib, "idle byte budget exceeded");
