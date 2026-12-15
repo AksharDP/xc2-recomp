@@ -114,12 +114,27 @@
   },
   "settings": [
     {
+      "id": "device_profile",
+      "label": "Device profile",
+      "help": "Automatic detects Steam Deck. Compact reduces memory use and shader workers on memory-constrained PCs. This can increase loading stutter. Explicit game settings take priority.",
+      "choices": [
+        { "label": "Automatic", "set": { "display/device_profile": "auto" } },
+        { "label": "Desktop", "set": { "display/device_profile": "desktop" } },
+        { "label": "Steam Deck", "set": { "display/device_profile": "deck" } },
+        { "label": "Compact", "set": { "display/device_profile": "compact" } }
+      ],
+      "defaults": { "display/device_profile": "auto" }
+    },
+    {
       "id": "fps",
       "label": "Frame rate limit",
       "help": "The game runs at the same speed at any rate. 30 is the console's own. Display matches your screen's refresh rate.",
       "choices": [
         { "label": "30", "set": { "frame rate/fps_limit": "30" } },
+        { "label": "40", "set": { "frame rate/fps_limit": "40" } },
+        { "label": "45", "set": { "frame rate/fps_limit": "45" } },
         { "label": "60", "set": { "frame rate/fps_limit": "60" } },
+        { "label": "90", "set": { "frame rate/fps_limit": "90" } },
         { "label": "120", "set": { "frame rate/fps_limit": "120" } },
         { "label": "144", "set": { "frame rate/fps_limit": "144" } },
         { "label": "Display", "set": { "frame rate/fps_limit": "display" } }
@@ -135,6 +150,18 @@
         { "label": "Fullscreen", "set": { "display/fullscreen": "1" } }
       ],
       "defaults": { "display/fullscreen": "0" }
+    },
+    {
+      "id": "vk_present",
+      "label": "Presentation mode",
+      "help": "The profile chooses FIFO on Steam Deck and Mailbox otherwise. Immediate can cause tearing. Unsupported modes fall back to FIFO.",
+      "choices": [
+        { "label": "Use device profile", "set": { "display/vk_present": "" } },
+        { "label": "Mailbox", "set": { "display/vk_present": "mailbox" } },
+        { "label": "FIFO", "set": { "display/vk_present": "fifo" } },
+        { "label": "Immediate", "set": { "display/vk_present": "immediate" } }
+      ],
+      "defaults": { "display/vk_present": "" }
     },
     {
       "id": "resolution",
@@ -155,6 +182,7 @@
         { "label": "Game's own", "set": { "display/render_scale": "game" } },
         { "label": "100%", "set": { "display/render_scale": "100" } },
         { "label": "75%", "set": { "display/render_scale": "75" } },
+        { "label": "67%", "set": { "display/render_scale": "67" } },
         { "label": "50%", "set": { "display/render_scale": "50" } }
       ],
       "defaults": { "display/render_scale": "game" }
@@ -179,6 +207,19 @@
       ],
       "defaults": { "display/frame_gen": "0" },
       "when": { "display/fsr3": "1" }
+    },
+    {
+      "id": "prompts",
+      "label": "Button prompts",
+      "help": "Automatic uses the connected controller or shows keyboard prompts when no controller is detected. This changes the icons and leaves your bindings alone.",
+      "choices": [
+        { "label": "Automatic", "set": { "input/prompts": "auto" } },
+        { "label": "Nintendo Switch", "set": { "input/prompts": "switch" } },
+        { "label": "Xbox", "set": { "input/prompts": "xbox" } },
+        { "label": "PlayStation", "set": { "input/prompts": "playstation" } },
+        { "label": "Keyboard", "set": { "input/prompts": "keyboard" } }
+      ],
+      "defaults": { "input/prompts": "auto" }
     },
     {
       "id": "overlay",
