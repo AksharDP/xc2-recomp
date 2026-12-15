@@ -1746,6 +1746,7 @@ static int nwredo;                     // redo_lock (read without it as a hint):
 static void wb_redo_take(void);        // first capture after their fence copy again
 static StageArena *stage_free;         // stage_lock: arenas the GPU is done with
 static int stage_nfree;                // stage_lock: arenas on stage_free
+static uint64_t stage_free_bytes;      // stage_lock: rounded capacities of idle arenas only
 static PlatMutex stage_lock = PLAT_MUTEX_INIT;
 static WbFlight *wbf;                  // replay: write-backs of submissions not known to be complete
 static int nwbf, cwbf;
@@ -1760,7 +1761,7 @@ static StageArena *stage_get(uint64_t need) {
     StageArena **best = NULL, *a = NULL;   // the smallest free arena that fits, so a small capture leaves the big ones
     for (StageArena **pp = &stage_free; *pp; pp = &(*pp)->next)
         if ((*pp)->size >= need && (!best || (*pp)->size < (*best)->size)) best = pp;
-    if (best) a = *best, *best = a->next, stage_nfree--;
+    if (best) a = *best, *best = a->next, stage_nfree--, stage_free_bytes -= a->size;
     plat_mutex_unlock(&stage_lock);
     if (a) return a;
     if (!(a = calloc(1, sizeof *a))) return NULL;
@@ -1789,8 +1790,10 @@ static StageArena *stage_get(uint64_t need) {
 static void stage_done(void *arg) {   // completion thread: the prologue that read it has run
     StageArena *a = arg;
     plat_mutex_lock(&stage_lock);
-    int keep = stage_nfree < STAGE_KEEP;
-    if (keep) a->next = stage_free, stage_free = a, stage_nfree++;
+    // Shadow captures can exceed STAGE_MAX. Limit reuse, never the size of an active capture.
+    int keep = stage_nfree < STAGE_KEEP && (!cfg_compact() ||
+               (a->size <= VK_COMPACT_BLOCK_BYTES && stage_free_bytes <= VK_COMPACT_BLOCK_BYTES - a->size));
+    if (keep) a->next = stage_free, stage_free = a, stage_nfree++, stage_free_bytes += a->size;
     plat_mutex_unlock(&stage_lock);
     if (!keep) vmaDestroyBuffer(vk_ctx()->vma, a->buf, a->alloc), free(a);
 }
@@ -3748,7 +3751,7 @@ void vk_mem_shutdown(void) {
     nsar = nsapl = 0;
     plat_mutex_lock(&stage_lock);   // the free arenas; one whose completion has not run yet stays to process exit
     for (StageArena *a = stage_free, *next; a; a = next) next = a->next, vmaDestroyBuffer(c->vma, a->buf, a->alloc), free(a);
-    stage_free = NULL, stage_nfree = 0;
+    stage_free = NULL, stage_nfree = 0, stage_free_bytes = 0;
     plat_mutex_unlock(&stage_lock);
     nwbf = 0;
     plat_mutex_lock(&pool_lock);
