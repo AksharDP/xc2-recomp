@@ -118,8 +118,9 @@ static void ring_pull(Mixer *m, float *out, uint32_t frames) {
     if (!m->ready) {
         uint64_t prefill = (uint64_t)m->frame * (uint64_t)m->prefill;
         if (prefill < frames) prefill = frames;
-        if (prefill > RING_FRAMES) prefill = RING_FRAMES;
-        if (have < prefill) {
+        // output_push appends whole blocks. At 48 kHz the last 240-frame block can
+        // leave 64 free frames, so waiting for an exactly full ring can mute playback forever.
+        if (have < prefill && have + (uint64_t)m->frame <= RING_FRAMES) {
             memset(out, 0, (size_t)frames * 2 * sizeof(float));
             return;
         }
