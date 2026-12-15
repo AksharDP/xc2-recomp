@@ -73,8 +73,24 @@ void tex_bl_copy(uint8_t *bl, uint8_t *lin, size_t pitch, uint32_t row_bytes, ui
                  unsigned th, unsigned td, int to_linear) {
     static const uint32_t seg[4] = {0, 32, 256, 288};
     uint64_t block = 512ull << th << td;
-    for (uint32_t z = 0; z < slices; z++)
-        for (uint32_t y = 0; y < rows; y++) {
+    for (uint32_t z = 0; z < slices; z++) {
+        uint32_t y = 0;
+        // For wide swizzles with page-sized or larger strides, finish a 512-byte GOB
+        // before moving to the next page. Keep linear writes sequential on deswizzle.
+        if (!to_linear && block >= 4096 && row_bytes >= 2048 && !(row_bytes % 64)) {
+            for (; rows - y >= 8; y += 8) {
+                uint8_t *row = lin + ((size_t)z * rows + y) * pitch;
+                uint8_t *g = bl + nvn_bl_offset(0, y, z, row_bytes, rows, th, td);
+                for (uint32_t x = 0; x < row_bytes; x += 64) {
+                    uint8_t *tile = g + (x / 64) * block;
+                    for (unsigned r = 0; r < 8; ++r) {
+                        uint8_t *p = row + x + r * pitch, *q = tile + gob_off(0, r);
+                        for (int s = 0; s < 4; ++s) memcpy(q + seg[s], p + 16 * s, 16);
+                    }
+                }
+            }
+        }
+        for (; y < rows; y++) {
             uint8_t *row = lin + ((size_t)z * rows + y) * pitch, *g = bl + nvn_bl_offset(0, y, z, row_bytes, rows, th, td);
             uint32_t x = 0;
             if (to_linear)
@@ -88,6 +104,7 @@ void tex_bl_copy(uint8_t *bl, uint8_t *lin, size_t pitch, uint32_t row_bytes, ui
                 if (to_linear) memcpy(row + x, g + seg[s], n); else memcpy(g + seg[s], row + x, n);
             }
         }
+    }
 }
 
 static int move_L(const nvn_texdesc *d, const nvn_texlayout *Lp, unsigned level, unsigned layer, uint8_t *bl,
@@ -141,6 +158,13 @@ int nvn_texels_box_L(const nvn_texdesc *d, const nvn_texlayout *Lp, unsigned lev
     if (!L) nvn_tex_layout(d, &Lown), L = &Lown;
     if (nvn_deswizzle_geom_L(d, L, level, layer, &row_bytes, &nrows, &slices, &base, &th, &td, &bpb)) return -1;
     if (x + (uint64_t)wb > row_bytes || y + (uint64_t)h > nrows || z >= slices) return -1;
+    // Full-width transfers starting at the top can use the level copier. Account for
+    // z with the original level height before treating this slice as a single layer.
+    if (!x && !y && wb == row_bytes && h && pitch >= wb) {
+        uint64_t slice = nvn_bl_offset(0, 0, z, row_bytes, nrows, th, td);
+        tex_bl_copy(st + base + slice, ln, pitch, wb, h, 1, th, td, to_linear);
+        return 0;
+    }
     for (uint32_t r = 0; r < h; r++) {
         uint8_t *q = ln + r * pitch;
         for (uint32_t i = 0; i < wb;) {
