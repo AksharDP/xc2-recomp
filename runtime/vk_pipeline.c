@@ -48,6 +48,7 @@
 
 #include "cfg.h"
 #include "gfx.h"
+#include "gfx_census.h"
 #include "host.h"
 #include "nvn_api.h"
 #include "nvn_hmap.h"
@@ -3508,9 +3509,11 @@ static int census_parse(const char *jobs, CensusEntry *out, int max) {
         const char *k = st_field(p, end, "key", &kl), *s = st_field(p, end, "stage", &sl), *c = st_field(p, end, "c1", &cl),
                    *r = st_field(p, end, "source", &rl);
         if (!k || !s || !c || !r || kl != 64) continue;
+        int stage = gfx_census_probe_stage(s, sl);
+        if (stage < 0) continue;
         CensusEntry *e = &out[n++];
         e->key = k, e->c1 = c, e->c1_len = cl / 2, e->src = r, e->src_len = rl;
-        e->stage = !strncmp(s, "vs", sl) ? GFX_STAGE_VS : !strncmp(s, "ps", sl) ? GFX_STAGE_FS : GFX_STAGE_CS;
+        e->stage = stage;
         e->local[0] = e->local[1] = e->local[2] = 1;
         const char *l = strstr(p, "\"local\": [");
         if (l && l < end) {
