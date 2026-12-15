@@ -1,4 +1,4 @@
-// AMD FSR Frame Generation on the present (XC2_FRAME_GEN, off by default, needs XC2_FSR3 for its inputs).
+// FSR frame generation uses depth, motion vectors and the HUD-free scene from either FSR or DLSS.
 //
 // The frame generation swapchain of the AMD FSR SDK replaces ours: it destroys the VkSwapchainKHR handed to it and
 // returns its own, and it replaces vkGetSwapchainImagesKHR, vkAcquireNextImageKHR and vkQueuePresentKHR. It then
@@ -33,6 +33,7 @@
 #include "host.h"
 #include "platform/platform.h"
 #include "vk_ffx.h"
+#include "vk_sl.h"
 
 #ifndef _WIN32
 #define __declspec(x)
@@ -164,18 +165,16 @@ static int init(void) {
     return G.ok = 1;
 }
 
-// On: the setting is on, the library loaded, and the inputs frame generation needs exist (the upscaler's resolve hook).
+// Only one backend can own presentation. Give DLSS-G priority if both are enabled in the configuration.
+static int amd_fg_wanted(void) {
+    return cfg_bool("XC2_FRAME_GEN") && !vk_sl_dlssg_wanted() && vk_upscaler_enabled();
+}
+
 int vk_fg_wanted(void) {
-    if (vk_scene_aa_off()) return 0;
-    if (!cfg_bool("XC2_FRAME_GEN")) return 0;
-    if (G.failed || cfg_bool("XC2_FSR_BUILTIN") || vk_fsr3_state() != VK_FSR_OK) return 0;
+    // The AMD proxy bypasses Streamline's present callbacks. Pair DLSS with the built-in FSR frame generator.
+    if (!amd_fg_wanted() || G.failed || cfg_bool("XC2_FSR_BUILTIN") || vk_sl_dlss_wanted()) return 0;
     if (!G.tried && !init()) return 0;
-    if (!G.ok) return 0;
-    if (!cfg_bool("XC2_FSR3")) {
-        warn_once(0, "it needs fsr3 = 1 for its depth, motion vectors and HUD-less picture");
-        return 0;
-    }
-    return 1;
+    return G.ok;
 }
 
 int vk_fg_active(void) { return G.on; }
@@ -190,6 +189,7 @@ static uint64_t g_shown_t0;
 float vk_fg_shown_fps(uint64_t now_ns) {
     static uint64_t shown0;
     static float rate;
+    if (vk_sl_dlssg_active()) return vk_sl_dlssg_shown_fps(now_ns);
     int lib = G.on && G.sc_count && G.swapchain, own = !lib && O.pair_ns && now_ns - O.pair_ns < 500000000ull;
     if (!lib && !own) {
         g_shown_t0 = 0;
@@ -453,7 +453,7 @@ VkResult vk_fg_images(VkDevice d, VkSwapchainKHR sc, uint32_t *n, VkImage *imgs)
         trace("images out");
         return r;
     }
-    return vkGetSwapchainImagesKHR(d, sc, n, imgs);
+    return vk_sl_get_swapchain_images(d, sc, n, imgs);
 }
 
 VkResult vk_fg_acquire(VkDevice d, VkSwapchainKHR sc, uint64_t timeout, VkSemaphore sem, VkFence fence, uint32_t *idx) {
@@ -463,7 +463,7 @@ VkResult vk_fg_acquire(VkDevice d, VkSwapchainKHR sc, uint64_t timeout, VkSemaph
         trace("acquire out");
         return r;
     }
-    return vkAcquireNextImageKHR(d, sc, timeout, sem, fence, idx);
+    return vk_sl_acquire_next_image(d, sc, timeout, sem, fence, idx);
 }
 
 VkResult vk_fg_present(VkQueue q, const VkPresentInfoKHR *pi) {
@@ -646,10 +646,7 @@ static int own_usable(VkCtx *c) {
 }
 
 int vk_fg_own_wanted(VkCtx *c) {
-    if (vk_scene_aa_off()) return 0;
-    if (!cfg_bool("XC2_FRAME_GEN") || !cfg_bool("XC2_FSR3") || O.failed || vk_fg_wanted() ||
-        vk_fsr3_state() != VK_FSR_OK)
-        return 0;
+    if (!amd_fg_wanted() || O.failed || vk_fg_wanted()) return 0;
     return own_usable(c);
 }
 
@@ -690,7 +687,9 @@ int vk_fg_check(VkCtx *c, int running) {
     return (running || check_lib(c)) | (vk_ffx_usable(c, &why) && vk_ffx_fg_check(c)) << 1;
 }
 
-int vk_fg_loads(int check) { return (check & 1 && !G.failed) || (check & 2 && !O.failed && !O.no_room); }
+int vk_fg_loads(int check) {
+    return (check & 1 && !G.failed && !vk_sl_dlss_wanted()) || (check & 2 && !O.failed && !O.no_room);
+}
 
 void vk_fg_own_room(int room) { O.no_room = !room; }
 
@@ -722,7 +721,7 @@ VkImage vk_fg_generate(VkCtx *c, VkCommandBuffer cb, const VkFsrFrame *fr, VkIma
     if (!vk_ffx_fg_fits(fr->ow, fr->oh, fr->rw, fr->rh)) {
         uint32_t rw = fr->rw > fr->ow ? fr->rw : fr->ow, rh = fr->rh > fr->oh ? fr->rh : fr->oh;
         vk_queue_lock();
-        vkDeviceWaitIdle(c->device);
+        vk_device_wait_idle(c->device);
         int ok = vk_ffx_fg_create(c, fr->ow, fr->oh, rw, rh);
         vk_queue_unlock();
         if (!ok) {

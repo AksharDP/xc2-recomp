@@ -32,6 +32,7 @@
 #include "nvn_api.h"
 #include "vk.h"
 #include "vk_exec.h"
+#include "vk_sl.h"
 #include "platform/platform.h"
 
 #define WEAK __attribute__((weak))
@@ -49,7 +50,7 @@ static void stop_at_frame(uint64_t presented) {
     if (stop != ~0ull && presented + 1 >= stop) gfx_exit_saved("XC2_STOP_FRAME reached");
 }
 
-typedef struct { VkImage image; VkFormat format; int w, h, has_crop, crop[4]; uint64_t frame, at, queued, value, seq; VkFsrFrame fsr; } PresentJob;
+typedef struct { VkImage image; VkFormat format; int w, h, has_crop, crop[4]; uint64_t frame, at, queued, value, seq, sl_frame; VkFsrFrame fsr; } PresentJob;
 
 static PlatMutex pl = PLAT_MUTEX_INIT;
 static PlatCond pcv = PLAT_COND_INIT;   // job queued, job taken, job submitted
@@ -80,7 +81,7 @@ static void present_pair(const PresentJob *j, uint64_t f) {
     if (dt > 0 && dt < 1e8) interval = interval > 0 ? interval + (dt - interval) * 0.1 : dt;
     last_gen = now;
     vk_present_flip();
-    vk_sync_fence_wait(f, 1000000000ull);
+    vk_sync_fence_wait_at(f, 1000000000ull, "present_pair");
     wait_until(now + (uint64_t)(interval / 2));
     uint64_t t = kern_now_ns();
     vk_present_flip();
@@ -89,12 +90,58 @@ static void present_pair(const PresentJob *j, uint64_t f) {
                (unsigned long long)j->frame, dt / 1e6, (t - now) / 1e6);
 }
 
+static void pace_dlssg(const PresentJob *frame, int native, int steady, int adaptive) {
+    static uint64_t last_slot, deadline, last_frame, last_value;
+    const uint64_t period = 16666667;
+    const uint64_t lead = adaptive ? period / 3 : native ? 7000000 : 8000000;
+    uint64_t max_wait = native ? 3500000 : 4000000;
+    uint64_t gap = frame->at - last_slot;
+    int skipped = adaptive && last_frame && frame->frame != last_frame + 1;
+    last_slot = frame->at;
+    last_frame = frame->frame;
+    if (skipped || gap < 13000000 || gap > 21000000 || !gfx_window_focused() || !vk_sl_dlssg_pace_ready() ||
+        strcmp(cfg_value("XC2_FPS_LIMIT"), "60")) {
+        deadline = 0;
+        last_value = 0;
+        return;
+    }
+    uint64_t previous = last_value;
+    last_value = adaptive ? frame->value : 0;
+    uint64_t target = frame->at + lead;
+    if (deadline) {
+        uint64_t next = deadline + period;
+        uint64_t correction = (target > next ? target - next : next - target) / 8;
+        if (steady && correction > 80000) correction = 80000;
+        target = target > next ? next + correction : next - correction;
+    }
+    deadline = target;
+    uint64_t now = plat_now_ns();
+    if (target <= now) {
+        if (steady) deadline = now - target > 3500000 ? 0 : now;
+        return;
+    }
+    if (adaptive && previous && frame->value > previous && vk_sync_fence_done() < previous) max_wait = 500000;
+    if (target > now + max_wait) target = now + max_wait;
+    if (!steady) {
+        wait_until(target);
+        return;
+    }
+    const uint64_t spin = 150000;
+    if (target - now > spin) wait_until(target - spin);
+    while (plat_now_ns() < target) plat_pause();
+}
+
 static void present_main(void *arg) {
     (void)arg;
     flight_thread_self(0, "vk present");
     if (cfg_bool("XC2_TIMER_1MS")) plat_timer_1ms();   // as main (main.c): the opt-out keeps the default timer resolution for comparison runs
     plat_thread_priority(PLAT_PRIO_ABOVE_NORMAL);   // the slot wait must not lose its CPU to guest/replay work (skipped without RLIMIT_NICE/CAP_SYS_NICE on Linux)
     uint64_t last = 0, last_queued = 0;
+    const char *pace = cfg_get("XC2_DLSS_FG_PACE");
+    int steady = pace && !strcmp(pace, "steady");
+    int adaptive = pace && !strcmp(pace, "adaptive");
+    int native_pace = steady || adaptive || (pace && !strcmp(pace, "native"));
+    int paced = native_pace || (pace && !strcmp(pace, "1"));
     plat_mutex_lock(&pl);
     for (;;) {
         while (!pending) plat_cond_wait(&pcv, &pl);
@@ -105,6 +152,10 @@ static void present_main(void *arg) {
         plat_mutex_unlock(&pl);
         if (flight_on) vk_thumbs_frame(j.frame);
         vk_fsr3_frame_show(&j.fsr);
+        vk_sl_set_present_frame(j.sl_frame);
+        uint64_t ready_ns = rt_trace & RT_TRACE_PRESENT ? plat_now_ns() : 0;
+        if (paced) pace_dlssg(&j, native_pace, steady, adaptive);
+        uint64_t blit_ns = rt_trace & RT_TRACE_PRESENT ? plat_now_ns() : 0;
         int pair = vk_present_blit_pair(j.image, VK_IMAGE_LAYOUT_GENERAL, j.format, j.w, j.h, j.has_crop ? j.crop : NULL);
         plat_mutex_lock(&pl);
         blit_seq = j.seq;   // the game's image of this present is free to write once its blit is queued
@@ -122,7 +173,7 @@ static void present_main(void *arg) {
         if (pair) {
             present_pair(&j, f);
         } else {
-            if (!vk_fg_active()) wait_until(j.at);   // the library paces its own two presents (vk_fg.c)
+            if (!vk_fg_active() && !vk_sl_dlssg_active()) wait_until(j.at);
             last_gen = 0;   // the next generated picture starts the spacing anew
         }
         uint64_t t1 = kern_now_ns();
@@ -130,10 +181,12 @@ static void present_main(void *arg) {
         // XC2_TRACE=present: one line per present: the host present's interval, the interval of the game's present
         // calls (when the host present went out before back-edge pacing), the wait and how far past its target it went
         if (rt_trace & RT_TRACE_PRESENT)
-            rt_log("present: frame %llu interval %.3f ms, game %.3f ms, waited %.3f ms, %.3f ms past target",
+            rt_log("present: frame %llu interval %.3f ms, game %.3f ms, waited %.3f ms, %.3f ms past target, "
+                   "slot %llu queued %llu ready %llu blit %llu",
                    (unsigned long long)j.frame, last ? (t1 - last) / 1e6 : 0.0,
                    last_queued ? (j.queued - last_queued) / 1e6 : 0.0, (t1 - t0) / 1e6,
-                   j.at && t1 > j.at ? (t1 - j.at) / 1e6 : 0.0);
+                   j.at && t1 > j.at ? (t1 - j.at) / 1e6 : 0.0, (unsigned long long)j.at,
+                   (unsigned long long)j.queued, (unsigned long long)ready_ns, (unsigned long long)blit_ns);
         last = t1;
         last_queued = j.queued;
         vk_pipeline_autosave();   // starts the autosave thread once
@@ -184,8 +237,9 @@ static void present_image(const tex_t *t, const int crop[4], uint64_t at_ns, uin
         return;
     }
     PresentJob j = {.image = img->image, .format = img->format, .w = (int)img->width, .h = (int)img->height, .frame = frame,
-                    .at = at_ns, .queued = queued, .value = value};
+                    .at = at_ns, .queued = queued, .value = value, .sl_frame = vk_sl_replay_frame()};
     vk_fsr3_frame_take(&j.fsr);   // this frame's depth, motion and HUD-less scene, for frame generation at the present
+    if (j.fsr.valid && j.fsr.fresh && j.fsr.sl_frame_id) j.sl_frame = j.fsr.sl_frame_id;
     if (crop) {
         j.has_crop = 1;
         for (int i = 0; i < 4; i++) j.crop[i] = crop[i];
@@ -209,7 +263,7 @@ static void present_image(const tex_t *t, const int crop[4], uint64_t at_ns, uin
 enum { RI_SUBMIT, RI_PRESENT, RI_RELEASE };
 typedef struct {
     int kind, n, has_crop, crop[4];
-    uint64_t value, submit_no, at, queued;
+    uint64_t value, submit_no, at, queued, sl_frame;
     uint64_t *h;
     void *mcap, *ucap;  // RI_SUBMIT: the submit-time captures (vk_mem_capture, vk_usnap_capture)
     const void **progs; // RI_SUBMIT: the programs its replay may read (vk_usnap_programs, a copy); nprogs -1: any
@@ -275,11 +329,16 @@ uint64_t gfx_replayed_submits(void) {
     return v;
 }
 
-static uint64_t submit_sync(const uint64_t *handles, int n) {
+static uint64_t submit_sync(const uint64_t *handles, int n, uint64_t sl_frame) {
     vk_sync_start();
     vk_present_drain();
     vk_texture_new_submit();
-    return vk_sync_submit(handles, n);
+    // The simulation may already be on the next frame. Use the frame ID saved at submission for markers.
+    vk_sl_set_replay_frame(sl_frame);
+    vk_sl_marker(VK_SL_MARKER_RENDER_START, sl_frame);
+    uint64_t f = vk_sync_submit(handles, n);
+    vk_sl_marker(VK_SL_MARKER_RENDER_END, sl_frame);
+    return f;
 }
 
 // XC2_WAIT_SITES=1 (diagnostics): the replay thread's busy time, by item kind, logged every 2 s.
@@ -321,6 +380,8 @@ static void replay_main(void *arg) {
     (void)arg;
     perf_replay_thread();
     flight_thread_self(0, "vk replay");
+    const char *priority = cfg_get("XC2_DLSS_FG_REPLAY");
+    if (priority && !strcmp(priority, "1")) plat_thread_priority(PLAT_PRIO_ABOVE_NORMAL);
     plat_mutex_lock(&rl);
     for (;;) {
         while (!rq_n) plat_cond_wait(&rcv, &rl);
@@ -334,7 +395,7 @@ static void replay_main(void *arg) {
         plat_mutex_unlock(&rl);
         if (it.kind == RI_SUBMIT) {
             if (it.n) vk_exec_captures(it.mcap, it.ucap);
-            uint64_t f = submit_sync(it.h, it.n);
+            uint64_t f = submit_sync(it.h, it.n, it.sl_frame);
             if (f != it.value)
                 rt_fatal("vk: replayed submission signalled %llu, queued as %llu", (unsigned long long)f,
                          (unsigned long long)it.value);
@@ -347,6 +408,7 @@ static void replay_main(void *arg) {
             uint64_t frame = __atomic_add_fetch(&gfx_counters.frames, 1, __ATOMIC_RELAXED);
             vk_capture_frame(frame);
             stop_at_frame(frame);
+            vk_sl_set_replay_frame(it.sl_frame);
             present_image(it.tex, it.has_crop ? it.crop : NULL, it.at, it.queued, frame, it.value);
             free((void *)it.tex);
         }
@@ -470,6 +532,7 @@ static void vk_be_present(const tex_t *t, const int crop[4], uint64_t at_ns) {
         vk_capture_frame(frame);
         stop_at_frame(frame);
         perf_present(frame);   // before vk_exec_frame_log, which resets the frame's exec counts the flight recorder reads
+        vk_sl_set_replay_frame(vk_sl_current_frame());
         present_image(t, crop, at_ns, kern_now_ns(), frame, 0);
         return;
     }
@@ -492,7 +555,8 @@ static void vk_be_present(const tex_t *t, const int crop[4], uint64_t at_ns) {
     tex_t *copy = malloc(sizeof *copy);
     if (!copy) rt_fatal("vk: out of memory (replay queue)");
     memcpy(copy, t, sizeof *copy);
-    ReplayItem it = {.kind = RI_PRESENT, .tex = copy, .at = at_ns, .queued = kern_now_ns()};
+    ReplayItem it = {.kind = RI_PRESENT, .tex = copy, .at = at_ns, .queued = kern_now_ns(),
+                     .sl_frame = vk_sl_current_frame()};
     if (crop) {
         it.has_crop = 1;
         for (int i = 0; i < 4; i++) it.crop[i] = crop[i];
@@ -507,6 +571,7 @@ static int vk_be_pool_init(pool_t *p) { vk_sync_start(); return vk_pool_init(p);
 // Submit-time captures (vk_be_submit) name the mirrored pools' records: a pool is finalized with the capture lock held,
 // after the queued submissions have used their captures, so none is taken or queued with a record that goes.
 static PlatMutex cap_lock = PLAT_MUTEX_INIT;
+static uint64_t last_capture_fence;
 
 static void vk_be_pool_fini(pool_t *p) {
     vk_sync_start();
@@ -755,7 +820,24 @@ static void flight_bound(void) {
     }
     if (max <= 0) return;
     uint64_t ahead = vk_sync_reserved(), done = vk_sync_fence_done();
-    if (ahead > done + (uint64_t)max) vk_sync_fence_wait(ahead - (uint64_t)max, UINT64_MAX);
+    if (ahead > done + (uint64_t)max) vk_sync_fence_wait_at(ahead - (uint64_t)max, UINT64_MAX, "flight_bound");
+}
+
+static void wait_capture_writeback(void) {
+    if (last_capture_fence > vk_sync_fence_done() &&
+        !vk_sync_fence_wait_at(last_capture_fence, 200000000ull, "capture_writeback")) {
+        static int warned;
+        if (!warned) rt_log("vk: mirror write-back pending after 200 ms, keeping in-flight ranges protected");
+        warned = 1;
+    }
+}
+
+static uint64_t finish_capture_submit(uint64_t submitted, int guard) {
+    if (guard == 2) wait_capture_writeback();
+    if (guard) last_capture_fence = submitted;
+    plat_mutex_unlock(&cap_lock);
+    flight_bound();
+    return submitted;
 }
 
 // Everything the GPU reads from guest memory for a submission is copied here, in the game's submit call (the mirrors'
@@ -767,15 +849,18 @@ static void flight_bound(void) {
 static uint64_t vk_be_submit(const uint64_t *handles, int n) {
     vk_sync_start();
     plat_mutex_lock(&cap_lock);
-    void *mcap = n ? vk_mem_capture() : NULL, *ucap = n ? vk_usnap_capture(mcap, handles, n) : NULL;
+    static int guard = -1;
+    if (guard < 0) guard = cfg_int("XC2_MIRROR_WRITEBACK_GUARD");
+    int capture_guard = n > 0 && vk_mirror_on && vk_mem_snapshots() ? guard : 0;
+    if (capture_guard == 1) wait_capture_writeback();
+    void *mcap = n ? vk_mem_capture() : NULL;
+    void *ucap = n ? vk_usnap_capture(mcap, handles, n) : NULL;
     if (!gfx_replay_async()) {
         if (n) vk_exec_captures(mcap, ucap);
-        uint64_t f = submit_sync(handles, n);
-        plat_mutex_unlock(&cap_lock);
-        flight_bound();
-        return f;
+        return finish_capture_submit(submit_sync(handles, n, vk_sl_current_frame()), capture_guard);
     }
-    ReplayItem it = {.kind = RI_SUBMIT, .n = n, .submit_no = nvn_submit_count(), .mcap = mcap, .ucap = ucap};
+    ReplayItem it = {.kind = RI_SUBMIT, .n = n, .submit_no = nvn_submit_count(), .mcap = mcap, .ucap = ucap,
+                     .sl_frame = vk_sl_current_frame()};
     if (n) {   // copied before the queue: the replay frees the capture
         const void *const *pl;
         it.nprogs = vk_usnap_programs(ucap, &pl);
@@ -789,10 +874,7 @@ static uint64_t vk_be_submit(const uint64_t *handles, int n) {
         if (!it.h) rt_fatal("vk: out of memory (replay queue)");
         memcpy(it.h, handles, sizeof *it.h * (size_t)n);
     }
-    uint64_t v = replay_enqueue(&it);
-    plat_mutex_unlock(&cap_lock);
-    flight_bound();
-    return v;
+    return finish_capture_submit(replay_enqueue(&it), capture_guard);
 }
 static void vk_be_finish(void) { vk_sync_start(); replay_drain(DR_FINISH); vk_present_drain(); vk_sync_finish(); }
 static int replay_check(void) {
@@ -824,7 +906,7 @@ static void vk_be_read_texels(const tex_t *t, const view_t *v, const NVNcopyRegi
     plat_mutex_unlock(&rl);
     if (f && vk_sync_fence_done() < f) {
         uint64_t t0 = kern_now_ns();
-        vk_sync_fence_wait(f, UINT64_MAX);   // counts as a fence wait in perf
+        vk_sync_fence_wait_at(f, UINT64_MAX, "read_texels");
         uint64_t d = kern_now_ns() - t0;
         plat_mutex_lock(&rl);
         dr_waits[DR_READ_TEXELS]++, dr_twaits[DR_READ_TEXELS]++;
@@ -884,7 +966,7 @@ static void vk_be_guest_read(uint64_t addr, uint64_t size) {
         if (f && vk_sync_fence_done() < f) {
             uint64_t t0 = kern_now_ns();
             NVN_BLOCKING();
-            vk_sync_fence_wait(f, UINT64_MAX);
+            vk_sync_fence_wait_at(f, UINT64_MAX, "guest_read");
             uint64_t d = kern_now_ns() - t0;
             plat_mutex_lock(&rl);
             dr_waits[DR_GUEST_READ]++, dr_twaits[DR_GUEST_READ]++;
@@ -904,6 +986,10 @@ static void vk_be_cpu_synced(uint64_t fence) {
     vk_texture_write_back_small(fence);
 }
 
+static int vk_be_fence_wait(uint64_t value, uint64_t timeout_ns) {
+    return vk_sync_fence_wait_at(value, timeout_ns, "nvn");
+}
+
 const GfxBackend gfx_vulkan_backend = {
     .name = "vulkan",
     .pool_init = vk_be_pool_init,
@@ -914,7 +1000,7 @@ const GfxBackend gfx_vulkan_backend = {
     .texture_release = vk_be_texture_release,
     .program_release = vk_be_program_release,
     .submit = vk_be_submit,
-    .fence_wait = vk_sync_fence_wait,
+    .fence_wait = vk_be_fence_wait,
     .fence_done = vk_sync_fence_done,
     .present = vk_be_present,
     .finish = vk_be_finish,
@@ -930,6 +1016,7 @@ void vk_backend_shutdown(void) {
     gfx_exit_log();
     vk_present_drain();
     vk_sync_shutdown();
+    last_capture_fence = 0;
     vk_mem_shutdown();
     vk_shutdown();
 }

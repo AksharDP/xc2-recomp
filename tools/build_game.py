@@ -786,6 +786,21 @@ def copy_fsr3(exe_dir):
                 shutil.copy2(src, exe_dir / n)
 
 
+def copy_streamline(exe_dir):
+    """Put NVIDIA Streamline / DLSS / Reflex libraries next to xc2.exe when present (dev build or release folder)."""
+    if not WIN:
+        return
+    dirs = (MAIN_ROOT / 'build' / 'streamline-dlls', ROOT / 'bin')
+    names = ('sl.interposer.dll', 'sl.common.dll', 'sl.dlss.dll', 'sl.dlss_g.dll',
+             'sl.reflex.dll', 'sl.pcl.dll', 'nvngx_dlss.dll', 'nvngx_dlssg.dll', 'NvLowLatencyVk.dll')
+    for n in names:
+        for d in dirs:
+            src = d / n
+            if src.is_file():
+                shutil.copy2(src, exe_dir / n)
+                break
+
+
 def unlink_shared(out, mods):
     """Drop generated objects still hardlinked to another build, so the next compile writes a new file."""
     for mod, files in mods.items():
@@ -1412,6 +1427,7 @@ def main():
         shutil.copy2(dll, exe.parent / dll.name)
     copy_translator(exe.parent)
     copy_fsr3(exe.parent)
+    copy_streamline(exe.parent)
     sections, image = pe_sections(exe) if WIN else elf_sections(exe)
     print(f'{below_root(exe)}: file {mib(exe.stat().st_size)}, '
           f'image {mib(image)}; ' + ', '.join(f'{k} {mib(v)}' for k, v in sections.items() if k.startswith('.') and v))

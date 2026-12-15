@@ -73,7 +73,7 @@ struct RtThread {
     int started, exited, closed, cancel, is_main;
     PlatCond cv;
     // current wait
-    int wkind, woke;
+    int wkind, woke, polling;
     uint64_t waddr, wkey;
     uint32_t wtag, wres;
     uint64_t wseq;             // registration order: equal priority wakes first come first
@@ -243,12 +243,12 @@ static RtThread *pick(int kind, uint64_t a) {
 static void wake(RtThread *t, uint32_t res) {
     wait_unlink(t);
     t->wkind = W_NONE;
-    t->woke = 1;
     t->wres = res;
     t->waker = tcur ? tcur->handle : 0;
     if (rt_trace & RT_TRACE_SCHED) t->wake_at = kern_now_ns();
     if (g_crit_on) crit_add(CRIT_WAKE, t->handle, t->waker, 0, 0, t->wake_at);
-    plat_cond_signal(&t->cv);
+    __atomic_store_n(&t->woke, 1, __ATOMIC_RELEASE);
+    if (!t->polling) plat_cond_signal(&t->cv);
 }
 
 // Wakes the WaitSynchronization waiters whose handles name obj, the object that was just signalled (an event or a
@@ -283,6 +283,7 @@ static void *sync_obj(uint32_t h) {
 // arm against 0 the mean frame went from 12.49 to 11.90 ms, frames over 20 ms from 4.5 to 2.1 % and the 1% low from
 // 38.0 to 45.3 fps (i7-12700H). The poller holds no virtual core, only a host CPU. 0 sleeps at once.
 static int64_t g_wait_spin_ns = -1;
+static int g_direct_poll;
 static uint64_t g_wspin_n, g_wspin_ok;   // G: waits that polled, and those that saw their wake while polling
 
 static uint32_t block_inner(RtThread *t, int kind, int64_t ns) {
@@ -302,14 +303,19 @@ static uint32_t block_inner(RtThread *t, int kind, int64_t ns) {
     if (g_wait_spin_ns < 0) {
         int us = cfg_int("XC2_WAIT_SPIN_US");
         g_wait_spin_ns = (int64_t)(us > 0 ? us : 0) * 1000;
+        const char *direct = getenv("XC2_WAIT_POLL_DIRECT");
+        g_direct_poll = direct && !strcmp(direct, "1");
+        if (g_direct_poll && g_wait_spin_ns) rt_log("kernel: direct polling wake enabled (%d us)", us);
     }
     if (g_wait_spin_ns > 0) {   // a waker sets woke under G; the loop below checks it again under G before sleeping
         uint64_t end = now + (uint64_t)g_wait_spin_ns;
         if (!forever && end > deadline) end = deadline;
         g_wspin_n++;
+        t->polling = g_direct_poll;
         unlock();
         while (!__atomic_load_n(&t->woke, __ATOMIC_ACQUIRE) && kern_now_ns() < end) plat_pause();
         lock();
+        t->polling = 0;
         if (t->woke) g_wspin_ok++;
     }
     while (!t->woke) {

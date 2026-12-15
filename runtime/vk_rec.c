@@ -682,7 +682,11 @@ static void exec_packet(uint32_t op, void *p) {
     case R_EndCb: {
         A_EndCb *a = p;
         if (a->kind) vk_crumb(cb, a->kind, a->n);
-        vkEndCommandBuffer(cb);
+        VkResult result = vkEndCommandBuffer(cb);
+        if (result != VK_SUCCESS) {
+            vk_device_fault_report(result);
+            rt_fatal("vk_rec: end replay failed (%d)", (int)result);
+        }
         break;
     }
     default: rt_fatal("vk_rec: unknown packet %u", op);

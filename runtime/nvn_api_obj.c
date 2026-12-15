@@ -17,6 +17,7 @@
 #include "nvn_api.h"
 #include "nvn_hmap.h"
 #include "nvn_tex.h"
+#include "vk_sl.h"
 #include "platform/platform.h"
 
 // ---------- Descriptor pools
@@ -733,6 +734,27 @@ static void sleep_until(uint64_t deadline) {
     }
 }
 
+static void precise_acquire_until(uint64_t deadline) {
+    const uint64_t tail = 120000;
+    uint64_t now = plat_now_ns();
+    if (now >= deadline) return;
+    if (deadline - now > tail) plat_sleep_until(deadline - tail);
+    while (plat_now_ns() < deadline) plat_pause();
+}
+
+static int precise_acquire_enabled(void) {
+    static int enabled = -1;
+    if (enabled < 0) {
+        const char *mode = cfg_get("XC2_DLSS_FG_ACQUIRE");
+        enabled = mode && !strcmp(mode, "precise");
+        if (enabled) rt_log("nvn: precise acquire requested");
+    }
+    return enabled && !pace_buffer() && frame_step_limit_hz() == 60 && vk_sl_dlssg_pace_ready() && gfx_window_focused();
+}
+
+static uint64_t acquire_begin, acquire_target, acquire_end;
+static int acquire_precise;
+
 // NVNwindowAcquireTextureResult nvnWindowAcquireTexture(NVNwindow *w, NVNsync *s, int *index): blocks here, not in the
 // present, until the image's previous present plus one period has passed (the game often presents with a lock held).
 // That is the time the next frame goes to the display, so the image is free as soon as that time is reached.
@@ -746,8 +768,20 @@ NVN_API(nvnWindowAcquireTexture) {
     uint64_t at = idx < 4 ? o->avail[idx] : 0;
     if (at) {
         uint64_t p0 = perf_begin();
-        sleep_until(at);
+        int title_up;
+        int precise = at > p0 && precise_acquire_enabled() && frame_menu_kind(&title_up) == 0;
+        if (precise) precise_acquire_until(at);
+        else sleep_until(at);
+        if (rt_trace & RT_TRACE_PRESENT) {
+            acquire_begin = p0;
+            acquire_target = at;
+            acquire_end = kern_now_ns();
+            acquire_precise = precise;
+        }
         perf_end(PERF_PACE, p0);
+    } else if (rt_trace & RT_TRACE_PRESENT) {
+        acquire_begin = acquire_target = acquire_end = 0;
+        acquire_precise = 0;
     }
     // XC2_PACE=buffer: the image's previous present must be blitted before the game writes the image again
     if (pace_buffer() && idx < 4 && o->ticket[idx]) gfx_present_wait_blit(o->ticket[idx]);
@@ -770,11 +804,7 @@ NVN_API(nvnWindowAcquireTexture) {
         }
         int on = mode == 2 ? !nvn_reads_snapshot() : mode;
         uint64_t f = __atomic_load_n(&frame_fence, __ATOMIC_ACQUIRE);
-        if (on && f && gfx_backend()->fence_done() < f) {
-            uint64_t p0 = perf_begin();
-            gfx_backend()->fence_wait(f, 200000000ull);
-            perf_end(PERF_FENCE, p0);
-        }
+        if (on && f && gfx_backend()->fence_done() < f) gfx_backend()->fence_wait(f, 200000000ull);
     }
     // The sync means "the display no longer reads this image". Presents are copies queued in submit order, so it is
     // already satisfied: fenced = 3 with fence 0.
@@ -782,6 +812,9 @@ NVN_API(nvnWindowAcquireTexture) {
         s->fenced = 3;
         s->fence = 0;
     }
+    uint64_t sl_fid = vk_sl_frame_begin();
+    vk_sl_reflex_sleep(sl_fid);
+    vk_sl_marker(VK_SL_MARKER_SIM_START, sl_fid);
     work_start = kern_now_ns();
     ret_x(c, NVN_WINDOW_ACQUIRE_TEXTURE_RESULT_SUCCESS);
 }
@@ -793,10 +826,12 @@ NVN_API(nvnWindowAcquireTexture) {
 NVN_API(nvnQueuePresentTexture) {
     win_t *o = arg_p(c, 1);
     int idx = (int)arg_x(c, 2);
+    vk_sl_marker(VK_SL_MARKER_SIM_END, vk_sl_current_frame());
     movie_tick(c);   // ov_movie.c: hand over decoded movie frames that are due; needs the core, so before the wait
     NVN_BLOCKING();
     if (o->magic != NVN_WIN_MAGIC || idx < 0 || idx >= o->ntex || idx >= 4 || !o->tex[idx])
         rt_fatal("nvn: QueuePresentTexture of image %d on window %p", idx, (void *)o);
+    uint64_t acquired = work_start;
     if (work_start) {   // the frame's work ends here; the waits of the present call below are not work
         double w = (double)(kern_now_ns() - work_start);
         work_start = 0;
@@ -820,5 +855,10 @@ NVN_API(nvnQueuePresentTexture) {
     o->ticket[idx] = ++present_no;   // the number vk_backend.c gives this present (gfx_present_wait_blit)
     o->avail[idx] = pace_buffer() ? slot : slot + period;   // buffer: the next work on this image starts at this slot
     frame_step_present(slot, o->interval);   // frame_rate.c: the real-time step follows the display times
+    if (rt_trace & RT_TRACE_PRESENT)
+        rt_log("nvn: timing %llu %llu %llu %llu %llu %llu %llu %llu %d", (unsigned long long)present_no,
+               (unsigned long long)acquire_begin, (unsigned long long)acquire_target, (unsigned long long)acquire_end,
+               (unsigned long long)acquired, (unsigned long long)now, (unsigned long long)slot,
+               (unsigned long long)period, acquire_precise);
     rt_frame_presented(t, o->presents);
 }

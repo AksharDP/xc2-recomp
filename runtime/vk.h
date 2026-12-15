@@ -81,6 +81,7 @@ unsigned vk_ray_effects(void);
 VkCtx *vk_ctx(void);                        // NULL until vk_init() succeeded
 int vk_init(void);                          // idempotent; 1 on success, 0 on failure (reason logged with rt_log)
 void vk_shutdown(void);
+VkResult vk_device_wait_idle(VkDevice dev);
 int vk_selftest(void);                      // 0 on success
 // Call with the result of a failed queue submit, present or wait before stopping on it: VK_ERROR_DEVICE_LOST logs
 // what VK_EXT_device_fault reports (description, faulting addresses with their precision, vendor codes) once per
@@ -133,8 +134,10 @@ typedef struct {
     int valid;
     int fresh;                   // 1: the frame the present belongs to, 0: its pictures are from an earlier one
     uint32_t gen;                // which set of images these are; a newer set means they are gone (vk_fsr3_frame_show)
+    VkFormat hudless_format;
     VkImage depth, motion;       // as FSR takes them: w x h images, the render size in their top left corner
     VkImage hudless;             // the upscaled scene, no HUD, at the game's output size
+    VkImageView depth_view, motion_view, hudless_view;
     uint32_t w, h;               // size of the depth and motion images
     uint32_t rw, rh;             // render size
     uint32_t ow, oh;             // hudless size
@@ -142,6 +145,7 @@ typedef struct {
     float near_z, far_z, fov;
     float frame_ms;              // the frame's time, as the upscaler measured it
     int reset;                   // the upscaler dropped its history (a camera cut): nothing to interpolate from
+    uint64_t sl_frame_id;        // Upscaling and frame generation must use the same Streamline token.
 } VkFsrFrame;
 // The replay thread, at a present: the frame it just recorded, which travels with the present job, as the next frame's
 // recording overwrites the state this reads while the present thread is still working.
@@ -486,6 +490,7 @@ uint64_t vk_sync_submit(const uint64_t *handles, int n);   // records with vk_ex
 uint64_t vk_sync_reserve(void);            // asynchronous replay: the value the next queued submission signals
 void vk_sync_frame_mark(uint64_t frame);   // present_image: parts submitted from now on are timed as frame + 1's
 int vk_sync_fence_wait(uint64_t value, uint64_t timeout_ns);   // 1 when done; 0 on timeout or a value never submitted
+int vk_sync_fence_wait_at(uint64_t value, uint64_t timeout_ns, const char *site);
 uint64_t vk_sync_fence_done(void);         // highest done value
 uint64_t vk_sync_issued(void);             // newest submitted value (the one being recorded is this + 1)
 uint64_t vk_sync_reserved(void);           // newest value handed to a queued submission or present (>= issued)

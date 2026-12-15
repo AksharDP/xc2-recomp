@@ -80,11 +80,12 @@ int main(int argc, char **argv) {
     VkDeviceCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &features, .queueCreateInfoCount = 1,
         .pQueueCreateInfos = &qi, .enabledExtensionCount = 1, .ppEnabledExtensionNames = extensions};
     int enabled;
-    OK(rtao_create_device(c.phys, &di, &features, extensions, hidden, &c.device, &enabled));
+    OK(rtao_create_device(c.phys, &di, &features, extensions, hidden, &c.device, &enabled, vkCreateDevice));
     if (enabled || features.pNext != &f13) return 1;
     vkDestroyDevice(c.device, NULL);
     puts("hidden ray query: ordinary Vulkan device created");
-    OK(rtao_create_device(c.phys, &di, &features, extensions, supported && f12.bufferDeviceAddress, &c.device, &enabled));
+    OK(rtao_create_device(c.phys, &di, &features, extensions, supported && f12.bufferDeviceAddress,
+                          &c.device, &enabled, vkCreateDevice));
     if (features.pNext != &f13) return 1;
     if (!enabled) {
         vkDestroyDevice(c.device, NULL);

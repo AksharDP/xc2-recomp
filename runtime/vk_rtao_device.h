@@ -34,7 +34,7 @@ static int rtao_score(VkPhysicalDeviceType type, int prefer, int capable) {
 }
 
 static VkResult rtao_create_device(VkPhysicalDevice phys, const VkDeviceCreateInfo *base, VkPhysicalDeviceFeatures2 *features,
-                                   const char **ext, int try_ray, VkDevice *device, int *enabled) {
+                                   const char **ext, int try_ray, VkDevice *device, int *enabled, PFN_vkCreateDevice create_device) {
     uint32_t n_ext = base->enabledExtensionCount;
     *enabled = 0;
     if (try_ray && rtao_features(phys)) {
@@ -51,11 +51,11 @@ static VkResult rtao_create_device(VkPhysicalDevice phys, const VkDeviceCreateIn
         *enabled = 1;
         VkDeviceCreateInfo di = *base;
         di.enabledExtensionCount = n_ext;
-        VkResult r = vkCreateDevice(phys, &di, NULL, device);
+        VkResult r = create_device(phys, &di, NULL, device);
         features->pNext = previous;
         if (r == VK_SUCCESS) return r;
         rt_log("vk: device creation with ray queries failed (%d), retrying without", (int)r);
         *enabled = 0;
     }
-    return vkCreateDevice(phys, base, NULL, device);
+    return create_device(phys, base, NULL, device);
 }

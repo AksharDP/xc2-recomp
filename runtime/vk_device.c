@@ -12,6 +12,7 @@
 #include "vk.h"
 #include "vk_block.h"
 #include "vk_require.h"
+#include "vk_sl.h"
 #include "vk_rtao_device.h"
 #include "platform/platform.h"
 
@@ -26,6 +27,8 @@ static unsigned requested_effects(void) {
 
 unsigned vk_ray_effects(void) { return rtao_enabled ? ray_effects : 0; }
 static int g_ready;
+static uint32_t dlssg_height;
+uint32_t vk_dlssg_height(void) { return dlssg_height; }
 static PlatMutex g_lock = PLAT_MUTEX_INIT;
 
 static VKAPI_ATTR VkBool32 VKAPI_CALL debug_cb(VkDebugUtilsMessageSeverityFlagBitsEXT sev, VkDebugUtilsMessageTypeFlagsEXT type,
@@ -40,6 +43,24 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL debug_cb(VkDebugUtilsMessageSeverityFlagBi
 
 static int has_ext(const VkExtensionProperties *e, uint32_t n, const char *name) {
     for (uint32_t i = 0; i < n; i++) if (!strcmp(e[i].extensionName, name)) return 1;
+    return 0;
+}
+
+static uint32_t scaled_present_height(void) {
+#ifdef _WIN32
+    const char *value = cfg_get("XC2_DLSS_FG_HEIGHT");
+    if (!value || (strcmp(value, "1080") && strcmp(value, "1152") && strcmp(value, "1224"))) return 0;
+    uint32_t count = 0;
+    if (vkEnumerateInstanceExtensionProperties(NULL, &count, NULL) != VK_SUCCESS || !count) return 0;
+    VkExtensionProperties *props = calloc(count, sizeof *props);
+    if (!props) return 0;
+    int supported = vkEnumerateInstanceExtensionProperties(NULL, &count, props) == VK_SUCCESS &&
+                    has_ext(props, count, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME) &&
+                    has_ext(props, count, VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
+    free(props);
+    if (supported) return (uint32_t)atoi(value);
+    rt_log("vk: surface scaling extensions unavailable");
+#endif
     return 0;
 }
 
@@ -69,8 +90,13 @@ static void mesa_cache_beside_exe(void) {
 
 static int create_instance(void) {
     mesa_cache_beside_exe();
-    const char *ext[10];
+    const char *ext[12];
     uint32_t n_ext = (uint32_t)gfx_window_vk_extensions(ext, 7);
+    dlssg_height = scaled_present_height();
+    if (dlssg_height) {
+        ext[n_ext++] = VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME;
+        ext[n_ext++] = VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME;
+    }
     const char *layers[] = {"VK_LAYER_KHRONOS_validation"};
     // XC2_VK_VALIDATION=sync adds synchronization validation, which checks the barriers themselves (and is slow).
     const char *vmode = cfg_get("XC2_VK_VALIDATION");
@@ -94,7 +120,8 @@ static int create_instance(void) {
                                .enabledLayerCount = validate ? 1 : 0, .ppEnabledLayerNames = layers,
                                .pNext = sync_val ? &features : NULL};
     rdoc_init();
-    VkResult r = vkCreateInstance(&ci, NULL, &g_vk.instance);
+    vk_sl_init();
+    VkResult r = vk_sl_create_instance(&ci, NULL, &g_vk.instance);
     if (r != VK_SUCCESS) { rt_log("vk: vkCreateInstance failed (%d); is a Vulkan 1.3 driver installed?", (int)r); return 0; }
     g_vk.validation = validate;
     if (validate) {
@@ -183,10 +210,10 @@ static int ray_capable(VkPhysicalDevice pd) {
 // integrated GPU instead of stopping.
 static int pick_device(void) {
     uint32_t n = 0;
-    vkEnumeratePhysicalDevices(g_vk.instance, &n, NULL);
+    vk_sl_enumerate_physical_devices(g_vk.instance, &n, NULL);
     if (!n) { rt_log("vk: no Vulkan device"); return 0; }
     VkPhysicalDevice *pd = calloc(n, sizeof *pd);
-    vkEnumeratePhysicalDevices(g_vk.instance, &n, pd);
+    vk_sl_enumerate_physical_devices(g_vk.instance, &n, pd);
     const char *e = cfg_get("XC2_GPU_INDEX");   // no fixed default: the best device when unset
     int want = e && *e ? atoi(e) : -1;
     const char *name = cfg_get("XC2_GPU_NAME");
@@ -281,6 +308,7 @@ typedef struct {
     VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT fsi;
     VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR barycentric;
     VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT gpl;
+    VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT maintenance;
     VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT fbl;
     VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR lr;
     VkPhysicalDeviceCooperativeMatrixFeaturesKHR coop;
@@ -410,6 +438,10 @@ static int create_device(void) {
     // GPU breadcrumbs for a lost device (vk_crumbs.c): AMD's drivers and RADV report it.
     if (has_ext(ep, ne, VK_AMD_BUFFER_MARKER_EXTENSION_NAME)) { g_vk.has_buffer_marker = 1; ext[n_ext++] = VK_AMD_BUFFER_MARKER_EXTENSION_NAME; }
     // Graphics pipeline library: chained last so it can be dropped again when vk_caps_gpl declines it.
+    if (dlssg_height && has_ext(ep, ne, VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME)) {
+        ext[n_ext++] = VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME;
+        CHAIN(maintenance, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT);
+    }
     void **gpl_link = NULL;
     if (has_ext(ep, ne, VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME) && has_ext(ep, ne, VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME)) {
         ext[n_ext++] = VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME;
@@ -425,6 +457,10 @@ static int create_device(void) {
     // The driver fills the chain with what it supports; the same chain then enables all of it (robustBufferAccess
     // stays on: guest shaders index constant buffers freely and out-of-range reads must stay harmless).
     vkGetPhysicalDeviceFeatures2(g_vk.phys, &c->f2);
+    if (dlssg_height && !c->maintenance.swapchainMaintenance1) {
+        rt_log("vk: swapchain scaling unavailable");
+        dlssg_height = 0;
+    }
     vk_caps_driver(g_vk.phys);
     vk_caps_features(&c->f2.features);
     if (gpl_link) {
@@ -475,10 +511,11 @@ static int create_device(void) {
                                               .queueFamilyIndex = g_vk.comp_family, .queueCount = g_vk.comp_queue_count,
                                               .pQueuePriorities = prio};
     }
+    if (!vk_sl_physical_device_supported(g_vk.phys)) vk_sl_shutdown();
     VkDeviceCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &c->f2, .queueCreateInfoCount = nqi,
                              .pQueueCreateInfos = qi, .enabledExtensionCount = n_ext, .ppEnabledExtensionNames = ext};
     VkResult r = rtao_create_device(g_vk.phys, &di, &c->f2, ext, ray_ext && g_vk.has_buffer_device_address,
-                                    &g_vk.device, &rtao_enabled);
+                                    &g_vk.device, &rtao_enabled, vk_sl_create_device);
     if (want_ao) rt_log("vk: ray tracing %s", rtao_enabled ? "available during FSR temporal upscale" : "off, ray queries unavailable");
     free(c);
     if (r != VK_SUCCESS) { rt_log("vk: vkCreateDevice failed (%d)", (int)r); return 0; }
@@ -520,7 +557,13 @@ static long g_errors_total;     // outlives the device so the probe can print it
 
 static void destroy_all(void) {
     gfx_window_release_vk();
-    if (g_vk.device) vkDeviceWaitIdle(g_vk.device);
+    if (g_vk.device) {
+        VkResult idle = vk_device_wait_idle(g_vk.device);
+        if (idle != VK_SUCCESS) {
+            vk_device_fault_report(idle);
+            rt_fatal("vk: cannot release active device resources (%d)", (int)idle);
+        }
+    }
     if (g_vk.device) vk_astc_release();
     if (g_vk.device) vk_crumbs_release();
     if (g_vk.timeline) vkDestroySemaphore(g_vk.device, g_vk.timeline, NULL);
@@ -528,16 +571,19 @@ static void destroy_all(void) {
     if (g_vk.vma) vmaDestroyAllocator(g_vk.vma);
     for (int i = 0; i < n_ballast; i++) vkFreeMemory(g_vk.device, ballast[i], NULL);
     n_ballast = 0;
-    if (g_vk.device) vkDestroyDevice(g_vk.device, NULL);
+    vk_sl_shutdown();
+    if (g_vk.device) vk_sl_destroy_device(g_vk.device, NULL);
     if (g_vk.messenger) {
         PFN_vkDestroyDebugUtilsMessengerEXT f =
             (PFN_vkDestroyDebugUtilsMessengerEXT)vkGetInstanceProcAddr(g_vk.instance, "vkDestroyDebugUtilsMessengerEXT");
         if (f) f(g_vk.instance, g_vk.messenger, NULL);
     }
-    if (g_vk.instance) vkDestroyInstance(g_vk.instance, NULL);
+    if (g_vk.instance) vk_sl_destroy_instance(g_vk.instance, NULL);
     g_errors_total += g_vk.validation_errors;
     memset(&g_vk, 0, sizeof g_vk);
 }
+
+VkResult vk_device_wait_idle(VkDevice dev) { return vk_sl_device_wait_idle(dev); }
 
 long vk_validation_errors_total(void) { return g_errors_total + (g_ready ? g_vk.validation_errors : 0); }
 

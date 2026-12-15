@@ -56,6 +56,7 @@
 #include "host.h"
 #include "platform/platform.h"
 #include "vk_ffx.h"
+#include "vk_sl.h"
 
 #ifndef _WIN32
 #define __declspec(x)   // the headers export their prototypes; elsewhere the library is simply not found
@@ -101,6 +102,9 @@ typedef struct {
 
 static struct {
     int tried, ok;
+    int want_dlss, use_dlss;       // Latch the choice at scene resolve and switch contexts once the output size is known.
+    int native_taa;
+    int native_supported;
     Lib l;
     ffxContext ctx;
     int builtin_ctx;               // API_BUILTIN's context exists (vk_ffx_up_create)
@@ -147,13 +151,13 @@ static uint32_t images_gen;
 // record_upscale writes both on the replay thread; the overlay reads them on the present thread.
 static PlatMutex status_lock = PLAT_MUTEX_INIT;
 static char status_version[64];
-static uint64_t status_ns;
+static uint64_t status_ns, dlss_status_ns;
 
 // For the menu, which asks on the present thread (vk_fsr3_state, vk_fsr3_version4): FSR went off for the run; a context
 // of FSR 4 could not be made. ffx_lock: the menu's check (check_main), this module and vk_fg.c do not enter AMD's
 // libraries together, but for what its frame generation does on threads of its own. It is taken after vk_queue_lock, as
 // a swapchain is made under that.
-static int went_off, no_version4;
+static int went_off, no_version4, dlss_failed;
 static PlatMutex ffx_lock = PLAT_MUTEX_INIT;
 
 // The menu's check of what loads here (check_main)
@@ -165,12 +169,22 @@ static PlatThread *check_thread;
 static void off(void) {
     F.ok = 0;
     __atomic_store_n(&went_off, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&dlss_failed, 1, __ATOMIC_RELEASE);
+}
+
+// Disable both providers only if shared preparation fails. Otherwise isolate each provider's failures.
+static int dlss_wanted(void) {
+    return vk_sl_dlss_wanted() && !__atomic_load_n(&dlss_failed, __ATOMIC_ACQUIRE);
+}
+
+int vk_upscaler_enabled(void) {
+    return !vk_scene_aa_off() && (dlss_wanted() || (cfg_bool("XC2_FSR3") && vk_fsr3_state() == VK_FSR_OK));
 }
 
 static void warn_once(uint32_t bit, const char *what) {
     if (F.warned & bit) return;
     F.warned |= bit;
-    rt_log("vk: FSR skipped, the game's own picture stays: %s", what);
+    rt_log("vk: upscaler skipped, the game's own picture stays: %s", what);
 }
 
 static void on_message(uint32_t type, const wchar_t *message) {
@@ -282,8 +296,8 @@ static int make_pipeline(VkCtx *c, VkPipelineLayout layout, const uint32_t *code
     return r == VK_SUCCESS;
 }
 
-static int init(VkCtx *c) {
-    F.tried = 1;
+static int init_fsr(VkCtx *c) {
+    if (F.l.api != API_NONE) return 1;
     plat_mutex_lock(&ffx_lock);
     int lib = load_library(c, &F.l);
     plat_mutex_unlock(&ffx_lock);
@@ -298,9 +312,15 @@ static int init(VkCtx *c) {
         rt_log("vk: FSR 3.1.4 built into the game (%s)", builtin_only() ? "XC2_FSR_BUILTIN=1"
                : "neither " FFX_LOADER " nor " FFX_LEGACY " is next to the executable");
     }
+    return 1;
+}
+
+// DLSS and FSR share scene resolve and transparency correction. DLSS alone can run without the AMD libraries.
+static int init(VkCtx *c) {
+    F.tried = 1;
     F.push = (PFN_vkCmdPushDescriptorSetKHR)vkGetDeviceProcAddr(c->device, "vkCmdPushDescriptorSetKHR");
     if (!device_ok(c)) {
-        rt_log("vk: FSR off: this device cannot blit to the picture format or push descriptors");
+        rt_log("vk: upscaler off: this device cannot blit to the picture format or push descriptors");
         return 0;
     }
     VkDescriptorSetLayoutBinding b[4];
@@ -322,14 +342,25 @@ static int init(VkCtx *c) {
     if (vkCreateDescriptorSetLayout(c->device, &dci, NULL, &F.dsl) != VK_SUCCESS ||
         vkCreatePipelineLayout(c->device, &li, NULL, &F.layout) != VK_SUCCESS ||
         vkCreateSampler(c->device, &si, NULL, &F.sampler) != VK_SUCCESS) {
-        rt_log("vk: FSR off: its pipeline objects could not be created");
+        rt_log("vk: upscaler off: its pipeline objects could not be created");
         return 0;
     }
     // Both shaders share the layout: the alpha pass uses only binding 2
     if (!make_pipeline(c, F.layout, fsr3_prep_spv, sizeof fsr3_prep_spv, &F.prep) ||
         !make_pipeline(c, F.layout, fsr3_alpha_spv, sizeof fsr3_alpha_spv, &F.alpha)) {
-        rt_log("vk: FSR off: its pipelines could not be created");
+        rt_log("vk: upscaler off: its pipelines could not be created");
         return 0;
+    }
+    const char *mode = cfg_get("XC2_DLSS_FG_NATIVE_TAA");
+    if (mode && !strcmp(mode, "1")) {
+        VkFormatProperties src, dst;
+        vkGetPhysicalDeviceFormatProperties(c->phys, PICTURE_FORMAT, &src);
+        vkGetPhysicalDeviceFormatProperties(c->phys, VK_FORMAT_B8G8R8A8_UNORM, &dst);
+        VkFormatFeatureFlags needed = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT |
+                                      VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+        F.native_supported = (src.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) &&
+                             (dst.optimalTilingFeatures & needed) == needed;
+        if (!F.native_supported) rt_log("vk: native TAA unavailable, required blit formats unsupported");
     }
     return F.ok = 1;
 }
@@ -417,7 +448,7 @@ static void forget_frames(void) {
     __atomic_add_fetch(&images_gen, 1, __ATOMIC_RELEASE);
 }
 
-static int have_context(void) { return F.ctx || F.builtin_ctx; }
+static int have_context(void) { return F.ctx || F.builtin_ctx || F.use_dlss; }
 
 static void free_context(void) {
     if (F.ctx) {
@@ -428,6 +459,8 @@ static void free_context(void) {
     if (F.builtin_ctx) vk_ffx_up_destroy();
     F.ctx = NULL;
     F.builtin_ctx = 0;
+    F.use_dlss = 0;
+    F.last_frame = 0;
 }
 
 static void free_all(VkCtx *c) {
@@ -446,13 +479,17 @@ static int make_image(VkCtx *c, int i, int p, uint32_t w, uint32_t h) {
                             // the mask is only copied into and read: R8 storage images are optional in Vulkan
                             .usage = (i == IMG_REACTIVE ? 0 : VK_IMAGE_USAGE_STORAGE_BIT) | VK_IMAGE_USAGE_SAMPLED_BIT |
                                      VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};
+    if (i == IMG_OUT && F.native_taa) {
+        ci.format = VK_FORMAT_B8G8R8A8_UNORM;
+        ci.usage &= ~VK_IMAGE_USAGE_STORAGE_BIT;
+    }
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
     if (vmaCreateImage(c->vma, &ci, &ai, &F.img[i][p], &F.alloc[i][p], NULL) != VK_SUCCESS) {
         F.img[i][p] = VK_NULL_HANDLE;
         return 0;
     }
     VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = F.img[i][p],
-                                .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = image_format[i],
+                                .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = ci.format,
                                 .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
     if (vkCreateImageView(c->device, &vi, NULL, &F.view[i][p]) != VK_SUCCESS) {
         F.view[i][p] = VK_NULL_HANDLE;
@@ -463,7 +500,7 @@ static int make_image(VkCtx *c, int i, int p, uint32_t w, uint32_t h) {
 
 static void wait_idle(VkCtx *c) {   // earlier frames may still read the old images; as vk_fsr.c ensure_images
     vk_queue_lock();
-    vkDeviceWaitIdle(c->device);
+    vk_device_wait_idle(c->device);
     vk_queue_unlock();
 }
 
@@ -530,8 +567,9 @@ static int make_context(uint32_t w, uint32_t h, const char *want) {
 // Both output images, the context, and the version the setting asks for. A changed setting (a new version, or auto
 // where a version was pinned) makes a new context.
 static int ensure_output(VkCtx *c, uint32_t w, uint32_t h) {
-    const char *want = cfg_value("XC2_FSR_VERSION");
-    if (F.img[IMG_OUT][0] && F.img[IMG_OUT][1] && F.ow == w && F.oh == h && !strcmp(want, F.pinned)) return 1;
+    const char *want = F.native_taa ? "bgra" : F.want_dlss ? "dlss" : cfg_value("XC2_FSR_VERSION");
+    if (F.img[IMG_OUT][0] && F.img[IMG_OUT][1] && F.ow == w && F.oh == h &&
+        F.use_dlss == F.want_dlss && !strcmp(want, F.pinned)) return 1;
     if (have_context() || F.img[IMG_OUT][0]) wait_idle(c);
     free_context();
     forget_frames();   // frame generation must not read the images freed here
@@ -543,26 +581,32 @@ static int ensure_output(VkCtx *c, uint32_t w, uint32_t h) {
             // Off for the run, as a failed context is. Left on, the stretch that calls this would retry the allocation after
             // every resolve, each retry waiting for the GPU, with the jittered picture on screen; note_picture has already
             // reset the miss counter, so MAX_MISSES would never turn FSR off.
-            rt_log("vk: FSR off: the output images (%ux%u) could not be created", w, h);
+            rt_log("vk: upscaler off: the output images (%ux%u) could not be created", w, h);
             free_image(c, IMG_OUT, 0);
             free_image(c, IMG_OUT, 1);
             off();
             return 0;
         }
-    plat_mutex_lock(&ffx_lock);
-    int made = make_context(w, h, want);
-    plat_mutex_unlock(&ffx_lock);
-    const char *why = "";
-    if (!made && F.l.api != API_BUILTIN && vk_ffx_usable(c, &why)) {
-        rt_log("vk: FSR: AMD's library made no context; the built-in FSR 3.1 takes its place");
-        F.l.api = API_BUILTIN;
-        __atomic_store_n(&no_version4, 1, __ATOMIC_RELEASE);   // the built-in one has no version to choose
-        made = make_context(w, h, want);
-    }
-    if (!made) {
-        rt_log("vk: FSR off: no upscaler context could be created");
-        off();
-        return 0;
+    if (F.want_dlss) {
+        // Streamline creates its context on first use and releases it at device teardown.
+        F.use_dlss = 1;
+        snprintf(F.version, sizeof F.version, "NVIDIA DLSS");
+    } else {
+        plat_mutex_lock(&ffx_lock);
+        int made = make_context(w, h, want);
+        plat_mutex_unlock(&ffx_lock);
+        const char *why = "";
+        if (!made && F.l.api != API_BUILTIN && vk_ffx_usable(c, &why)) {
+            rt_log("vk: FSR: AMD's library made no context; the built-in FSR 3.1 takes its place");
+            F.l.api = API_BUILTIN;
+            __atomic_store_n(&no_version4, 1, __ATOMIC_RELEASE);
+            made = make_context(w, h, want);
+        }
+        if (!made) {
+            rt_log("vk: FSR off: no upscaler context could be created");
+            __atomic_store_n(&went_off, 1, __ATOMIC_RELEASE);
+            return 0;
+        }
     }
     snprintf(F.pinned, sizeof F.pinned, "%s", want);
     F.ow = w;
@@ -607,6 +651,11 @@ static void note_picture(VkExec *ex) {
     } else if (F.stage == STAGE_TONED && in->addr == F.tone_addr) {
         F.stage = STAGE_NONE;
         F.misses = 0;
+        if (F.native_taa && (F.rw != ex->pass_w || F.rh != ex->pass_h)) {
+            F.last_frame = 0;
+            FR.valid = FR.fresh = 0;
+            return;
+        }
         if (ensure_output(vk_ctx(), ex->pass_w, ex->pass_h)) ex->fsr3_armed = VK_FSR3_UPSCALE;
         else warn_once(2, "its output could not be created");
     }
@@ -819,17 +868,25 @@ static void note_resolve(VkExec *ex, int unfinished) {
         ex->fsr3_armed = VK_FSR3_BYPASS;
         return;
     }
-    if (!cfg_bool("XC2_FSR3")) return;   // frame generation is off without it too (vk_fg_wanted)
+    F.want_dlss = dlss_wanted();
+    if (!F.want_dlss && (!cfg_bool("XC2_FSR3") || __atomic_load_n(&went_off, __ATOMIC_ACQUIRE))) {
+        F.last_frame = 0;
+        return;
+    }
     VkCtx *c = vk_ctx();
     if (!F.tried && !init(c)) off();
     if (!F.ok) return;
+    if (!F.want_dlss && !init_fsr(c)) {
+        __atomic_store_n(&went_off, 1, __ATOMIC_RELEASE);
+        return;
+    }
     const VkTexImage *scene = bound(ex, 0);
     F.in[0] = input_view(bound(ex, 7), VK_FORMAT_UNDEFINED, VK_IMAGE_ASPECT_DEPTH_BIT);
     F.in[1] = input_view(bound(ex, 4), VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_IMAGE_ASPECT_COLOR_BIT);
     if (!scene || scene->format != SCENE_FORMAT || !F.in[0] || !F.in[1] || !ex->color[4].img)
         return;   // not the resolve: a pass at boot has the same targets
     if (unfinished && ++F.misses >= MAX_MISSES) {
-        rt_log("vk: FSR off: the tone map or the stretch to the output size was not found");
+        rt_log("vk: upscaler off: the tone map or the stretch to the output size was not found");
         off();
         return;
     }
@@ -837,9 +894,23 @@ static void note_resolve(VkExec *ex, int unfinished) {
     if (!c4 || c4[3 * 4] < 1.0f || c4[3 * 4 + 1] < 1.0f || c4[5 * 4 + 2] <= 0.0f)
         return warn_once(1, "the resolve's uniform block is not readable");
     if (!ensure_input(c, ex->pass_w, ex->pass_h)) return warn_once(4, "its images could not be created");
-    F.par ^= 1;   // this frame's depth, motion and output; the other pair stays readable for the present
+    F.par ^= 1;
+    vk_sl_dlssg_before_write(F.img[IMG_DEPTH][F.par]);
     F.rw = (uint32_t)c4[3 * 4] < F.w ? (uint32_t)c4[3 * 4] : F.w;
     F.rh = (uint32_t)c4[3 * 4 + 1] < F.h ? (uint32_t)c4[3 * 4 + 1] : F.h;
+    int native_taa = 0;
+    if (F.native_supported && F.want_dlss && vk_sl_dlssg_wanted() && !strcmp(cfg_value("XC2_RENDER_SCALE"), "100")) {
+        unsigned output[2], scene_size_px[2];
+        res_sizes(output, scene_size_px);
+        native_taa = c4[3 * 4] == output[0] && c4[3 * 4 + 1] == output[1] &&
+                     ex->pass_w == output[0] && ex->pass_h == output[1];
+    }
+    if (F.native_taa != native_taa) {
+        F.native_taa = native_taa;
+        F.last_frame = 0;
+        F.logged = 0;
+        FR.valid = FR.fresh = 0;
+    }
     // The projection moves the picture by -2 * c4[2].x in x and -2 * c4[2].y in y, in device coordinates with y up. FSR
     // takes pixels, and its y runs down the picture. Checked in Goldmouth: of the four sign choices this is the sharpest.
     F.jitter[0] = -c4[2 * 4] * (float)F.rw;
@@ -863,15 +934,20 @@ static void note_resolve(VkExec *ex, int unfinished) {
     ex->fsr3_armed = VK_FSR3_RESOLVE;
 }
 
-static void memory_barrier(VkCommandBuffer cb) {
+static void memory_and_images(VkCommandBuffer cb, const VkImageMemoryBarrier2 *images, uint32_t count) {
     VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
                            .srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
                            .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT};
-    VkDependencyInfo d = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &mb};
+    VkDependencyInfo d = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &mb,
+                          .imageMemoryBarrierCount = count, .pImageMemoryBarriers = images};
     vkCmdPipelineBarrier2(cb, &d);
 }
 
-static void image_layout(VkCommandBuffer cb, VkImage img, VkImageLayout from, VkImageLayout to) {
+static void memory_barrier(VkCommandBuffer cb) {
+    memory_and_images(cb, NULL, 0);
+}
+
+static VkImageMemoryBarrier2 layout_change(VkImage img, VkImageLayout from, VkImageLayout to) {
     VkImageMemoryBarrier2 b = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
                                .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
                                .srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT,
@@ -880,9 +956,20 @@ static void image_layout(VkCommandBuffer cb, VkImage img, VkImageLayout from, Vk
                                .oldLayout = from, .newLayout = to, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = img,
                                .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    return b;
+}
+
+static void image_layout(VkCommandBuffer cb, VkImage img, VkImageLayout from, VkImageLayout to) {
+    VkImageMemoryBarrier2 b = layout_change(img, from, to);
     VkDependencyInfo d = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1,
                           .pImageMemoryBarriers = &b};
     vkCmdPipelineBarrier2(cb, &d);
+}
+
+static void resolve_barriers(VkCommandBuffer cb, VkImageLayout from, VkImageLayout to) {
+    VkImageMemoryBarrier2 images[] = {layout_change(F.img[IMG_DEPTH][F.par], from, to),
+                                      layout_change(F.img[IMG_MOTION][F.par], from, to)};
+    memory_and_images(cb, images, 2);
 }
 
 #include "vk_rtao.h"
@@ -902,9 +989,13 @@ static void record_resolve(VkExec *ex) {
         F.stage = STAGE_NONE;
         return;
     }
-    memory_barrier(cb);
-    image_layout(cb, F.img[IMG_DEPTH][F.par], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
-    image_layout(cb, F.img[IMG_MOTION][F.par], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+    if (F.native_taa) {
+        resolve_barriers(cb, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+    } else {
+        memory_barrier(cb);
+        image_layout(cb, F.img[IMG_DEPTH][F.par], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+        image_layout(cb, F.img[IMG_MOTION][F.par], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+    }
     VkDescriptorImageInfo ii[4];
     VkWriteDescriptorSet w[4];
     for (uint32_t i = 0; i < 4; i++) {
@@ -920,16 +1011,20 @@ static void record_resolve(VkExec *ex) {
     rec_push(F.push, cb, VK_PIPELINE_BIND_POINT_COMPUTE, F.layout, 0, 4, w);
     vkCmdPushConstants(cb, F.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
     vkCmdDispatch(cb, (F.rw + 7) / 8, (F.rh + 7) / 8, 1);
-    copy_picture(cb, F.scene, out->image, VK_IMAGE_LAYOUT_GENERAL, out);
-    F.have_mask = F.mask != VK_NULL_HANDLE;
+    if (!F.native_taa) copy_picture(cb, F.scene, out->image, VK_IMAGE_LAYOUT_GENERAL, out);
+    F.have_mask = !F.want_dlss && F.mask != VK_NULL_HANDLE;
     if (F.have_mask) {   // copied as depth and motion are: the game may reuse its image before the upscale runs
         image_layout(cb, F.img[IMG_REACTIVE][0], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         copy_picture(cb, F.mask, F.img[IMG_REACTIVE][0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, NULL);
         image_layout(cb, F.img[IMG_REACTIVE][0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     }
-    image_layout(cb, F.img[IMG_DEPTH][F.par], VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    image_layout(cb, F.img[IMG_MOTION][F.par], VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    memory_barrier(cb);
+    if (F.native_taa) {
+        resolve_barriers(cb, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    } else {
+        image_layout(cb, F.img[IMG_DEPTH][F.par], VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        image_layout(cb, F.img[IMG_MOTION][F.par], VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        memory_barrier(cb);
+    }
 }
 
 static struct FfxApiResource resource(int i, int p, uint32_t usage, uint32_t state) {
@@ -941,7 +1036,27 @@ static struct FfxApiResource resource(int i, int p, uint32_t usage, uint32_t sta
 
 // The upscaler's dispatch for the frame F describes. reset clears its history (a camera cut, or the first frame). 1 on
 // success.
-static int dispatch_upscale(VkCommandBuffer cb, int reset, float ms) {
+static int dispatch_upscale(VkCommandBuffer cb, int reset, float ms, uint64_t sl_frame_id) {
+    if (F.use_dlss) {
+        const VkImageUsageFlags usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                                        VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        VkSlUpscaleParams up = {
+            .color_in = F.img[IMG_COLOUR][0], .color_out = F.img[IMG_OUT][F.par],
+            .depth = F.img[IMG_DEPTH][F.par], .mvec = F.img[IMG_MOTION][F.par],
+            .color_in_view = F.view[IMG_COLOUR][0], .color_out_view = F.view[IMG_OUT][F.par],
+            .depth_view = F.view[IMG_DEPTH][F.par], .mvec_view = F.view[IMG_MOTION][F.par],
+            .color_in_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, .color_out_layout = VK_IMAGE_LAYOUT_GENERAL,
+            .depth_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, .mvec_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            .color_in_fmt = image_format[IMG_COLOUR], .color_out_fmt = image_format[IMG_OUT],
+            .depth_fmt = image_format[IMG_DEPTH], .mvec_fmt = image_format[IMG_MOTION],
+            .color_in_usage = usage, .color_out_usage = usage, .depth_usage = usage, .mvec_usage = usage,
+            .img_w = F.w, .img_h = F.h, .rw = F.rw, .rh = F.rh, .ow = F.ow, .oh = F.oh,
+            .jitter = {F.jitter[0], F.jitter[1]}, .near_z = F.near_z, .far_z = F.far_z, .fov = F.fov,
+            .reset = reset, .frame_id = sl_frame_id,
+        };
+        rec_drain();   // Streamline records directly into the command buffer. Flush queued copies and barriers first.
+        return vk_sl_dlss_upscale(cb, &up);
+    }
     // XC2_FSR_SHARPNESS (0..100, live): FSR's own sharpening (RCAS on its output), 0 leaves that pass out. The game has a
     // sharpening pass of its own (XC2_NO_GAME_SHARPEN), so this one is off by default.
     int sharp_pct = cfg_int("XC2_FSR_SHARPNESS");
@@ -979,10 +1094,29 @@ static int dispatch_upscale(VkCommandBuffer cb, int reset, float ms) {
 }
 
 // Step 3: the tone-mapped picture to the output size, over what the stretch drew
+static void copy_native_scene(VkCommandBuffer cb, const VkExecTarget *out) {
+    VkImageBlit region = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, out->level, out->base_layer, 1},
+                          .srcOffsets = {{0, 0, 0}, {(int)F.ow, (int)F.oh, 1}},
+                          .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                          .dstOffsets = {{0, 0, 0}, {(int)F.ow, (int)F.oh, 1}}};
+    VkImageMemoryBarrier2 output = layout_change(F.img[IMG_OUT][F.par], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+    memory_and_images(cb, &output, 1);
+    vkCmdBlitImage(cb, out->image, VK_IMAGE_LAYOUT_GENERAL, F.img[IMG_OUT][F.par], VK_IMAGE_LAYOUT_GENERAL, 1,
+                   &region, VK_FILTER_NEAREST);
+    memory_barrier(cb);
+}
+
 static void record_upscale(VkExec *ex) {
     const VkExecTarget *out = &ex->color[0];
     VkCommandBuffer cb = ex->cb;
     if (!have_context() || !out->image || ex->fbl_mask & 1) return;
+    if (F.native_taa && (!out->img || !(out->img->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) ||
+                        out->samples > 1 || out->is3d || out->layers != 1 || out->width < F.ow || out->height < F.oh ||
+                        out->img->format != PICTURE_FORMAT || out->img->image != out->image)) {
+        F.last_frame = 0;
+        FR.valid = FR.fresh = 0;
+        return;
+    }
     uint64_t frame = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), now = kern_now_ns();
     // A gap means the setting was off or the game drew no scene for a while: the history would not match the picture
     int reset = !F.last_frame || frame > F.last_frame + 2;
@@ -990,18 +1124,30 @@ static void record_upscale(VkExec *ex) {
     if (cam.cut_pending && !reset) {   // a camera cut: the history shows another place
         reset = 1;
         static unsigned noted;
-        if (noted++ < 8) rt_log("vk: FSR history reset at a camera cut (frame %llu)", (unsigned long long)frame);
+        if (noted++ < 8) rt_log("vk: %s history reset at a camera cut (frame %llu)",
+                                F.use_dlss ? "DLSS" : "FSR", (unsigned long long)frame);
     }
     cam.cut_pending = 0;
+    uint64_t sl_frame_id = vk_sl_replay_frame();
+    if (F.native_taa) {
+        if (!F.logged) {
+            F.logged = 1;
+            rt_log("vk: game TAA %ux%u -> %ux%u, DLSS-G inputs without SR, jitter %.3f %.3f",
+                   F.rw, F.rh, F.ow, F.oh, F.jitter[0], F.jitter[1]);
+        }
+        copy_native_scene(cb, out);
+        goto publish;
+    }
     if (!F.logged) {
         F.logged = 1;
-        rt_log("vk: FSR %s upscales %ux%u to %ux%u: near %g far %g, fov %.1f degrees, jitter %.3f %.3f", F.version, F.rw, F.rh,
+        rt_log("vk: %s%s upscales %ux%u to %ux%u: near %g far %g, fov %.1f degrees, jitter %.3f %.3f",
+               F.use_dlss ? "" : "FSR ", F.version, F.rw, F.rh,
                F.ow, F.oh, F.near_z, F.far_z, F.fov * 57.29578f, F.jitter[0], F.jitter[1]);
     }
     memory_barrier(cb);
     image_layout(cb, F.img[IMG_COLOUR][0], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     copy_picture(cb, F.tone, F.img[IMG_COLOUR][0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, NULL);
-    unsigned effects = vk_ray_effects();
+    unsigned effects = F.use_dlss ? 0 : vk_ray_effects();
     // In-engine dialogue has depth. Decoded movies do not. Leave their original grading intact.
     if (effects && movie_playing()) effects = 0;
     if (effects && event_view()) effects |= 8u;
@@ -1013,16 +1159,23 @@ static void record_upscale(VkExec *ex) {
         image_layout(cb, F.img[IMG_COLOUR][0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     }
     image_layout(cb, F.img[IMG_OUT][F.par], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
-    if (!dispatch_upscale(cb, reset, ms)) {
-        rt_log("vk: FSR off: the upscale could not be recorded");
-        off();
+    if (!dispatch_upscale(cb, reset, ms, sl_frame_id)) {
+        rt_log("vk: %s off: the upscale could not be recorded", F.use_dlss ? "DLSS" : "FSR");
+        if (F.use_dlss) __atomic_store_n(&dlss_failed, 1, __ATOMIC_RELEASE);
+        else __atomic_store_n(&went_off, 1, __ATOMIC_RELEASE);
+        forget_frames();
         return;
     }
-    F.last_frame = frame;
-    F.last_ns = now;
     plat_mutex_lock(&status_lock);
-    if (strcmp(status_version, F.version)) snprintf(status_version, sizeof status_version, "%s", F.version);
-    status_ns = kern_now_ns();   // not now: the first dispatch can take long enough to make that old
+    // Report the active provider so the menu only marks an FSR version as tested when FSR ran.
+    if (F.use_dlss) {
+        dlss_status_ns = kern_now_ns();
+        status_ns = 0;
+    } else {
+        if (strcmp(status_version, F.version)) snprintf(status_version, sizeof status_version, "%s", F.version);
+        status_ns = kern_now_ns();
+        dlss_status_ns = 0;
+    }
     plat_mutex_unlock(&status_lock);
     memory_barrier(cb);
     // FSR 4.1.2 leaves the output's alpha at 0 where FSR 3.1 writes 1, and the Blade binding and resonance screens blend
@@ -1043,9 +1196,15 @@ static void record_upscale(VkExec *ex) {
     vkCmdBlitImage(cb, F.img[IMG_OUT][F.par], VK_IMAGE_LAYOUT_GENERAL, out->image, VK_IMAGE_LAYOUT_GENERAL, 1, &region,
                    VK_FILTER_NEAREST);
     memory_barrier(cb);
+publish:
+    F.last_frame = frame;
+    F.last_ns = now;
     // This frame, for frame generation: the depth and motion it reads, and the scene without the HUD it interpolates.
     FR = (VkFsrFrame){.valid = 1, .fresh = 1, .gen = __atomic_load_n(&images_gen, __ATOMIC_ACQUIRE),
+                      .hudless_format = F.native_taa ? VK_FORMAT_B8G8R8A8_UNORM : image_format[IMG_OUT],
                       .depth = F.img[IMG_DEPTH][F.par], .motion = F.img[IMG_MOTION][F.par], .hudless = F.img[IMG_OUT][F.par],
+                      .depth_view = F.view[IMG_DEPTH][F.par], .motion_view = F.view[IMG_MOTION][F.par],
+                      .hudless_view = F.view[IMG_OUT][F.par], .sl_frame_id = sl_frame_id,
                       .w = F.w, .h = F.h, .rw = F.rw, .rh = F.rh, .ow = F.ow, .oh = F.oh, .jitter = {F.jitter[0], F.jitter[1]},
                       .near_z = F.near_z, .far_z = F.far_z, .fov = F.fov, .frame_ms = ms, .reset = reset};
 }
@@ -1119,7 +1278,7 @@ void vk_fsr3_jitter_init(void) {
         t[i][0] = requested ? 0.5f : halton(i + 1, 2);
         t[i][1] = requested ? 0.5f : halton(i + 1, 3);
     }
-    if (vk_scene_aa_off()) rt_log("vk: game temporal AA off; centered camera samples, AMD FSR temporal upscaling disabled");
+    if (vk_scene_aa_off()) rt_log("vk: game temporal AA off; centered camera samples, temporal upscaling and frame generation disabled");
     _Static_assert(JITTER_TABLE_OFFSET + sizeof t <= 0xfd0, "the jitter table runs into ov_inflate.c's slot");
     memcpy(page + JITTER_TABLE_OFFSET, t, sizeof t);
     jitter_word = (uint64_t *)(page + JITTER_WORD_OFFSET);
@@ -1140,7 +1299,7 @@ static void jitter_phases(int on) {
 // At every present. A frame's materials are drawn before FSR is recorded, so they take the bias of the frame before, and
 // the game moves the camera by the count of an earlier one.
 void vk_fsr3_frame_take(VkFsrFrame *out) {
-    int on = FR.valid && FR.fresh;
+    int on = FR.valid && FR.fresh && !F.native_taa;
     vk_sampler_scene_bias(on ? mip_bias() : 0.0f);
     jitter_phases(on);
     *out = FR;
@@ -1174,8 +1333,11 @@ void vk_fsr3_release(void) {
     memset(&F, 0, sizeof F);
     memset(&FR, 0, sizeof FR);
     memset(&FR_shown, 0, sizeof FR_shown);
+    __atomic_store_n(&went_off, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&dlss_failed, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&no_version4, 0, __ATOMIC_RELEASE);
     plat_mutex_lock(&status_lock);
-    status_ns = 0;
+    status_ns = dlss_status_ns = 0;
     plat_mutex_unlock(&status_lock);
 }
 
@@ -1297,6 +1459,13 @@ int vk_fsr3_shown(char *buf, size_t size) {
     return on;
 }
 
+int vk_dlss_shown(void) {
+    plat_mutex_lock(&status_lock);
+    int on = dlss_status_ns && kern_now_ns() - dlss_status_ns < 1000000000ull;
+    plat_mutex_unlock(&status_lock);
+    return on;
+}
+
 // ---- --probe-fsr: the upscaler alone, without the game
 
 static float half_to_float(uint16_t h) {
@@ -1319,7 +1488,11 @@ static float half_to_float(uint16_t h) {
 int probe_fsr(void) {
     if (!vk_init()) return 1;
     VkCtx *c = vk_ctx();
-    const uint32_t RW = 1280, RH = 720, OW = 1920, OH = 1080;
+    // Probe FSR by default. Use 1 to probe DLSS alone or dlaa to test native resolution.
+    const char *probe = cfg_get("XC2_PROBE_DLSS");
+    int dlaa = probe && !strcmp(probe, "dlaa");
+    F.want_dlss = dlaa || (probe && !strcmp(probe, "1"));
+    const uint32_t OW = 1920, OH = 1080, RW = dlaa ? OW : 1280, RH = dlaa ? OH : 720;
     const float flat[3] = {0.25f, 0.5f, 0.75f};
     VkCommandPool pool = VK_NULL_HANDLE;
     VkCommandBuffer cb = VK_NULL_HANDLE;
@@ -1327,22 +1500,29 @@ int probe_fsr(void) {
     VkBuffer buf = VK_NULL_HANDLE;
     VmaAllocation bmem = VK_NULL_HANDLE;
     VmaAllocationInfo binfo;
-    int rc = 1;
-    check_main(c);   // what the menu goes by
-    printf("probe-fsr: the menu's check: FSR %d, FSR 4 %d, frame generation %d (1 AMD's library, 2 built in)\n", check_up,
-           check_four, check_fg);
-    check_stage = CHECK_NONE;
-    const char *why;
-    int bad = vk_ffx_usable(c, &why) ? vk_ffx_probe(c) : 0;
-    if (!F.tried) init(c);
-    if (!F.ok && F.l.api != API_NONE && device_ok(c)) {
-        printf("probe-fsr: FAILED (FSR is here but its setup failed, see the vk: lines)\n");
-        goto out;
+    int rc = 1, bad = 0;
+    if (F.want_dlss) {
+        if (!vk_sl_dlss_available()) {
+            printf("probe-fsr: FAILED (requested DLSS probe but Streamline DLSS is unavailable)\n");
+            goto out;
+        }
+    } else {
+        check_main(c);
+        printf("probe-fsr: the menu's check: FSR %d, FSR 4 %d, frame generation %d (1 AMD's library, 2 built in)\n", check_up,
+               check_four, check_fg);
+        check_stage = CHECK_NONE;
+        const char *why;
+        bad = vk_ffx_usable(c, &why) ? vk_ffx_probe(c) : 0;
+        if (!init_fsr(c) || !device_ok(c)) {
+            printf("probe-fsr: skipped (no FSR library next to the executable and no built-in FSR on this device)\n");
+            vk_shutdown();
+            return bad != 0;
+        }
     }
+    if (!F.tried) init(c);
     if (!F.ok) {
-        printf("probe-fsr: skipped (no FSR library next to the executable and no built-in FSR on this device)\n");
-        vk_shutdown();
-        return bad != 0;
+        printf("probe-fsr: FAILED (upscaler setup failed, see the vk: lines)\n");
+        goto out;
     }
     if (!ensure_input(c, RW, RH) || !ensure_output(c, OW, OH)) {
         printf("probe-fsr: FAILED (no %ux%u -> %ux%u context)\n", RW, RH, OW, OH);
@@ -1390,12 +1570,15 @@ int probe_fsr(void) {
         image_layout(cb, F.img[IMG_REACTIVE][0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         F.have_mask = 1;
         image_layout(cb, F.img[IMG_OUT][F.par], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
-        for (int i = 0; i < 2; i++)   // two frames: the second one exercises the history
-            if (!dispatch_upscale(cb, i == 0, 16.7f)) {
+        for (int i = 0; i < 2; i++) {
+            uint64_t sl_frame_id = F.use_dlss ? vk_sl_frame_begin() : 0;
+            if (i) memory_barrier(cb);
+            if (!dispatch_upscale(cb, i == 0, 16.7f, sl_frame_id)) {
                 vkEndCommandBuffer(cb);
                 printf("probe-fsr: FAILED (the upscale could not be recorded)\n");
                 goto out;
             }
+        }
         image_layout(cb, F.img[IMG_OUT][F.par], VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         VkBufferImageCopy reg = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {OW, OH, 1}};
         vkCmdCopyImageToBuffer(cb, F.img[IMG_OUT][F.par], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buf, 1, &reg);

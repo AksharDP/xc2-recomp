@@ -113,7 +113,12 @@ PINS = {
                         '4a7e895af6e0b615d40a84d59eb8c2b1054ad91cdd0c739567940270d51bdab7'),   # 36 MiB
     'ffx-framegen-vk': (FFX_RAW + 'amd_fidelityfx_framegeneration_vk.dll',
                         'd002dabff8c5e71eaa715fc99438cd4dc81230262a7897b16bc402efec3498b4'),   # 37 MiB
+    'streamline-sdk': ('https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/'
+                       'streamline-sdk-v2.14.16.zip',
+                       '32041e51db0cab709a271b72a352281b690c2abbd669a827809401a5dd23956b'),
 }
+STREAMLINE_DLLS = ('sl.interposer.dll', 'sl.common.dll', 'sl.dlss.dll', 'sl.dlss_g.dll',
+                   'sl.reflex.dll', 'sl.pcl.dll', 'nvngx_dlss.dll', 'nvngx_dlssg.dll', 'NvLowLatencyVk.dll')
 # The component MSI inside the python.org installer that carries Tcl/Tk and tkinter (Burn names its payloads a0..a27).
 TCLTK_PAYLOAD = ('a12', 'ac87609db3f715404dd41a989c2f1706ea1512f3d86217f938d11c63af8eb505')
 SDL3_DLL_SHA256 = '2b4b128d8d510cc2d442693cf848c050d700d43dc667afe9e5fd82b0570d667e'   # SDL3.dll inside the SDL zip
@@ -342,6 +347,19 @@ def take_ffx(out):
     (out / 'licenses').mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT / 'runtime' / 'ffx_api' / 'LICENSE.txt', out / 'licenses' / 'FidelityFX-SDK-LICENSE.txt')
     shutil.copy2(ROOT / 'runtime' / 'ffx_api' / 'REDISTRIBUTION.txt', out / 'licenses' / 'FSR-SDK-REDISTRIBUTION.txt')
+
+
+def take_streamline(out):
+    """NVIDIA's signed Streamline, DLSS and Reflex libraries into bin/ and their notices into licenses/."""
+    (out / 'bin').mkdir(parents=True, exist_ok=True)
+    sl_src = unpack('streamline-sdk') / 'bin' / 'x64'
+    for dll in STREAMLINE_DLLS:
+        shutil.copy2(sl_src / dll, out / 'bin' / dll)
+    lic = out / 'licenses'
+    lic.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(ROOT / 'runtime' / 'streamline' / 'LICENSE.txt', lic / 'NVIDIA-Streamline-LICENSE.txt')
+    shutil.copy2(ROOT / 'runtime' / 'streamline' / 'nvngx_dlss.license.txt', lic / 'NVIDIA-DLSS-LICENSE.txt')
+    shutil.copy2(ROOT / 'runtime' / 'streamline' / 'reflex.license.txt', lic / 'NVIDIA-Reflex-LICENSE.txt')
 
 
 def build_deps(out):
@@ -665,6 +683,7 @@ def main():
         build_bin(out)
         build_deps(out)
     take_ffx(out)
+    take_streamline(out)
     runtime_lib(out, llvm)
     build_sources(out)
     build_launcher(out, llvm)
