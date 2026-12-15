@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "gfx.h"
+#include "gfx_census.h"
 #include "platform/platform.h"
 
 int gfx_shader_raw_request(const char *line, char *reply, size_t reply_size);
@@ -87,9 +88,11 @@ static int pick_entries(const char *jobs, Entry *out) {
         size_t kl, sl, cl;
         const char *k = str_field(p, end, "key", &kl), *s = str_field(p, end, "stage", &sl), *c = str_field(p, end, "c1", &cl);
         if (!k || !s || !c || kl != 64) continue;
+        int stage = gfx_census_probe_stage(s, sl);
+        if (stage < 0) continue;
         Entry *e = &all[n];
         memcpy(e->key, k, 64), e->key[64] = 0;
-        e->stage = !strncmp(s, "vs", sl) ? GFX_STAGE_VS : !strncmp(s, "ps", sl) ? GFX_STAGE_FS : GFX_STAGE_CS;
+        e->stage = stage;
         e->c1 = c, e->c1_len = cl / 2;
         e->local[0] = e->local[1] = e->local[2] = 1;
         const char *l = strstr(p, "\"local\": [");
