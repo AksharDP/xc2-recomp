@@ -124,29 +124,32 @@ static void script_log(const ScriptEv *event, uint64_t frame, uint64_t tick, int
 
 // The debug console's hold command (dbgcon.c): button names of the input script, LSTICK x y and RSTICK x y, pressed
 // on top of everything else until it ends.
-static void dbgcon_apply(uint64_t *b, int32_t sl[2], int32_t sr[2]) {
+static int dbgcon_apply(uint64_t *b, int32_t sl[2], int32_t sr[2]) {
     char buf[256], *save = NULL;
-    if (!dbgcon_hold(buf, sizeof buf)) return;
+    if (!dbgcon_hold(buf, sizeof buf)) return 0;
+    int wrote_right = 0;
     for (char *t = strtok_r(buf, " \r\n", &save); t; t = strtok_r(NULL, " \r\n", &save)) {
         if (!strcmp(t, "LSTICK") || !strcmp(t, "RSTICK")) {
             char *x = strtok_r(NULL, " \r\n", &save), *y = x ? strtok_r(NULL, " \r\n", &save) : NULL;
             if (!y) break;
             int32_t *s = t[0] == 'L' ? sl : sr;
+            if (s == sr) wrote_right = 1;
             s[0] = (int32_t)strtol(x, NULL, 10), s[1] = (int32_t)strtol(y, NULL, 10);
             continue;
         }
         for (size_t i = 0; i < sizeof script_buttons / sizeof *script_buttons; i++)
             if (!strcmp(t, script_buttons[i].name)) *b |= 1ull << script_buttons[i].bit;
     }
+    return wrote_right;
 }
 
 // *capture is set while a CAPTURE event holds.
-static void script_apply(uint64_t *b, int32_t sl[2], int32_t sr[2], int *capture) {
+static int script_apply(uint64_t *b, int32_t sl[2], int32_t sr[2], int *capture) {
     if (!script_state) script_load();
-    if (!script_n) return;
+    if (!script_n) return 0;
     uint64_t frame = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
-    input_script_apply(script_ev, script_n, frame, frame_step_ticks(), frame_step_world_us(),
-                       b, sl, sr, capture, script_log);
+    return input_script_apply(script_ev, script_n, frame, frame_step_ticks(), frame_step_world_us(),
+                              b, sl, sr, capture, script_log);
 }
 
 // XC2_INPUT_RECORD=<file>: writes the merged input as XC2_INPUT_SCRIPT lines, one per button press and per stick
@@ -239,6 +242,19 @@ static void rec_apply(uint64_t b, const int32_t sl[2], const int32_t sr[2]) {
     if (wrote) fflush(rec);
 }
 
+// Under the input lock. Scale the camera step, keeping the stick axes and direction buttons intact.
+static float stick_sens_get(void) {
+    static unsigned seen;
+    static float speed;
+    unsigned ver = cfg_version();
+    if (!speed || seen != ver) {
+        double v = cfg_double("XC2_STICK_SENS");
+        speed = (float)(v < 0.1 ? 0.1 : v > 3 ? 3 : v);
+        seen = ver;
+    }
+    return speed;
+}
+
 static float mouse_sens = -1;              // XC2_MOUSE_SENS, 0 = mouse camera off; live (cfg_version)
 static unsigned mouse_sens_seen;
 
@@ -302,12 +318,12 @@ static void walk_get(void) {
 // got there at any sensitivity, so the slider seemed to do nothing. The patch set xc2fps scales the camera's yaw and
 // pitch speeds by the patch page's +0x5c, which frame_rate.c writes as the frame step times this.
 #define MOUSE_BOOST_MAX 8.0f
-static _Atomic float mouse_boost = 1.0f;
+static _Atomic float camera_boost = 1.0f;
 
-float input_camera_boost(void) { return atomic_load_explicit(&mouse_boost, memory_order_relaxed); }
+float input_camera_boost(void) { return atomic_load_explicit(&camera_boost, memory_order_relaxed); }
 
 // The mouse camera as a right-stick sample, held for the whole presented frame. Under `lock`.
-static void mouse_camera(int32_t out[2], int discard) {
+static float mouse_camera(int32_t out[2], int discard) {
     static uint64_t frame = ~0ull, t0;
     static int32_t held[2];
     static float boost = 1.0f;
@@ -333,9 +349,9 @@ static void mouse_camera(int32_t out[2], int discard) {
             boost = 1.0f;
         }
     }
-    atomic_store_explicit(&mouse_boost, boost, memory_order_relaxed);
     out[0] = held[0];
     out[1] = held[1];
+    return boost;
 }
 
 static float stick_dead[2] = {-1, -1};     // input_pad_deadzone of the left and right stick; live (cfg_version)
@@ -538,6 +554,8 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
                        // Share, DualSense microphone button), outside the npad bits and the bindings
     plat_mutex_lock(&lock);
     if (!state) start();
+    int32_t mouse[2] = {0};
+    float boost = 1.0f;
     int cursor_changed = 0;
     if (state > 0) {
         binds_refresh();
@@ -584,12 +602,13 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
             input_map_stick(down, 1, k);
             if (walk) k[0] = (int32_t)(k[0] * walk_scale), k[1] = (int32_t)(k[1] * walk_scale);
             pick(&sr[0], &sr[1], k[0], k[1]);
-            mouse_camera(k, 0);
-            pick(&sr[0], &sr[1], k[0], k[1]);
+            boost = mouse_camera(mouse, 0);
         }
     }
-    script_apply(&b, sl, sr, &capture);
-    dbgcon_apply(&b, sl, sr);
+    // A scripted right stick replaces even a full mouse deflection and its boost.
+    int override_right = script_apply(&b, sl, sr, &capture);
+    override_right |= dbgcon_apply(&b, sl, sr);
+    float speed = override_right ? stick_sens_get() : input_camera_merge(sr, stick_sens_get(), mouse, boost);
     rec_apply(b, sl, sr);
     // One screenshot per press of the Capture button. The game never sees the button, as on the Switch, where the
     // system takes the shot. Every poller (the game, the text entry) shares the latch, so a press counts once.
@@ -603,6 +622,7 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
     static int overlay_held;   // L3+R3 step the performance overlay (F10)
     int overlay = input_overlay_gate(&overlay_held, &b);
     sl[0] = st[0], sl[1] = st[1], sr[0] = st[2], sr[1] = st[3];
+    atomic_store_explicit(&camera_boost, sr[0] || sr[1] ? speed : 1.0f, memory_order_relaxed);
     plat_mutex_unlock(&lock);
     if (cursor_changed) ikb_cursor_update();
     if (toggle) menu_toggle();

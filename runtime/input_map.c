@@ -344,6 +344,17 @@ double input_mouse_stick(int32_t dx, int32_t dy, double dt_s, float sens, int32_
     return len / STICK_MAX;
 }
 
+float input_camera_merge(int32_t stick[2], float speed, const int32_t mouse[2], float boost) {
+    int64_t a = (int64_t)stick[0] * stick[0] + (int64_t)stick[1] * stick[1];
+    int64_t b = (int64_t)mouse[0] * mouse[0] + (int64_t)mouse[1] * mouse[1];
+    if (b > a) {
+        stick[0] = mouse[0];
+        stick[1] = mouse[1];
+        return boost;
+    }
+    return a ? speed : 1.0f;
+}
+
 void input_pad_stick(int32_t x, int32_t y, float dead, int32_t out[2]) {
     double fx = x / (double)STICK_MAX, fy = y / (double)STICK_MAX, m = sqrt(fx * fx + fy * fy);
     out[0] = out[1] = 0;

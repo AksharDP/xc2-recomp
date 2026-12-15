@@ -99,5 +99,18 @@ int main(void) {
     left[0] = 7; left[1] = 8; right[0] = 9; right[1] = 10; capture = 0;
     poll(segments, 4, 5, 2000, left, right, &capture);
     assert(left[0] == 7 && left[1] == 8 && right[0] == 9 && right[1] == 10 && !capture);
+    // A right-stick override must replace the mouse boost even when the axes match.
+    ScriptEv override[] = {
+        {.at = 1, .hold = 5, .stick = 1, .x = 300},
+        {.at = 2, .hold = 2, .stick = 2, .x = 9, .y = 10},
+        {.at = 3, .hold = 1, .stick = 2},
+    };
+    uint64_t buttons = 0;
+    assert(!input_script_apply(override, 3, 1, 1, 0, &buttons, left, right, &capture, NULL));
+    assert(input_script_apply(override, 3, 2, 2, 0, &buttons, left, right, &capture, NULL));
+    assert(right[0] == 9 && right[1] == 10);
+    assert(input_script_apply(override, 3, 3, 3, 0, &buttons, left, right, &capture, NULL));
+    assert(!right[0] && !right[1]);
+    assert(!input_script_apply(override, 3, 4, 4, 0, &buttons, left, right, &capture, NULL));
     return 0;
 }

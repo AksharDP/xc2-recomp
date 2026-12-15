@@ -330,6 +330,18 @@ int probe_cfg(void) {
     CHECK(input_mouse_stick(100, 0, 1.0 / 60, 1, st) * 2 == input_mouse_stick(100, 0, 1.0 / 60, 2, st), "mouse: it follows the sensitivity past full deflection");
     input_mouse_stick(30, 0, 1.0 / 60, 0, st);
     CHECK(st[0] == 0 && st[1] == 0, "mouse: sensitivity 0 is off");
+    int32_t mouse_axes[2] = {0, 0};
+    CHECK(input_camera_merge(st, 3, mouse_axes, 8) == 1, "camera: idle resets the turn multiplier");
+    st[0] = 32767;
+    mouse_axes[1] = 32767;
+    CHECK(input_camera_merge(st, 0.5f, mouse_axes, 8) == 0.5f && st[0] == 32767 && !st[1],
+          "camera: a full stick wins a tie without borrowing mouse speed or changing axes");
+    st[0] = 16000;
+    CHECK(input_camera_merge(st, 3, mouse_axes, 4) == 4 && !st[0] && st[1] == 32767,
+          "camera: faster mouse uses only its own boost");
+    st[0] = st[1] = -32768;
+    CHECK(input_camera_merge(st, 3, mouse_axes, 1) == 3 && st[0] == -32768 && st[1] == -32768,
+          "camera: strong diagonal keeps its direction and speed");
     input_pad_stick(3000, -2000, 0.15f, st);
     CHECK(st[0] == 0 && st[1] == 0, "pad stick: an 11% drift inside a 15% dead zone reads centred");
     input_pad_stick(4000, -3000, 0, st);
@@ -471,6 +483,12 @@ int probe_cfg(void) {
     cfg_load("cfg-probe-missing.ini");
     plat_setenv("XC2_FPS60", NULL);
     plat_setenv("XC2_MOUSE_SENS", NULL);
+    plat_setenv("XCX_MOUSE_SENS", NULL);
+    plat_setenv("XC2_STICK_SENS", NULL);
+    plat_setenv("XCX_STICK_SENS", NULL);
+    CHECK(cfg_double("XC2_STICK_SENS") == 1, "stick camera: default speed");
+    cfg_set("XC2_STICK_SENS", "0.5");
+    CHECK(cfg_double("XC2_STICK_SENS") == 0.5, "stick camera: independent setting");
     plat_setenv("XC2_FREE_CORES", NULL);
     CHECK(cfg_bool("XC2_FPS60") == 1, "default: unset FPS60 is on");
     CHECK(EQ(cfg_value("XC2_VK_PRESENT"), "mailbox") && cfg_int("XC2_SPLIT_DRAWS") == 64, "default: text and integer");
