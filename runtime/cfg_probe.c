@@ -483,7 +483,9 @@ int probe_cfg(void) {
     cfg_load("cfg-probe-missing.ini");
     plat_setenv("XC2_FPS60", NULL);
     plat_setenv("XC2_MOUSE_SENS", NULL);
+    plat_setenv("XCX_MOUSE_SENS", NULL);
     plat_setenv("XC2_STICK_SENS", NULL);
+    plat_setenv("XCX_STICK_SENS", NULL);
     CHECK(cfg_double("XC2_STICK_SENS") == 1, "stick camera: default speed");
     cfg_set("XC2_STICK_SENS", "0.5");
     CHECK(cfg_double("XC2_STICK_SENS") == 0.5, "stick camera: independent setting");
