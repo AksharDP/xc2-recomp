@@ -298,7 +298,8 @@ void rt_frame_presented(const tex_t *t, uint64_t n) {
     if (w < 0 || (double)w < cfg->seconds * 1e6) return;
     if (cfg->shot) save_shot(t, cfg->shot);
     GfxStats g = gfx_stats();
-    rt_logf("boot: frames %llu presented (nvn calls %llu, distinct %llu, unimplemented %llu, validation errors %llu, "
+    rt_logf("boot: window presents accepted so far %llu\n", (unsigned long long)gfx_window_accepted_presents());
+    rt_logf("boot: frames %llu presented by guest (nvn calls %llu, distinct %llu, unimplemented %llu, validation errors %llu, "
            "shader failures %llu, draws skipped %llu, culled %llu)\n", (unsigned long long)g.frames,
            (unsigned long long)g.nvn_calls, (unsigned long long)g.nvn_distinct, (unsigned long long)g.unimplemented,
            (unsigned long long)g.validation_errors, (unsigned long long)g.shader_failures,
