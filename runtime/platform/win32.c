@@ -690,9 +690,15 @@ static _Thread_local PlatCrash *t_unwinding;
 // Walks the calling thread's stack from cx through the modules' unwind tables (a function without one is a leaf: its
 // return address is on top of the stack) into out, *n frames so far. Stops at a stack pointer, or a frame register
 // that a function's unwind data reads the frame through, outside the thread's stack, which a corrupt stack gives.
+// GetCurrentThreadStackLimits is looked up in kernel32 for the same reason as SetProcessInformation in
+// plat_no_power_throttling. Without it the limits stay 0 and the walk stops before its first frame.
+typedef VOID(WINAPI *GetCurrentThreadStackLimits_t)(PULONG_PTR, PULONG_PTR);
 static void unwind_from(CONTEXT cx, uintptr_t *out, int max, int *n) {
     ULONG_PTR lo = 0, hi = 0;
-    GetCurrentThreadStackLimits(&lo, &hi);
+    HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
+    GetCurrentThreadStackLimits_t limits =
+        k32 ? (GetCurrentThreadStackLimits_t)(void *)GetProcAddress(k32, "GetCurrentThreadStackLimits") : NULL;
+    if (limits) limits(&lo, &hi);
     *n = 0;
     while (*n < max && cx.Rip) {
         if (cx.Rsp < lo || cx.Rsp + 8 > hi || (cx.Rsp & 7)) break;
