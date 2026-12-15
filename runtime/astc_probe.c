@@ -200,10 +200,14 @@ static int test_case(VkCtx *c, uint32_t bw, uint32_t bh, int srgb, uint32_t w0, 
 
 // One 2048 x 2048 texture of valid blocks: the CPU worker-pool decode against the GPU time of the dispatches alone
 // (vk_astc.c timestamps, XC2_ASTC_TIME) and the wall time of the upload batch.
-static void timing(VkCtx *c, uint32_t bw, uint32_t bh) {
+static int timing(VkCtx *c, uint32_t bw, uint32_t bh) {
     uint32_t w = 2048, h = 2048;
     size_t n = (size_t)((w + bw - 1) / bw) * ((h + bh - 1) / bh);
     uint8_t *blk = malloc(n * 16), *out = malloc((size_t)w * h * 4), tmp[12 * 12 * 4];
+    if (!blk || !out) {
+        free(blk), free(out);
+        return 1;
+    }
     for (size_t k = 0; k < 4096;) {   // valid, non-constant blocks: error blocks would flatter the GPU
         uint64_t v[2] = {rnd64(), rnd64()};
         if ((v[0] & 0x1FF) != 0x1FC && astc_decode_block((uint8_t *)v, bw, bh, false, tmp)) memcpy(blk + 16 * k++, v, 16);
@@ -216,14 +220,24 @@ static void timing(VkCtx *c, uint32_t bw, uint32_t bh) {
     uint64_t t0, c0, t1, c1;
     double u0, u1;
     vk_astc_time_get(bw, bh, &t0, &c0, &u0);
-    for (int i = 0; i < 4; i++) gpu_decode(c, blk, n, 1, w, h, 1, 1, 1, bw, bh, 0, NULL, NULL, i ? &wall : NULL);
+    for (int i = 0; i < 4; i++) {
+        double ms;
+        if (!gpu_decode(c, blk, n, 1, w, h, 1, 1, 1, bw, bh, 0, NULL, NULL, &ms)) {
+            printf("probe-astc: FAIL timing %ux%u upload %d\n", bw, bh, i + 1);
+            vk_astc_time_enable(0);
+            free(blk), free(out);
+            return 1;
+        }
+        if (i) wall += ms;   // exclude the first upload from the wall-time mean
+    }
     vk_astc_time_get(bw, bh, &t1, &c1, &u1);
     vk_astc_time_enable(0);
     double mtex = (double)(t1 - t0) / 1e6;
-    printf("probe-astc: 2048x2048 %ux%u: CPU (worker pool) %.1f ms; GPU dispatches %.0f us per M texel (%llu decodes "
-           "timed, %.2f M texels), batch wall %.1f ms\n", bw, bh, cpu, mtex > 0 ? (u1 - u0) / mtex : 0.0,
-           (unsigned long long)(c1 - c0), mtex, wall);
+    printf("probe-astc: 2048x2048 %ux%u: CPU (worker pool) %.1f ms; GPU dispatches %.0f us per M texel (%llu chunks "
+           "timed, %.2f M texels), mean batch wall %.1f ms\n", bw, bh, cpu, mtex > 0 ? (u1 - u0) / mtex : 0.0,
+           (unsigned long long)(c1 - c0), mtex, wall / 3);
     free(blk), free(out);
+    return 0;
 }
 
 int probe_astc(void) {
@@ -240,6 +254,7 @@ int probe_astc(void) {
         uint32_t bw = dims[i][0], bh = dims[i][1];
         for (int s = 0; s < 2 && !bad; s++) bad = test_case(c, bw, bh, s, 37 * bw - 1 - (bw > 5), 23 * bh - 2, 1);
     }
+    uint64_t timing_seed = g_rng;   // the extra band cases must not change the timed blocks
     if (!bad && cfg_bool("XC2_ASTC_BAND")) {
         uint64_t before, after, texels;
         vk_astc_stats(&before, &texels);
@@ -253,10 +268,8 @@ int probe_astc(void) {
     for (int b = 0; b < NB && !bad; b++)
         if (!g_bucket[b]) { printf("probe-astc: FAIL no valid %s block was generated\n", bucket_name[b]); bad = 1; }
     if (!bad) {
-        timing(c, 4, 4);
-        timing(c, 6, 6);
-        timing(c, 8, 8);
-        timing(c, 12, 12);
+        g_rng = timing_seed;
+        bad = timing(c, 4, 4) || timing(c, 6, 6) || timing(c, 8, 8) || timing(c, 12, 12);
     }
     vk_mem_shutdown();
     vk_shutdown();
