@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "platform/platform.h"
+#include "cfg.h"
 #include "host.h"
 #include "tex.h"
 #include "vk.h"
@@ -77,9 +78,9 @@ typedef struct {
     VmaAllocation alloc;
 } Img;
 
-static int make_image(VkCtx *c, uint32_t w, uint32_t h, uint32_t levels, int srgb, Img *o) {
-    VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
-                            .format = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM, .extent = {w, h, 1},
+static int make_image(VkCtx *c, uint32_t w, uint32_t h, uint32_t depth, uint32_t levels, int srgb, Img *o) {
+    VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = depth > 1 ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D,
+                            .format = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM, .extent = {w, h, depth},
                             .mipLevels = levels, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
                             .tiling = VK_IMAGE_TILING_OPTIMAL,
                             .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
@@ -114,10 +115,10 @@ static double now_ms(void) { return (double)plat_now_ns() / 1e6; }
 // Decodes regions (w0 x h0 at level 0, w1 x h1 at level 1) of blk on the GPU; out_rb: the decoder's texels, out_img:
 // the image's two levels read back. 0 on a Vulkan failure.
 static int gpu_decode(VkCtx *c, const uint8_t *blk, size_t n0, size_t n1, uint32_t w0, uint32_t h0, uint32_t w1,
-                      uint32_t h1, uint32_t bw, uint32_t bh, int srgb, uint8_t *out_rb, uint8_t *out_img, double *ms) {
+                      uint32_t h1, uint32_t depth, uint32_t bw, uint32_t bh, int srgb, uint8_t *out_rb, uint8_t *out_img, double *ms) {
     Img im;
-    if (!make_image(c, w0, h0, 2, srgb, &im)) return 0;
-    size_t t0 = (size_t)w0 * h0 * 4, t1 = (size_t)w1 * h1 * 4;
+    if (!make_image(c, w0, h0, depth, 2, srgb, &im)) return 0;
+    size_t t0 = (size_t)w0 * h0 * depth * 4, t1 = (size_t)w1 * h1 * 4;
     VkCommandBuffer cb = vk_upload_begin();
     VkBuffer sb, rb, ib;
     VmaAllocation ra, ia;
@@ -125,12 +126,12 @@ static int gpu_decode(VkCtx *c, const uint8_t *blk, size_t n0, size_t n1, uint32
     uint8_t *rmap = vk_staging(t0 + t1, &rb, &ra), *imap = vk_staging(t0 + t1, &ib, &ia);
     memcpy(stg, blk, (n0 + n1) * 16);
     to_general(cb, im.img);
-    VkAstcRegion ar[2] = {{.src = 0, .w = w0, .h = h0, .slices = 1, .level = 0},
+    VkAstcRegion ar[2] = {{.src = 0, .w = w0, .h = h0, .slices = depth, .level = 0},
                           {.src = n0 * 16, .w = w1, .h = h1, .slices = 1, .level = 1}};
     barrier(cb, ALL_RW, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
     int ok = vk_astc_record(cb, sb, (n0 + n1) * 16, ar, 2, bw, bh, srgb, im.img, VK_IMAGE_ASPECT_COLOR_BIT, rb);
     barrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, ALL_RW);
-    VkBufferImageCopy cp[2] = {{.bufferOffset = 0, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {w0, h0, 1}},
+    VkBufferImageCopy cp[2] = {{.bufferOffset = 0, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {w0, h0, depth}},
                                {.bufferOffset = t0, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 1, 0, 1}, .imageExtent = {w1, h1, 1}}};
     vkCmdCopyImageToBuffer(cb, im.img, VK_IMAGE_LAYOUT_GENERAL, ib, 2, cp);
     barrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
@@ -154,20 +155,27 @@ static int first_diff(const uint8_t *a, const uint8_t *b, size_t texels, size_t 
     return 0;
 }
 
-static int test_case(VkCtx *c, uint32_t bw, uint32_t bh, int srgb) {
-    // level 0: 37 x 23 blocks, cropped by 1-3 texels; level 1 half of that, other blocks
-    uint32_t w0 = 37 * bw - 1 - (bw > 5), h0 = 23 * bh - 2, w1 = w0 > 1 ? w0 >> 1 : 1, h1 = h0 > 1 ? h0 >> 1 : 1;
-    size_t n0 = (size_t)((w0 + bw - 1) / bw) * ((h0 + bh - 1) / bh), n1 = (size_t)((w1 + bw - 1) / bw) * ((h1 + bh - 1) / bh);
+static int test_case(VkCtx *c, uint32_t bw, uint32_t bh, int srgb, uint32_t w0, uint32_t h0, uint32_t depth) {
+    // Level 0 uses every slice. Level 1 uses a single slice with different blocks.
+    uint32_t w1 = w0 >> 1, h1 = h0 >> 1;
+    size_t n0 = (size_t)((w0 + bw - 1) / bw) * ((h0 + bh - 1) / bh) * depth;
+    size_t n1 = (size_t)((w1 + bw - 1) / bw) * ((h1 + bh - 1) / bh);
     uint8_t *blk = malloc((n0 + n1) * 16);
+    if (!blk) return 1;
     make_blocks(blk, n0, bw, bh);
     make_blocks(blk + n0 * 16, n1, bw, bh);
-    size_t t0 = (size_t)w0 * h0, t1 = (size_t)w1 * h1;
+    size_t t0 = (size_t)w0 * h0 * depth, t1 = (size_t)w1 * h1;
     uint8_t *want = malloc((t0 + t1) * 4), *rb = malloc((t0 + t1) * 4), *im = malloc((t0 + t1) * 4);
+    if (!want || !rb || !im) {
+        free(blk), free(want), free(rb), free(im);
+        return 1;
+    }
     memset(rb, 0x5A, (t0 + t1) * 4), memset(im, 0xA5, (t0 + t1) * 4);
-    astc_decode_ldr(blk, w0, h0, bw, bh, srgb, want);
+    for (uint32_t z = 0; z < depth; ++z)
+        astc_decode_ldr(blk + z * (n0 / depth) * 16, w0, h0, bw, bh, srgb, want + z * (t0 / depth) * 4);
     astc_decode_ldr(blk + n0 * 16, w1, h1, bw, bh, srgb, want + t0 * 4);
     int bad = 0;
-    if (!gpu_decode(c, blk, n0, n1, w0, h0, w1, h1, bw, bh, srgb, rb, im, NULL)) {
+    if (!gpu_decode(c, blk, n0, n1, w0, h0, w1, h1, depth, bw, bh, srgb, rb, im, NULL)) {
         printf("probe-astc: FAIL %ux%u %s: the GPU decode was not recorded\n", bw, bh, srgb ? "sRGB" : "linear");
         bad = 1;
     }
@@ -208,7 +216,7 @@ static void timing(VkCtx *c, uint32_t bw, uint32_t bh) {
     uint64_t t0, c0, t1, c1;
     double u0, u1;
     vk_astc_time_get(bw, bh, &t0, &c0, &u0);
-    for (int i = 0; i < 4; i++) gpu_decode(c, blk, n, 1, w, h, 1, 1, bw, bh, 0, NULL, NULL, i ? &wall : NULL);
+    for (int i = 0; i < 4; i++) gpu_decode(c, blk, n, 1, w, h, 1, 1, 1, bw, bh, 0, NULL, NULL, i ? &wall : NULL);
     vk_astc_time_get(bw, bh, &t1, &c1, &u1);
     vk_astc_time_enable(0);
     double mtex = (double)(t1 - t0) / 1e6;
@@ -228,8 +236,20 @@ int probe_astc(void) {
         printf("probe-astc: FAIL the compute decoder is not available (XC2_ASTC=cpu or pipeline creation failed)\n");
         bad = 1;
     }
-    for (int i = 0; i < 14 && !bad; i++)
-        for (int s = 0; s < 2 && !bad; s++) bad = test_case(c, dims[i][0], dims[i][1], s);
+    for (int i = 0; i < 14 && !bad; i++) {
+        uint32_t bw = dims[i][0], bh = dims[i][1];
+        for (int s = 0; s < 2 && !bad; s++) bad = test_case(c, bw, bh, s, 37 * bw - 1 - (bw > 5), 23 * bh - 2, 1);
+    }
+    if (!bad && cfg_bool("XC2_ASTC_BAND")) {
+        uint64_t before, after, texels;
+        vk_astc_stats(&before, &texels);
+        bad = test_case(c, 8, 8, 1, 1793, 1801, 1) || test_case(c, 4, 4, 0, 241, 241, 57);
+        vk_astc_stats(&after, &texels);
+        if (!bad && after - before < 6) {
+            printf("probe-astc: FAIL expected both row and slice splits\n");
+            bad = 1;
+        }
+    }
     for (int b = 0; b < NB && !bad; b++)
         if (!g_bucket[b]) { printf("probe-astc: FAIL no valid %s block was generated\n", bucket_name[b]); bad = 1; }
     if (!bad) {
