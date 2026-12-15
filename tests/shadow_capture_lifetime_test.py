@@ -89,6 +89,12 @@ class ShadowCaptureLifetimeTest(unittest.TestCase):
         run = subprocess.run([str(self.exe), 'live'], capture_output=True, text=True, timeout=10)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
+    def test_idle_mirror_staging_budget(self):
+        for mode in ('compact-cache', 'desktop-cache'):
+            with self.subTest(mode=mode):
+                run = subprocess.run([str(self.exe), mode], capture_output=True, text=True, timeout=10)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
     def test_unused_pool_does_not_wait_for_the_gpu(self):
         run = subprocess.run([str(self.exe), 'unused'], capture_output=True, text=True, timeout=10)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)

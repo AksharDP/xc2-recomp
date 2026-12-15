@@ -162,7 +162,8 @@
 # set default to fullscreen = 1, window_size = 1280x800, output_res = 1280x720, render_scale = game, vk_present = fifo
 # and fps_limit = 40 (starting points, not measured yet). Read at start.
 # On memory-constrained PCs try compact and restart. This selects 16 MiB large-heap blocks,
-# lazy 4 MiB staging blocks and up to 16 MiB of idle upload arenas. It defaults to one shader
+# lazy 4 MiB staging blocks and separate 16 MiB limits for idle upload and mirror staging
+# arenas. Active captures can be larger. It defaults to one shader
 # worker each for prewarm and play, vram_headroom = 0 and low_texture_cache = 1 (a 1 MiB target
 # for reloadable released textures). Explicit settings take priority. More reloads can cause
 # stutter. This does not cap total process memory. Return to auto and restart to undo.
