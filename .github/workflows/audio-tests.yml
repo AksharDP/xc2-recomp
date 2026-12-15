@@ -1,0 +1,59 @@
+name: Audio and shader census tests
+
+# Mixer output switching, prefill and the shader census stage filter, without game files or a sound card. SDL3 runs
+# its dummy audio driver. Ubuntu's archive has no SDL3 for this runner, so the job builds the release's SDL version
+# (tools/make_release.py SDL_VERSION) and caches it.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  SDL_VERSION: "3.4.18"
+
+jobs:
+  audio:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the C compiler and build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build
+      - name: Cache SDL3
+        id: sdl
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/sdl3
+          key: sdl3-${{ env.SDL_VERSION }}-ubuntu
+      - name: Build SDL3
+        if: steps.sdl.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/sdl.tar.gz" \
+            "https://github.com/libsdl-org/SDL/releases/download/release-${SDL_VERSION}/SDL3-${SDL_VERSION}.tar.gz"
+          tar -xzf "$RUNNER_TEMP/sdl.tar.gz" -C "$RUNNER_TEMP"
+          cmake -S "$RUNNER_TEMP/SDL3-${SDL_VERSION}" -B "$RUNNER_TEMP/sdl-build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/sdl3" -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF \
+            -DSDL_UNIX_CONSOLE_BUILD=ON   # the tests open no window; without it SDL refuses to configure without X11 or Wayland
+          cmake --build "$RUNNER_TEMP/sdl-build"
+          cmake --install "$RUNNER_TEMP/sdl-build"
+      - name: Check output switching and reconnection of named devices
+        run: |
+          sdl="$RUNNER_TEMP/sdl3"
+          libdir=$(dirname "$(find "$sdl" -name 'libSDL3.so' | head -n1)")
+          clang -Iruntime -I"$sdl/include" -ffunction-sections -fdata-sections -Wl,--gc-sections \
+            tests/audio_output.c -L"$libdir" -Wl,-rpath,"$libdir" -lSDL3 -lm -o "$RUNNER_TEMP/audio-output"
+          timeout 120 "$RUNNER_TEMP/audio-output"
+      - name: Check that playback starts at every prefill setting
+        run: |
+          clang -Iruntime -I"$RUNNER_TEMP/sdl3/include" -ffunction-sections -fdata-sections -Wl,--gc-sections \
+            tests/audio_prefill.c -lm -o "$RUNNER_TEMP/audio-prefill"
+          timeout 30 "$RUNNER_TEMP/audio-prefill"
+      - name: Check that geometry shaders stay out of the census probes
+        run: |
+          clang -Iruntime tests/gfx_census.c -o "$RUNNER_TEMP/gfx-census"
+          "$RUNNER_TEMP/gfx-census"

@@ -131,9 +131,51 @@ static int mirror_writeback(int changed) {
     free(wredo);
     return 0;
 }
+static int compact;
+int cfg_compact(void) { return compact; }
+
+static StageArena *arena_of_size(uint64_t size) {
+    StageArena *a = calloc(1, sizeof *a);
+    if (!a) exit(90);
+    a->buf = (VkBuffer)a;
+    a->size = size;
+    return a;
+}
+
+static int stage_cache(int constrained) {
+    compact = constrained;
+    const uint64_t mib = 1ull << 20;
+    for (int i = 0; i < 16; ++i) stage_done(arena_of_size(8 * mib));
+    uint64_t retained = 0;
+    for (StageArena *a = stage_free; a; a = a->next) retained += a->size;
+    fprintf(stderr, "idle mirror staging: %llu MiB\n", (unsigned long long)(retained / mib));
+    if (retained != (compact ? 16 : 128) * mib || stage_nfree + destroys != 16) return 51;
+    StageArena *active = stage_get(7 * mib);
+    if (!active || active->size != 8 * mib) return 52;
+    in_flight = active->buf;
+    stage_done(arena_of_size(8 * mib));
+    int count = stage_nfree, dropped = destroys;
+    stage_done(arena_of_size(64 * mib));
+    if (count != (compact ? 2 : 16) || stage_nfree != count || destroys != dropped + 1) return 53;
+    in_flight = VK_NULL_HANDLE;
+    stage_done(active);
+    if (stage_nfree != count || destroys != dropped + 2) return 54;
+    while (stage_nfree) free(stage_get(1));
+    if (compact) {
+        stage_done(arena_of_size(64 * mib));
+        if (stage_nfree || destroys != dropped + 3) return 55;
+        stage_done(arena_of_size(16 * mib));
+        if (stage_nfree != 1) return 56;
+        free(stage_get(1));
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc != 2)
         return 2;
+    if (!strcmp(argv[1], "compact-cache")) return stage_cache(1);
+    if (!strcmp(argv[1], "desktop-cache")) return stage_cache(0);
     if (!strcmp(argv[1], "mirror-changed")) return mirror_writeback(1);
     if (!strcmp(argv[1], "mirror-unchanged")) return mirror_writeback(0);
     int staged = !strcmp(argv[1], "staged");

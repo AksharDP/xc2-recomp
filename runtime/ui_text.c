@@ -162,7 +162,7 @@ static const char *const text_en[UI_TEXT_COUNT] = {
 
     [UI_MENU_VOLUME] = "Volume", [UI_MENU_VOLUME_DESC] = "Master volume of the game.",
     [UI_MENU_AUDIO_DEVICE] = "Output device", [UI_MENU_SYSTEM_OUTPUT] = "System default",
-    [UI_MENU_AUDIO_DEVICE_DESC] = "Choose an audio output for the next start. If it is unavailable, the game tries the system default.",
+    [UI_MENU_AUDIO_DEVICE_DESC] = "Switch the mixer to another output while audio is playing. If it is unavailable, the game tries the system default.",
 
     [UI_MENU_MOTION] = "Motion controls", [UI_MENU_MOTION_DESC] = "Aiming with the controller's gyroscope.",
     [UI_MENU_RUMBLE_STRENGTH] = "Vibration strength",
@@ -189,6 +189,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_LSTICK_DEADZONE] = "Left stick dead zone", [UI_MENU_RSTICK_DEADZONE] = "Right stick dead zone",
     [UI_MENU_STICK_DEADZONE_DESC] = "How far a gamepad stick moves before the game sees it. Raise it if the character or the camera moves on its own: let go of the stick, read \"stick now\" and set the dead zone a few percent above it.",
     [UI_MENU_STICK_DEADZONE_NOW] = "stick now: %.0f %%",
+    [UI_MENU_STICK_SENS] = "Stick camera sensitivity",
+    [UI_MENU_STICK_SENS_DESC] = "Camera speed with the right stick or its keys. Requires the xc2fps patch. Mouse speed is separate.",
     [UI_MENU_MOUSE_SENS] = "Mouse camera sensitivity",
     [UI_MENU_MOUSE_SENS_DESC] = "How fast the mouse turns the camera.",
     [UI_MENU_WALK_KEY] = "Walk key",
@@ -515,7 +517,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
 
     [UI_MENU_VOLUME] = "主音量", [UI_MENU_VOLUME_DESC] = "游戏总音量大小。",
     [UI_MENU_AUDIO_DEVICE] = "输出设备", [UI_MENU_SYSTEM_OUTPUT] = "系统默认",
-    [UI_MENU_AUDIO_DEVICE_DESC] = "选择下次启动时使用的音频输出设备。如果该设备不可用，游戏将尝试使用系统默认设备。",
+    [UI_MENU_AUDIO_DEVICE_DESC] = "播放音频时可切换混音器的输出设备。如果该设备不可用，游戏将尝试使用系统默认设备。",
 
     [UI_MENU_MOTION] = "体感瞄准", [UI_MENU_MOTION_DESC] = "使用手柄陀螺仪进行视角/体感控制。",
     [UI_MENU_RUMBLE_STRENGTH] = "震动强度",
@@ -537,6 +539,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_LSTICK_DEADZONE] = "左摇杆死区", [UI_MENU_RSTICK_DEADZONE] = "右摇杆死区",
     [UI_MENU_STICK_DEADZONE_DESC] = "摇杆推动多少百分比后才会被游戏识别。若角色或视角会自行漂移，可松开摇杆并观察下方的“当前偏移”，将死区设为其数值再多几个百分点。",
     [UI_MENU_STICK_DEADZONE_NOW] = "当前偏移：%.0f %%",
+    [UI_MENU_STICK_SENS] = "摇杆视角灵敏度",
+    [UI_MENU_STICK_SENS_DESC] = "调整右摇杆或对应按键的视角转动速度。需要启用 xc2fps 补丁。鼠标速度单独设置。",
     [UI_MENU_MOUSE_SENS] = "鼠标视角灵敏度",
     [UI_MENU_MOUSE_SENS_DESC] = "移动鼠标旋转视角的灵敏度（设为 0 则禁用鼠标视角与光标捕获）。",
     [UI_MENU_WALK_KEY] = "步行切换键",
@@ -847,7 +851,7 @@ static const char *const text_zh_hant[UI_TEXT_COUNT] = {
 
     [UI_MENU_VOLUME] = "音量", [UI_MENU_VOLUME_DESC] = "遊戲主音量大小。",
     [UI_MENU_AUDIO_DEVICE] = "輸出裝置", [UI_MENU_SYSTEM_OUTPUT] = "系統預設",
-    [UI_MENU_AUDIO_DEVICE_DESC] = "選擇下次啟動時使用的音訊輸出裝置。如果該裝置無法使用，遊戲會嘗試使用系統預設裝置。",
+    [UI_MENU_AUDIO_DEVICE_DESC] = "播放音訊時可切換混音器的輸出裝置。如果該裝置無法使用，遊戲會嘗試使用系統預設裝置。",
 
     [UI_MENU_MOTION] = "體感操作", [UI_MENU_MOTION_DESC] = "使用手把陀螺儀進行控制。",
     [UI_MENU_RUMBLE_STRENGTH] = "震動強度",
@@ -869,6 +873,8 @@ static const char *const text_zh_hant[UI_TEXT_COUNT] = {
     [UI_MENU_LSTICK_DEADZONE] = "左類比搖桿死區", [UI_MENU_RSTICK_DEADZONE] = "右類比搖桿死區",
     [UI_MENU_STICK_DEADZONE_DESC] = "手把搖桿推動多少百分比後遊戲才會感應。若角色或視角會自行飄移，請放開搖桿查看下方的「目前偏移」，並將死區設高於該值數個百分點。",
     [UI_MENU_STICK_DEADZONE_NOW] = "目前偏移：%.0f %%",
+    [UI_MENU_STICK_SENS] = "搖桿視角靈敏度",
+    [UI_MENU_STICK_SENS_DESC] = "調整右搖桿或對應按鍵的視角轉動速度。需要啟用 xc2fps 修補程式。滑鼠速度另行設定。",
     [UI_MENU_MOUSE_SENS] = "滑鼠視角靈敏度",
     [UI_MENU_MOUSE_SENS_DESC] = "滑鼠轉動視角的速度（設為 0 會關閉滑鼠視角與游標鎖定）。",
     [UI_MENU_WALK_KEY] = "步行切換鍵",

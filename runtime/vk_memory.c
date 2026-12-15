@@ -92,17 +92,22 @@ static uint64_t pool_gen = 1;
 #define POOL_CHUNKS (RT_ADDRESS_LIMIT >> POOL_CHUNK_SHIFT)
 static uint32_t pool_chunk_gen[POOL_CHUNKS];   // bumped under pool_lock (exclusive), read atomically
 
+// GPU-only pools start at RT_ADDRESS_LIMIT. Their resolves share the last generation
+// with the top CPU chunk, so invalidation must map both range endpoints the same way.
+static uint64_t pool_chunk_index(uint64_t addr) {
+    uint64_t c = addr >> POOL_CHUNK_SHIFT;
+    return c < POOL_CHUNKS ? c : POOL_CHUNKS - 1;
+}
+
 static void pool_gen_bump_range(uint64_t lo, uint64_t hi) {
     __atomic_add_fetch(&pool_gen, 1, __ATOMIC_RELEASE);
     if (hi <= lo) return;
-    uint64_t c0 = lo >> POOL_CHUNK_SHIFT, c1 = (hi - 1) >> POOL_CHUNK_SHIFT;
-    if (c1 >= POOL_CHUNKS) c1 = POOL_CHUNKS - 1;
+    uint64_t c0 = pool_chunk_index(lo), c1 = pool_chunk_index(hi - 1);
     for (uint64_t c = c0; c <= c1; c++) __atomic_add_fetch(&pool_chunk_gen[c], 1, __ATOMIC_RELEASE);
 }
 
 static uint32_t pool_chunk_of(uint64_t addr) {
-    uint64_t c = addr >> POOL_CHUNK_SHIFT;
-    return __atomic_load_n(&pool_chunk_gen[c < POOL_CHUNKS ? c : POOL_CHUNKS - 1], __ATOMIC_ACQUIRE);
+    return __atomic_load_n(&pool_chunk_gen[pool_chunk_index(addr)], __ATOMIC_ACQUIRE);
 }
 // Bumped when a buffer use may get another buffer for the same span (a mirror created, refused or forgotten) and at
 // every submission's start (mirror syncs are per submission). vk_mem_gen: both together.
@@ -1746,6 +1751,7 @@ static int nwredo;                     // redo_lock (read without it as a hint):
 static void wb_redo_take(void);        // first capture after their fence copy again
 static StageArena *stage_free;         // stage_lock: arenas the GPU is done with
 static int stage_nfree;                // stage_lock: arenas on stage_free
+static uint64_t stage_free_bytes;      // stage_lock: rounded capacities of idle arenas only
 static PlatMutex stage_lock = PLAT_MUTEX_INIT;
 static WbFlight *wbf;                  // replay: write-backs of submissions not known to be complete
 static int nwbf, cwbf;
@@ -1760,7 +1766,7 @@ static StageArena *stage_get(uint64_t need) {
     StageArena **best = NULL, *a = NULL;   // the smallest free arena that fits, so a small capture leaves the big ones
     for (StageArena **pp = &stage_free; *pp; pp = &(*pp)->next)
         if ((*pp)->size >= need && (!best || (*pp)->size < (*best)->size)) best = pp;
-    if (best) a = *best, *best = a->next, stage_nfree--;
+    if (best) a = *best, *best = a->next, stage_nfree--, stage_free_bytes -= a->size;
     plat_mutex_unlock(&stage_lock);
     if (a) return a;
     if (!(a = calloc(1, sizeof *a))) return NULL;
@@ -1789,8 +1795,10 @@ static StageArena *stage_get(uint64_t need) {
 static void stage_done(void *arg) {   // completion thread: the prologue that read it has run
     StageArena *a = arg;
     plat_mutex_lock(&stage_lock);
-    int keep = stage_nfree < STAGE_KEEP;
-    if (keep) a->next = stage_free, stage_free = a, stage_nfree++;
+    // Shadow captures can exceed STAGE_MAX. Limit reuse, never the size of an active capture.
+    int keep = stage_nfree < STAGE_KEEP && (!cfg_compact() ||
+               (a->size <= VK_COMPACT_BLOCK_BYTES && stage_free_bytes <= VK_COMPACT_BLOCK_BYTES - a->size));
+    if (keep) a->next = stage_free, stage_free = a, stage_nfree++, stage_free_bytes += a->size;
     plat_mutex_unlock(&stage_lock);
     if (!keep) vmaDestroyBuffer(vk_ctx()->vma, a->buf, a->alloc), free(a);
 }
@@ -3748,7 +3756,7 @@ void vk_mem_shutdown(void) {
     nsar = nsapl = 0;
     plat_mutex_lock(&stage_lock);   // the free arenas; one whose completion has not run yet stays to process exit
     for (StageArena *a = stage_free, *next; a; a = next) next = a->next, vmaDestroyBuffer(c->vma, a->buf, a->alloc), free(a);
-    stage_free = NULL, stage_nfree = 0;
+    stage_free = NULL, stage_nfree = 0, stage_free_bytes = 0;
     plat_mutex_unlock(&stage_lock);
     nwbf = 0;
     plat_mutex_lock(&pool_lock);

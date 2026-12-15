@@ -42,7 +42,14 @@ typedef struct Mixer {
     float *buf; int nbuf, frame;
     int *offset;                                   // first mix buffer of each mix id
     SplitInfo *split; int nsplit; SplitDest *dest; int ndest;
-    SDL_AudioStream *stream; int device_ok, rate;
+    _Atomic(SDL_AudioStream *) stream;
+    SDL_Thread *output_thread;
+    SDL_Semaphore *output_wake;
+    _Atomic(const char *) wanted;   // cfg strings remain valid until process exit
+    SDL_AudioDeviceID active_output;   // first matching ID of the published selection, zero for system default
+    _Atomic int output_stop;
+    unsigned output_version;
+    int audio_initialized, rate;
     float ring[RING_FRAMES * 2];
     _Atomic uint64_t wr, rd, underruns, overruns, missing_frames, callback_frames, callback_nonzero;
     _Atomic int playing; int ready;                // ready: the callback's own state
@@ -111,8 +118,9 @@ static void ring_pull(Mixer *m, float *out, uint32_t frames) {
     if (!m->ready) {
         uint64_t prefill = (uint64_t)m->frame * (uint64_t)m->prefill;
         if (prefill < frames) prefill = frames;
-        if (prefill > RING_FRAMES) prefill = RING_FRAMES;
-        if (have < prefill) {
+        // output_push appends whole blocks. At 48 kHz the last 240-frame block can
+        // leave 64 free frames, so waiting for an exactly full ring can mute playback forever.
+        if (have < prefill && have + (uint64_t)m->frame <= RING_FRAMES) {
             memset(out, 0, (size_t)frames * 2 * sizeof(float));
             return;
         }
@@ -139,6 +147,8 @@ static void ring_pull(Mixer *m, float *out, uint32_t frames) {
 static void SDLCALL sdl_pull(void *user, SDL_AudioStream *stream, int additional, int total) {
     (void)total;
     Mixer *m = user;
+    // A replacement can start before the old stream closes. Only one callback may drain the ring.
+    if (stream != atomic_load_explicit(&m->stream, memory_order_acquire)) return;
     float tmp[2 * 1024];
     while (additional > 0) {
         uint32_t frames = (uint32_t)additional / (2 * sizeof(float));
@@ -170,21 +180,73 @@ int audio_output_names(char names[][AUDIO_OUTPUT_NAME]) {
     return used;
 }
 
-static SDL_AudioStream *open_stream(Mixer *m, const SDL_AudioSpec *spec) {
-    const char *wanted = cfg_value("XC2_AUDIO_DEVICE");
+static SDL_AudioStream *open_stream(Mixer *m, const SDL_AudioSpec *spec, const char *wanted,
+                                    SDL_AudioDeviceID *selection, int *unchanged) {
+    *selection = 0;
     if (strcmp(wanted, "default")) {
         int count = 0;
         SDL_AudioDeviceID *ids = SDL_GetAudioPlaybackDevices(&count);
         SDL_AudioStream *stream = NULL;
+        SDL_AudioDeviceID first = 0;
         for (int i = 0; ids && i < count && !stream; ++i) {
             const char *name = SDL_GetAudioDeviceName(ids[i]);
-            if (name && !strcmp(name, wanted)) stream = SDL_OpenAudioDeviceStream(ids[i], spec, sdl_pull, m);
+            if (!name || strcmp(name, wanted)) continue;
+            if (!first) first = ids[i];
+            if (unchanged && first == m->active_output) break;
+            stream = SDL_OpenAudioDeviceStream(ids[i], spec, sdl_pull, m);
         }
         SDL_free(ids);
-        if (stream) return stream;
-        rt_log("audio: selected output unavailable, trying system default");
+        if (stream) {
+            *selection = first;
+            return stream;
+        }
+        // Retry failed named opens on the next poll without replacing a working default.
+        if (unchanged && (first == m->active_output || !m->active_output)) {
+            *unchanged = 1;
+            return NULL;
+        }
+        stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, spec, sdl_pull, m);
+        if (stream) rt_log("audio: selected output unavailable, using system default");
+        return stream;
     }
     return SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, spec, sdl_pull, m);
+}
+
+// Device opens can block. Keep the current stream running until its replacement starts.
+static int SDLCALL output_worker(void *user) {
+    Mixer *m = user;
+    SDL_AudioSpec spec = {SDL_AUDIO_F32, 2, m->rate};
+    for (;;) {
+        // SDL follows the default automatically. A named device can reconnect with a new ID.
+        int recovering = !atomic_load(&m->stream);
+        int watch = recovering || m->active_output || strcmp(atomic_load(&m->wanted), "default") != 0;
+        bool requested = SDL_WaitSemaphoreTimeout(m->output_wake, watch ? 1000 : -1);
+        while (SDL_TryWaitSemaphore(m->output_wake)) requested = true;
+        if (atomic_load(&m->output_stop)) break;
+        const char *wanted = atomic_load(&m->wanted);
+        int unchanged = 0;
+        SDL_AudioDeviceID selection;
+        SDL_AudioStream *next = open_stream(m, &spec, wanted, &selection, requested || recovering ? NULL : &unchanged);
+        if (unchanged) continue;
+        if (!next || !SDL_ResumeAudioStreamDevice(next)) {
+            if (!recovering) rt_log("audio: cannot switch output (%s), keeping current stream", SDL_GetError());
+            if (next) SDL_DestroyAudioStream(next);
+            continue;
+        }
+        // Destruction waits for any in-flight pull. Publish only after that callback returns.
+        SDL_AudioStream *old = atomic_exchange(&m->stream, NULL);
+        if (old) SDL_DestroyAudioStream(old);
+        m->active_output = selection;
+        atomic_store_explicit(&m->stream, next, memory_order_release);
+        rt_log("audio: switched output");
+    }
+    return 0;
+}
+
+static void output_watch(Mixer *m) {
+    if (!m->output_wake) m->output_wake = SDL_CreateSemaphore(0);
+    if (m->output_wake) m->output_thread = SDL_CreateThread(output_worker, "audio output", m);
+    if (!m->output_thread) rt_log("audio: live output switching unavailable (%s)", SDL_GetError());
 }
 
 static void output_open(Mixer *m, int rate) {
@@ -197,29 +259,53 @@ static void output_open(Mixer *m, int rate) {
         rt_log("audio: SDL audio init failed (%s): mixing without sound", SDL_GetError());
         return;
     }
+    m->audio_initialized = 1;
     SDL_AudioSpec spec = {SDL_AUDIO_F32, 2, rate};
-    m->stream = open_stream(m, &spec);
-    if (!m->stream) {
-        rt_log("audio: no output device (%s): mixing without sound", SDL_GetError());
-        SDL_QuitSubSystem(SDL_INIT_AUDIO);
-        return;
-    }
-    if (!SDL_ResumeAudioStreamDevice(m->stream)) {
-        rt_log("audio: starting the output failed (%s): mixing without sound", SDL_GetError());
-        SDL_DestroyAudioStream(m->stream);
+    m->output_version = cfg_version();
+    m->wanted = cfg_value("XC2_AUDIO_DEVICE");
+    SDL_AudioDeviceID selection;
+    m->stream = open_stream(m, &spec, m->wanted, &selection, NULL);
+    if (!m->stream || !SDL_ResumeAudioStreamDevice(m->stream)) {
+        rt_log("audio: no working output (%s), retrying in the background", SDL_GetError());
+        if (m->stream) SDL_DestroyAudioStream(m->stream);
         m->stream = NULL;
-        SDL_QuitSubSystem(SDL_INIT_AUDIO);
+        output_watch(m);
         return;
     }
-    m->device_ok = 1;
+    m->active_output = selection;
     const char *name = SDL_GetAudioDeviceName(SDL_GetAudioStreamDevice(m->stream));
     rt_log("audio: SDL device '%s' opened, %d Hz stereo float, prefill %d ms", name ? name : "?", rate, m->prefill * 5);
+    if (strcmp(m->wanted, "default")) output_watch(m);
+}
+
+static void output_close(Mixer *m) {
+    if (m->output_thread) {
+        atomic_store(&m->output_stop, 1);
+        SDL_SignalSemaphore(m->output_wake);
+        SDL_WaitThread(m->output_thread, NULL);
+    }
+    if (m->output_wake) SDL_DestroySemaphore(m->output_wake);
+    if (m->stream) SDL_DestroyAudioStream(m->stream);
+    if (m->audio_initialized) SDL_QuitSubSystem(SDL_INIT_AUDIO);
 }
 
 // Render thread only.
 static void output_push(Mixer *m, const float *lr, int frames) {
+    if (!m->audio_initialized) return;
+    unsigned version = cfg_version();
+    if (version != m->output_version) {
+        m->output_version = version;
+        const char *wanted = cfg_value("XC2_AUDIO_DEVICE");
+        if (strcmp(wanted, m->wanted)) {
+            atomic_store(&m->wanted, wanted);
+            if (!m->output_thread) output_watch(m);
+            if (m->output_thread) SDL_SignalSemaphore(m->output_wake);
+        }
+    }
+    // Leave rd exclusively to the callback, including when a device first appears.
+    if (!atomic_load_explicit(&m->stream, memory_order_acquire)) return;
     uint64_t wr = atomic_load(&m->wr), rd = atomic_load_explicit(&m->rd, memory_order_acquire);
-    if (m->device_ok && wr + (uint64_t)frames - rd > RING_FRAMES) {   // device stalled: drop this frame
+    if (wr + (uint64_t)frames - rd > RING_FRAMES) {   // device stalled: drop this frame
         atomic_fetch_add(&m->overruns, 1);
         return;
     }
@@ -229,7 +315,6 @@ static void output_push(Mixer *m, const float *lr, int frames) {
         m->ring[2 * k + 1] = lr[2 * i + 1];
     }
     atomic_store_explicit(&m->wr, wr + (uint64_t)frames, memory_order_release);
-    if (!m->device_ok) atomic_store(&m->rd, wr + (uint64_t)frames);   // no device: the ring only keeps the latest frames
 }
 
 // Level meter (XC2_TRACE=audio): one line per 5 s of output, and the first nonzero frame.
@@ -309,10 +394,7 @@ void audio_mixer_set_running(AudioRenderer *r, int running) {
 void audio_mixer_close(AudioRenderer *r) {
     Mixer *m = r->mixer;
     if (!m) return;
-    if (m->stream) {   // destroying the stream closes the device and waits for the callback to finish
-        SDL_DestroyAudioStream(m->stream);
-        SDL_QuitSubSystem(SDL_INIT_AUDIO);
-    }
+    output_close(m);
     for (int i = 0; i < m->nsplit; i++) free(m->split[i].ids);
     for (int i = 0; i < r->param.effect_count; i++) {
         audio_reverb_free(m->effect[i].reverb);
