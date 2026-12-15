@@ -138,9 +138,11 @@ int probe_window(void) {
     Source s = {0};
     if (!source_create(&s)) return fail("source image");
 
+    uint64_t before = gfx_window_accepted_presents();
     int w = 0, h = 0;
     for (int i = 0; i < FRAMES; i++)
         if (present_and_check(&s, i == 0, i, &w, &h)) return fail("presented pixels differ");
+    if (gfx_window_accepted_presents() == before) return fail("no window presents accepted despite valid readback");
     printf("probe-window: %d presents, readback %dx%d exact\n", FRAMES, w, h);
 
     // Focus: synthetic focus loss and gain, delivered synchronously on the window thread.
