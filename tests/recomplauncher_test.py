@@ -1,0 +1,40 @@
+"""Keep the launcher's INI choices in step with the runtime. No installed game needed."""
+import json
+from pathlib import Path
+import re
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class LauncherSettingsTest(unittest.TestCase):
+    def test_runtime_choices(self):
+        manifest = json.loads((ROOT / 'recomplauncher.json').read_text(encoding='utf-8'))
+        source = (ROOT / 'runtime/cfg.c').read_text(encoding='utf-8')
+        settings = {s['id']: s for s in manifest['settings']}
+        self.assertEqual(len(settings), len(manifest['settings']))
+        for control, path in [('device_profile', 'display/device_profile'), ('prompts', 'input/prompts'),
+                              ('vk_present', 'display/vk_present'), ('fps', 'frame rate/fps_limit'),
+                              ('render_scale', 'display/render_scale')]:
+            with self.subTest(control=control):
+                section, key = path.split('/')
+                name = re.escape(key.upper())
+                self.assertRegex(source, rf'\{{"{name}",\s*"{section}"\}}')
+                meta = re.search(rf'\{{"{name}",\s*"([^"]*)",\s*"([^"]*)",\s*(?:LIVE|RESTART)\}}', source)
+                self.assertIsNotNone(meta)
+                default, values = meta.groups()
+                choices = values.split('|')
+                if control == 'vk_present':
+                    # An empty INI value lets the device profile choose FIFO or Mailbox.
+                    choices.append('')
+                    default = ''
+                elif control == 'fps':
+                    default = '60'  # retain the existing launcher preset
+                self.assertEqual(settings[control]['defaults'], {path: default})
+                self.assertCountEqual([c['set'] for c in settings[control]['choices']],
+                                      [{path: value} for value in choices])
+
+
+if __name__ == '__main__':
+    unittest.main()
