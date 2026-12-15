@@ -71,6 +71,9 @@ static int check_swizzle(uint32_t row_bytes, uint32_t rows, uint32_t slices, uns
 }
 
 static int test_deswizzle(void) {
+    // Wide rows take the whole-GOB path. Cover its boundary, trailing rows and depth blocks.
+    if (check_swizzle(2048, 8, 1, 3, 0, 4) || check_swizzle(2048, 19, 5, 2, 2, 4) ||
+        check_swizzle(5120, 17, 1, 4, 0, 4) || check_swizzle(2049, 16, 1, 3, 0, 1)) return 1;
     static const uint32_t bpbs[] = {1, 2, 4, 8, 16};
     for (unsigned b = 0; b < 5; b++)
         for (unsigned th = 0; th <= 5; th++) {
@@ -128,9 +131,15 @@ static int check_box(const nvn_texdesc *d, unsigned lv, unsigned layer) {
     uint8_t *store = malloc(L.size), *want = malloc(L.size), *lin = malloc((size_t)rb * rows * sl);
     for (uint64_t i = 0; i < L.size; i++) store[i] = rnd8();
     uint32_t cols = rb / bpb;
-    for (int k = 0; k < 8; k++) {
+    for (int k = 0; k < 10; k++) {
         uint32_t bx = rnd8() % cols, bn = 1 + rnd8() % (cols - bx), y = rnd8() % rows, h = 1 + rnd8() % (rows - y);
         uint32_t z = sl > 1 ? rnd8() % sl : 0, x = bx * bpb, wb = bn * bpb;
+        if (k >= 8) {  // full width with a padded pitch, including a prefix of the last slice
+            x = y = 0;
+            z = sl - 1;
+            wb = rb;
+            h = k == 8 ? rows : (rows + 1) / 2;
+        }
         size_t pitch = wb + 8;
         uint8_t *box = malloc(pitch * h), *ref = malloc(pitch * h);
         // read
