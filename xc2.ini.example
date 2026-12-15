@@ -263,7 +263,7 @@
 
 [audio]
 # Use the SDL device name from the Sound tab, or default to follow the system.
-# Applied on startup. A missing output falls back to the system default.
+# The mixer switches during playback. A missing output falls back to the system default.
 # audio_device = default
 # none mixes without opening an audio device.
 # audio = default

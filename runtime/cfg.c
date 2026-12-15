@@ -131,7 +131,7 @@ static const CfgMeta metas[] = {
     {"OPERATION_MODE", "docked", "docked|handheld", RESTART},
     // Sound, Controls
     {"VOLUME", "100", "0..100", LIVE},
-    {"AUDIO_DEVICE", "default", NULL, RESTART},
+    {"AUDIO_DEVICE", "default", NULL, LIVE},
     {"MOTION", "1", "0|1", LIVE}, {"RUMBLE_STRENGTH", "130", "0..300", LIVE}, {"RUMBLE_CURVE", "0.6", "0.2..1.5", LIVE},
     {"GAMEPAD_ONLY", "0", "0|1", LIVE},
     {"RUMBLE_TRIGGERS", "0", "0|1", LIVE}, {"PAD_LAYOUT", "auto", "auto|nintendo|xbox", LIVE},
