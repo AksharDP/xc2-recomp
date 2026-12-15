@@ -2,8 +2,9 @@
 #include <SDL3/SDL.h>
 #include <stdatomic.h>
 static _Atomic int fail_resume, unplugged, no_outputs, open_attempts;
+static _Atomic int fail_named;
 static SDL_AudioStream *try_open(SDL_AudioDeviceID id, const SDL_AudioSpec *spec, SDL_AudioStreamCallback cb, void *user) {
-    int absent = atomic_load(&no_outputs);
+    int absent = atomic_load(&no_outputs) || (id != SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK && atomic_load(&fail_named));
     ++open_attempts;
     if (absent) return NULL;
     return SDL_OpenAudioDeviceStream(id, spec, cb, user);
@@ -88,6 +89,25 @@ int main(void) {
     assert(live.callback_nonzero > heard);
     for (int i = 0; i < 100; ++i) change(&live, i % 2 ? names[0] : "default");
     output_close(&live); // Join even with a request pending.
+    Mixer named = {.rate = 48000, .frame = 240};
+    selected = names[0];
+    fail_named = 1;
+    switched = failed = fallback = open_attempts = 0;
+    output_open(&named, named.rate);
+    assert(named.stream && fallback == 1);
+    wait_for(&open_attempts, 3); // Retry the same ID without reopening the working fallback.
+    assert(!switched && fallback == 1);
+    fail_named = 0;
+    wait_for(&switched, 1);
+    fail_resume = 1;
+    unplugged = 1;
+    wait_for(&failed, 1);
+    wait_for(&switched, 2); // Retry failed fallback while the device remains absent.
+    fail_resume = 1;
+    unplugged = 0;
+    wait_for(&failed, 2);
+    wait_for(&switched, 3); // Retry failed resume without another device change.
+    output_close(&named);
     Mixer cold = {.rate = 48000, .frame = 240};
     selected = "default";
     no_outputs = 1;

@@ -46,7 +46,7 @@ typedef struct Mixer {
     SDL_Thread *output_thread;
     SDL_Semaphore *output_wake;
     _Atomic(const char *) wanted;   // cfg strings remain valid until process exit
-    SDL_AudioDeviceID observed;   // first matching physical device, zero while absent
+    SDL_AudioDeviceID active_output;   // first matching ID of the published selection, zero for system default
     _Atomic int output_stop;
     unsigned output_version;
     int audio_initialized, rate;
@@ -179,7 +179,9 @@ int audio_output_names(char names[][AUDIO_OUTPUT_NAME]) {
     return used;
 }
 
-static SDL_AudioStream *open_stream(Mixer *m, const SDL_AudioSpec *spec, const char *wanted, int *unchanged) {
+static SDL_AudioStream *open_stream(Mixer *m, const SDL_AudioSpec *spec, const char *wanted,
+                                    SDL_AudioDeviceID *selection, int *unchanged) {
+    *selection = 0;
     if (strcmp(wanted, "default")) {
         int count = 0;
         SDL_AudioDeviceID *ids = SDL_GetAudioPlaybackDevices(&count);
@@ -189,16 +191,19 @@ static SDL_AudioStream *open_stream(Mixer *m, const SDL_AudioSpec *spec, const c
             const char *name = SDL_GetAudioDeviceName(ids[i]);
             if (!name || strcmp(name, wanted)) continue;
             if (!first) first = ids[i];
-            if (unchanged && first == m->observed) break;
+            if (unchanged && first == m->active_output) break;
             stream = SDL_OpenAudioDeviceStream(ids[i], spec, sdl_pull, m);
         }
         SDL_free(ids);
-        if (unchanged && first == m->observed) {
+        if (stream) {
+            *selection = first;
+            return stream;
+        }
+        // Retry failed named opens on the next poll without replacing a working default.
+        if (unchanged && (first == m->active_output || !m->active_output)) {
             *unchanged = 1;
             return NULL;
         }
-        m->observed = first;
-        if (stream) return stream;
         stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, spec, sdl_pull, m);
         if (stream) rt_log("audio: selected output unavailable, using system default");
         return stream;
@@ -213,13 +218,14 @@ static int SDLCALL output_worker(void *user) {
     for (;;) {
         // SDL follows the default automatically. A named device can reconnect with a new ID.
         int recovering = !atomic_load(&m->stream);
-        int watch = recovering || strcmp(atomic_load(&m->wanted), "default") != 0;
+        int watch = recovering || m->active_output || strcmp(atomic_load(&m->wanted), "default") != 0;
         bool requested = SDL_WaitSemaphoreTimeout(m->output_wake, watch ? 1000 : -1);
         while (SDL_TryWaitSemaphore(m->output_wake)) requested = true;
         if (atomic_load(&m->output_stop)) break;
         const char *wanted = atomic_load(&m->wanted);
         int unchanged = 0;
-        SDL_AudioStream *next = open_stream(m, &spec, wanted, requested || recovering ? NULL : &unchanged);
+        SDL_AudioDeviceID selection;
+        SDL_AudioStream *next = open_stream(m, &spec, wanted, &selection, requested || recovering ? NULL : &unchanged);
         if (unchanged) continue;
         if (!next || !SDL_ResumeAudioStreamDevice(next)) {
             if (!recovering) rt_log("audio: cannot switch output (%s), keeping current stream", SDL_GetError());
@@ -229,6 +235,7 @@ static int SDLCALL output_worker(void *user) {
         // Destruction waits for any in-flight pull. Publish only after that callback returns.
         SDL_AudioStream *old = atomic_exchange(&m->stream, NULL);
         if (old) SDL_DestroyAudioStream(old);
+        m->active_output = selection;
         atomic_store_explicit(&m->stream, next, memory_order_release);
         rt_log("audio: switched output");
     }
@@ -255,7 +262,8 @@ static void output_open(Mixer *m, int rate) {
     SDL_AudioSpec spec = {SDL_AUDIO_F32, 2, rate};
     m->output_version = cfg_version();
     m->wanted = cfg_value("XC2_AUDIO_DEVICE");
-    m->stream = open_stream(m, &spec, m->wanted, NULL);
+    SDL_AudioDeviceID selection;
+    m->stream = open_stream(m, &spec, m->wanted, &selection, NULL);
     if (!m->stream || !SDL_ResumeAudioStreamDevice(m->stream)) {
         rt_log("audio: no working output (%s), retrying in the background", SDL_GetError());
         if (m->stream) SDL_DestroyAudioStream(m->stream);
@@ -263,6 +271,7 @@ static void output_open(Mixer *m, int rate) {
         output_watch(m);
         return;
     }
+    m->active_output = selection;
     const char *name = SDL_GetAudioDeviceName(SDL_GetAudioStreamDevice(m->stream));
     rt_log("audio: SDL device '%s' opened, %d Hz stereo float, prefill %d ms", name ? name : "?", rate, m->prefill * 5);
     if (strcmp(m->wanted, "default")) output_watch(m);
