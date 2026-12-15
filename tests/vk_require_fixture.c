@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include "vk_require.h"
+#include "vk_subgroup.h"
 
 static uint32_t actual_api, selected_api;
 static int missing_extension = -1, missing_feature = -1, feature_queries, have_queue = 1;
@@ -176,6 +177,23 @@ static void check_loader_versions(void) {
 }
 
 int main(void) {
+    // Synthetic instruction streams isolate declaration-only modules from actual stage use.
+    VkShaderStageFlags partial = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+    uint32_t code[] = {0x07230203, 0x10300, 0, 8, 0, (2u << 16) | 17, 64,
+                       (5u << 16) | 339, 1, 2, 3, 4};
+    assert(vk_subgroup_stage_ok(partial, VK_SHADER_STAGE_VERTEX_BIT, code, 7));
+    assert(!vk_subgroup_stage_ok(partial, VK_SHADER_STAGE_VERTEX_BIT, code, 12));
+    assert(!vk_subgroup_stage_ok(partial, VK_SHADER_STAGE_GEOMETRY_BIT, code, 12));
+    assert(vk_subgroup_stage_ok(partial, VK_SHADER_STAGE_COMPUTE_BIT, code, 12));
+    code[7] = (4u << 16) | 71;
+    code[9] = 11;
+    code[10] = 41;
+    assert(!vk_subgroup_stage_ok(partial, VK_SHADER_STAGE_VERTEX_BIT, code, 11));
+    code[10] = 0; // Position
+    assert(vk_subgroup_stage_ok(partial, VK_SHADER_STAGE_VERTEX_BIT, code, 11));
+    assert(!vk_subgroup_stage_ok(partial, VK_SHADER_STAGE_VERTEX_BIT, code, 10));
+    code[7] = 0;
+    assert(!vk_subgroup_stage_ok(partial, VK_SHADER_STAGE_VERTEX_BIT, code, 12));
     check_loader_versions();
     for (int core = 0; core < 2; core++) {
         actual_api = core ? VK_API_VERSION_1_3 : VK_API_VERSION_1_2;
@@ -196,10 +214,8 @@ int main(void) {
         VkShaderStageFlags all = stages;
         stages = VK_SHADER_STAGE_COMPUTE_BIT;
         assert(!check(VK_API_VERSION_1_3).usable);
-        stages = all & ~VK_SHADER_STAGE_VERTEX_BIT;
-        expect_missing(check(VK_API_VERSION_1_3), "vertex subgroup support");
-        stages = all & ~VK_SHADER_STAGE_GEOMETRY_BIT;
-        expect_missing(check(VK_API_VERSION_1_3), "geometry subgroup support");
+        stages = partial;
+        assert(check(VK_API_VERSION_1_3).usable);
         stages = all & ~VK_SHADER_STAGE_FRAGMENT_BIT;
         expect_missing(check(VK_API_VERSION_1_3), "fragment subgroup support");
         stages = all & ~VK_SHADER_STAGE_COMPUTE_BIT;

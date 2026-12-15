@@ -110,6 +110,7 @@ void vk_caps_init(VkCtx *c) {
     int pin = core13 && f13.subgroupSizeControl && cfg_bool("XC2_VK_SUBGROUP_PIN") && p13.minSubgroupSize <= want &&
               want <= p13.maxSubgroupSize;
     vk_caps.sg_size = want;
+    vk_caps.sg_supported_stages = sg.supportedStages;
     vk_caps.sg_pin_stages = pin ? p13.requiredSubgroupSizeStages : 0;
     static const VkShaderStageFlags stage[4] = {VK_SHADER_STAGE_VERTEX_BIT, VK_SHADER_STAGE_FRAGMENT_BIT,
                                                 VK_SHADER_STAGE_COMPUTE_BIT, VK_SHADER_STAGE_GEOMETRY_BIT};

@@ -4,7 +4,7 @@
 //
 // Required: Vulkan 1.2 with rendering/synchronization/dynamic-state extensions, or Vulkan 1.3 core;
 // the extensions in vk_require_ext; the features vk_require_features_missing lists; subgroup ballot, shuffle and vote
-// in vertex, geometry, fragment and compute shaders;
+// in fragment and compute shaders (vertex and geometry uses are checked per module);
 // a queue family with graphics and compute. Presenting to the game's window is checked by the game alone.
 // VK_EXT_external_memory_host is optional: with it the CPU-visible pools are imported guest memory, without it they are
 // host-visible copies kept in step with guest memory (shadow storage, runtime/vk_memory.c), as on Linux.
@@ -214,12 +214,10 @@ static inline void vk_require_check_api(const VkRequireProcs *p, VkPhysicalDevic
         };
         for (size_t i = 0; i < sizeof required / sizeof *required; i++)
             if (!(subgroup.supportedOperations & required[i].bit)) vk_require_note(r, required[i].name);
-        // The translator can emit subgroup instructions in each pipeline stage
-        // used by vk_pipeline.c. Operation flags alone can cover compute only.
+        // Some drivers expose only fragment and compute subgroups. make_module checks
+        // translated vertex and geometry code before using it on those devices.
         const struct { VkShaderStageFlagBits bit; const char *name; } stages[] = {
             {VK_SHADER_STAGE_COMPUTE_BIT, "compute subgroup support"},
-            {VK_SHADER_STAGE_VERTEX_BIT, "vertex subgroup support"},
-            {VK_SHADER_STAGE_GEOMETRY_BIT, "geometry subgroup support"},
             {VK_SHADER_STAGE_FRAGMENT_BIT, "fragment subgroup support"},
         };
         for (size_t i = 0; i < sizeof stages / sizeof stages[0]; i++)
