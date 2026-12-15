@@ -92,17 +92,22 @@ static uint64_t pool_gen = 1;
 #define POOL_CHUNKS (RT_ADDRESS_LIMIT >> POOL_CHUNK_SHIFT)
 static uint32_t pool_chunk_gen[POOL_CHUNKS];   // bumped under pool_lock (exclusive), read atomically
 
+// GPU-only pools start at RT_ADDRESS_LIMIT. Their resolves share the last generation
+// with the top CPU chunk, so invalidation must map both range endpoints the same way.
+static uint64_t pool_chunk_index(uint64_t addr) {
+    uint64_t c = addr >> POOL_CHUNK_SHIFT;
+    return c < POOL_CHUNKS ? c : POOL_CHUNKS - 1;
+}
+
 static void pool_gen_bump_range(uint64_t lo, uint64_t hi) {
     __atomic_add_fetch(&pool_gen, 1, __ATOMIC_RELEASE);
     if (hi <= lo) return;
-    uint64_t c0 = lo >> POOL_CHUNK_SHIFT, c1 = (hi - 1) >> POOL_CHUNK_SHIFT;
-    if (c1 >= POOL_CHUNKS) c1 = POOL_CHUNKS - 1;
+    uint64_t c0 = pool_chunk_index(lo), c1 = pool_chunk_index(hi - 1);
     for (uint64_t c = c0; c <= c1; c++) __atomic_add_fetch(&pool_chunk_gen[c], 1, __ATOMIC_RELEASE);
 }
 
 static uint32_t pool_chunk_of(uint64_t addr) {
-    uint64_t c = addr >> POOL_CHUNK_SHIFT;
-    return __atomic_load_n(&pool_chunk_gen[c < POOL_CHUNKS ? c : POOL_CHUNKS - 1], __ATOMIC_ACQUIRE);
+    return __atomic_load_n(&pool_chunk_gen[pool_chunk_index(addr)], __ATOMIC_ACQUIRE);
 }
 // Bumped when a buffer use may get another buffer for the same span (a mirror created, refused or forgotten) and at
 // every submission's start (mirror syncs are per submission). vk_mem_gen: both together.
