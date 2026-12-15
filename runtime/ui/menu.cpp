@@ -698,6 +698,11 @@ static void rows_fsr(void) {
     if (opt_toggle("XC2_FSR3", UI_MENU_FSR3, UI_MENU_FSR3_DESC, false, on ? note : NULL) &&
         cfg_bool("XC2_FSR3") && !cfg_from_env("XC2_DLSS"))
         cfg_set("XC2_DLSS", "0");
+    if (on || cfg_bool("XC2_RTAO") || cfg_bool("XC2_RT_REFLECTIONS") || cfg_bool("XC2_RT_GI")) {
+        opt_toggle("XC2_RTAO", UI_MENU_RTAO, UI_MENU_RTAO_DESC);
+        opt_toggle("XC2_RT_REFLECTIONS", UI_MENU_RT_REFLECTIONS, UI_MENU_RT_REFLECTIONS_DESC);
+        opt_toggle("XC2_RT_GI", UI_MENU_RT_GI, UI_MENU_RT_GI_DESC);
+    }
     if (vk_fsr3_version4()) {
         static const UiTextId names[] = {UI_MENU_FSR_VERSION_AUTO, UI_MENU_FSR_VERSION_4, UI_MENU_FSR_VERSION_3};
         opt_choice("XC2_FSR_VERSION", UI_MENU_FSR_VERSION, names, 3, UI_MENU_FSR_VERSION_DESC);
@@ -1000,7 +1005,9 @@ static void tab_advanced(float scale) {
                                    UI_MENU_MEMORY_VERIFY};
     opt_choice("XC2_MEMORY", UI_MENU_MEMORY, mem, 4, UI_MENU_MEMORY_DESC);
     opt_toggle("XC2_TEX_ALIAS", UI_MENU_TEX_ALIAS, UI_MENU_TEX_ALIAS_DESC);
+    opt_block_mib("XC2_TEX_BLOCK_MIB", UI_MENU_TEX_BLOCK, UI_MENU_TEX_BLOCK_DESC);
     opt_toggle("XC2_LOW_TEXTURE_CACHE", UI_MENU_LOW_TEXTURE_CACHE, UI_MENU_LOW_TEXTURE_CACHE_DESC);
+    opt_block_mib("XC2_VMA_BLOCK_MIB", UI_MENU_VMA_BLOCK, UI_MENU_VMA_BLOCK_DESC);
 
     opt_group(UI_MENU_GROUP_FIXES);
     opt_toggle("XC2_LOD_GUARD", UI_MENU_LOD_GUARD, UI_MENU_LOD_GUARD_DESC);

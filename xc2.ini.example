@@ -18,6 +18,10 @@
 # jiggle_guard = 1
 
 [performance]
+# Preferred Vulkan allocation block size on heaps larger than 1 GiB. Restart to apply.
+# 0 keeps the profile default (16 MiB on compact, allocator default otherwise).
+# 1..1024 MiB overrides it. Smaller blocks can reduce unused space but increase allocation frequency.
+# vma_block_mib = 0
 # The keys of this section and of [diagnostics] are for testing and troubleshooting, and take effect at the next start.
 # The Advanced tab of the settings menu (F1) shows all of them except freeze_idle, zstd_native and zstd_check.
 
@@ -84,6 +88,18 @@
 # tex_alias = 1
 # Trim released textures backed by CPU memory toward 64 MiB. Reusing evicted textures requires reuploading them.
 # low_texture_cache = 0
+# Optional target for released CPU-backed textures in MiB (1..65536). Zero keeps the profile's policy.
+# A positive target overrides low_texture_cache. Restart after changing either setting below.
+# tex_released_mib = 0
+# Above this percentage of the device-local memory budget, retire up to 32 older reloadable
+# textures every eight submissions. Try 90 on memory-constrained GPUs. Zero disables this check.
+# Drivers without budget reporting use allocator block sizes against local heap capacity.
+# tex_vram_pressure = 0
+# Optional texture-only Vulkan pool. Restart to apply. 0 keeps the shared allocator.
+# 1..1024 MiB per block. Try 64 to separate small textures from long-lived buffers.
+# Images at least a quarter block in size get their own allocations. Very small
+# blocks can increase allocation counts. The pool can retain one empty block until shutdown.
+# tex_block_mib = 0
 # Submissions a 2 MiB guest-memory region must go without writes before the runtime marks it read-only, so the
 # write-watch queries skip it until it is written again; 0 turns this off. On an Iris Xe at 720p, one scene, 0 raised
 # the 1 % low from about 20 to 25 fps at the same average. Read at launch.
@@ -208,6 +224,18 @@
 # remove amd_fidelityfx_loader_vk.dll: with no loader next to the game, the shim it installs as amd_fidelityfx_vk.dll is
 # used.
 # fsr3 = 0
+# Experimental ray tracing. Each option requires fsr3 = 1 and a Vulkan ray query GPU.
+# Restart after changing. Traces against visible depth only. May miss thin objects, shimmer at edges
+# or reduce frame rate. Unsupported devices keep the normal picture.
+# With FSR and any effect enabled, automatic selection prefers a GPU with ray queries, including
+# compatible NVIDIA RTX and AMD Radeon devices. Set gpu_index to keep a specific adapter.
+# In-engine event close-ups soften contact shading and glare, and take more diffuse samples.
+# Pre-rendered movies are excluded. Regular field dialogue may use the gameplay lighting.
+# rtao = 0
+# Reflections use approximate surface reflectivity. Off-screen objects are missing.
+# rt_reflections = 0
+# One diffuse bounce from the visible, tone-mapped scene colour.
+# rt_gi = 0
 # Which upscaler to ask AMD's library for: auto (the newest the GPU and driver support: FSR Upscaling 4.x on Radeon RX
 # 6000 and newer with a recent driver, FSR 3.1 elsewhere), 4 or 3 to pin one. Without that library (Linux) it changes
 # nothing: FSR 3.1 runs. Changes take effect at once.

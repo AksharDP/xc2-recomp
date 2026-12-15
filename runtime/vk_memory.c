@@ -3738,6 +3738,9 @@ void vk_mem_shutdown(void) {
     for (UgArena *a = ug_free, *next; a; a = next) next = a->next, vmaDestroyBuffer(c->vma, a->buf, a->alloc), free(a);
     ug_free = NULL, ug_nfree = 0, ug_bytes = 0;
     if (stg_pool) vmaDestroyPool(c->vma, stg_pool);   // after retire: no staging buffer is left in it
+    // vk_texture_shutdown queues VMA images. Only collect_locked above frees their allocations.
+    if (c->texture_pool) vmaDestroyPool(c->vma, c->texture_pool);
+    c->texture_pool = NULL;
     stg_pool = NULL;
     stg_pool_tried = 0;
     plat_rmutex_unlock(&cmd_lock);
