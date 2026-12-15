@@ -2659,19 +2659,33 @@ typedef struct {
 typedef struct { int valid, has_fs; MemoKey k; const GfxShader *vs, *fs; } SmEnt;
 static struct { int on; SmEnt e[SM_N]; } SM = {-1};
 
-static void memo_key(const VkExec *ex, uint32_t gen, MemoKey *k, const uint64_t ptok_tex[2][32],
-                     const uint64_t ptok_img[2][32]) {
+// Snapshot before shader_for so a racing registration cannot hide a changed token.
+// Keep these same masks for validation. A first lookup may learn a narrower mask,
+// but an unknown stage conservatively captures every slot until the next fill.
+static void memo_tokens(const VkExec *ex, MemoKey *k) {
+    const int stages[2] = {NVN_STAGE_VS, NVN_STAGE_FS};
+    for (int s = 0; s < 2; s++) {
+        int st = stages[s];
+        SlotMask m = slot_mask_of(ex->prog->serial, st);
+        k->tmask[s] = m.m | m.texs;
+        k->imask[s] = m.m | m.imgs;
+        for (uint32_t bits = k->tmask[s]; bits; bits &= bits - 1) {
+            int i = __builtin_ctz(bits);
+            k->ttok[s][i] = token_of(ex->tex[st][i]);
+        }
+        for (uint32_t bits = k->imask[s]; bits; bits &= bits - 1) {
+            int i = __builtin_ctz(bits);
+            k->itok[s][i] = token_of(ex->img[st][i]);
+        }
+    }
+}
+
+static void memo_key(const VkExec *ex, uint32_t gen, MemoKey *k) {
     k->prog = ex->prog, k->serial = ex->prog->serial, k->gen = gen, k->tex_serial = ex->tex_serial;
     memcpy(k->tex[0], ex->tex[NVN_STAGE_VS], sizeof k->tex[0]), memcpy(k->tex[1], ex->tex[NVN_STAGE_FS], sizeof k->tex[1]);
     memcpy(k->img[0], ex->img[NVN_STAGE_VS], sizeof k->img[0]), memcpy(k->img[1], ex->img[NVN_STAGE_FS], sizeof k->img[1]);
     memcpy(&k->pipe, &ex->pipe, sizeof k->pipe);
     k->alpha_ref = alpha_test_func(ex) ? ex->alpha_ref : 0.0f;
-    memcpy(k->ttok, ptok_tex, sizeof k->ttok), memcpy(k->itok, ptok_img, sizeof k->itok);
-    const int stages[2] = {NVN_STAGE_VS, NVN_STAGE_FS};
-    for (int s = 0; s < 2; s++) {
-        SlotMask m = slot_mask_of(ex->prog->serial, stages[s]);
-        k->tmask[s] = m.m | m.texs, k->imask[s] = m.m | m.imgs;
-    }
 }
 
 // A shader compiled for another alpha reference is not reused: OP_ALPHA_REF changes no other part of the key.
@@ -2799,17 +2813,11 @@ static int prepare_draw_once(VkExec *ex, int prim, int32_t count, int restart) {
         }
     } else {
         sm->valid = 0;
-        uint64_t ptok_tex[2][32] = {0}, ptok_img[2][32] = {0};
-        if (memo) {   // pre-tokens, read before shader_for's lookups (a registration racing them is ordered after)
-            const int stages[2] = {NVN_STAGE_VS, NVN_STAGE_FS};
-            for (int s = 0; s < 2; s++)
-                for (int i = 0; i < 32; i++)
-                    ptok_tex[s][i] = token_of(ex->tex[stages[s]][i]), ptok_img[s][i] = token_of(ex->img[stages[s]][i]);
-        }
+        if (memo) memo_tokens(ex, &sm->k);
         vs = shader_for(ex, NVN_STAGE_VS, &has_vs, &vs_wait, 0);
         fs = shader_for(ex, NVN_STAGE_FS, &has_fs, &fs_wait, 0);
         if (memo && vs && !vs_wait && !fs_wait && (!has_fs || fs))
-            memo_key(ex, gen, &sm->k, ptok_tex, ptok_img), sm->vs = vs, sm->fs = fs, sm->has_fs = has_fs, sm->valid = 1;
+            memo_key(ex, gen, &sm->k), sm->vs = vs, sm->fs = fs, sm->has_fs = has_fs, sm->valid = 1;
     }
     if (!has_vs) return warn_once(W_NO_VS, "a draw with a program that has no vertex stage is skipped"), 0;
     // XC2's depth of field (programs with vertex, geometry and fragment stages) draws one point per 20x20-pixel cell,
