@@ -667,6 +667,8 @@ static void tab_sound(float scale) {
     const char *values[AUDIO_OUTPUT_MAX+1] = {"default"};
     const char *names[AUDIO_OUTPUT_MAX+1] = {menu_text(UI_MENU_SYSTEM_OUTPUT)};
     for (int i = 0; i < output_count; ++i) values[i+1] = names[i+1] = outputs[i];
+    static const UiTextId speakers[] = {UI_MENU_AUTO, UI_MENU_STEREO, UI_MENU_SURROUND};
+    opt_choice("XC2_AUDIO_CHANNELS", UI_MENU_SPEAKERS, speakers, 3, UI_MENU_SPEAKERS_DESC);
     opt_choice_list("XC2_AUDIO_DEVICE", UI_MENU_AUDIO_DEVICE, values, names, output_count+1, UI_MENU_AUDIO_DEVICE_DESC);
     opt_end();
 }
