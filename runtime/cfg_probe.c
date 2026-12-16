@@ -36,10 +36,15 @@ int probe_cfg(void) {
         "lang =\r\n"
         "trace = a\r\n"
         "trace = b\r\n"
+        "perf_census = 0\r\n"
         "no_such_setting = 1\r\n"
         "no equals sign\r\n"
         "last = no newline at the end";
     plat_setenv("XC2_LOCALE", NULL);
+    plat_setenv("XC2_PERF_CENSUS", NULL);
+    plat_setenv("XCX_PERF_CENSUS", NULL);
+    plat_setenv("XC2_TRACE", NULL);
+    plat_setenv("XCX_TRACE", NULL);
     plat_setenv("XC2_FPS60", NULL);
     CHECK(plat_file_write(path, ini, sizeof ini - 1), "write the probe ini");
     CHECK(cfg_load(path) == 1, "load the probe ini");
@@ -51,6 +56,7 @@ int probe_cfg(void) {
     CHECK(EQ(cfg_get("XC2_UPSCALER"), "fsr"), "an XC2_ line in the file beats a later XCX_ line");
     CHECK(cfg_get("XC2_LANG") == NULL, "empty value is unset");
     CHECK(EQ(cfg_get("XC2_TRACE"), "b"), "later line wins");
+    CHECK(!cfg_bool("XC2_PERF_CENSUS"), "disable the performance log's dirty census");
     CHECK(cfg_get("XC2_CLOTH_REALTIME") == NULL, "absent key is NULL");
     CHECK(cfg_get("XC2_comment") == NULL, "comment is not a key");
     CHECK(EQ(cfg_get("XC2_NO_SUCH_SETTING"), "1"), "unknown key is still readable");
@@ -83,6 +89,7 @@ int probe_cfg(void) {
     }
     CHECK(plat_file_write(path, compact, sizeof compact - 1) && cfg_load(path), "load compact profile");
     CHECK(cfg_compact() && EQ(cfg_device_profile(), "compact"), "compact selected");
+    CHECK(cfg_bool("XC2_PERF_CENSUS"), "dirty census defaults on");
     CHECK(cfg_bool("XC2_ASTC_BAND"), "compact splits large ASTC uploads");
     plat_setenv("XC2_ASTC_BAND", "0");
     CHECK(!cfg_bool("XC2_ASTC_BAND"), "explicit ASTC choice overrides compact");

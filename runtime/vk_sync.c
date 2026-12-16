@@ -305,6 +305,21 @@ static VkCommandBuffer prologue(VkCtx *c, uint64_t fence) {
     return cb;
 }
 
+// sub_lock held. Starting the recorder first queues the begin, marker and timestamp commands
+// in that order. By default all three still run on the submitting thread before recording.
+static void start_part(VkCommandBuffer cb, uint64_t fence) {
+    static int mode = -1;
+    if (mode < 0) {
+        mode = rt_knob("REC_BEGIN", "0");
+        if (mode) rt_log("vk_rec: queue the begin of recorded parts (XC2_REC_BEGIN=%d)", mode);
+    }
+    int early = RT_KNOB_ON(mode);
+    if (early) rec_begin(cb);
+    rec_begin_cb(cb, fence);
+    ts_begin(cb);
+    if (!early) rec_begin(cb);
+}
+
 VkCommandBuffer vk_sync_split(void) {
     VkCtx *c = vk_ctx();
     VkCommandBuffer cb = slots[cur_slot].cb;
@@ -316,12 +331,7 @@ VkCommandBuffer vk_sync_split(void) {
     rec_submit(c->gfx_queue, pro, cb, VK_NULL_HANDLE, cur_fence, owned);
     vk_mem_note_submit(cur_fence);   // objects destroyed from here on may be in use by the part just submitted
     CmdSlot *s = take_slot(c, cur_fence);   // the submitted part keeps its slot until the value is reached
-    VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-                                   .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
-    vkBeginCommandBuffer(s->cb, &bi);
-    vk_crumb(s->cb, VK_CRUMB_SUBMIT, cur_fence);
-    ts_begin(s->cb);
-    rec_begin(s->cb);
+    start_part(s->cb, cur_fence);
     return s->cb;
 }
 
@@ -344,13 +354,8 @@ uint64_t vk_sync_submit(const uint64_t *handles, int n) {
     uint64_t fence = __atomic_load_n(&issued, __ATOMIC_ACQUIRE) + 1;
     cur_fence = fence;
     CmdSlot *s = take_slot(c, fence);
-    VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-                                   .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     uint64_t t0 = perf_begin();
-    vkBeginCommandBuffer(s->cb, &bi);
-    vk_crumb(s->cb, VK_CRUMB_SUBMIT, fence);
-    ts_begin(s->cb);
-    rec_begin(s->cb);
+    start_part(s->cb, fence);
     int recorded = vk_exec_record(s->cb, handles, n, fence);
     s = &slots[cur_slot];   // the last part (vk_sync_split)
     if (recorded) ts_end(s->cb, fence);

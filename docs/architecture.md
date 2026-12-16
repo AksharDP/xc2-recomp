@@ -123,7 +123,11 @@ Every guest thread is a host thread. XCX assumes Horizon's scheduler: three appl
   (`shaders/smaa.glsl`, iryoku's reference at preset high) in three compute passes, luma edges, blending weights from
   its area and search textures (`smaa_textures.h`, made by `tools/smaa_textures.py`) and the neighbourhood blend. The
   SMAA passes write no edge and no weight outside the drawn rectangle, so a dynamic-resolution frame does not blend
-  across its border. For supersampling, `output_res` above `window_size` already scales down at the present.
+  across its border. For supersampling, `render_scale` presets 125, 150 and 200 enlarge the composition frame
+  before the application pool is sized. The scene share stays at 100% so it fits its targets. The game draws
+  the HUD at the same aspect ratio and the present scales the whole frame to the window. A 1280×720 output
+  at 200% gives 2560×1440 and adds 698 MiB to the pool. A 1920×1080 output at 200% reaches the 3040×1710
+  limit. A window as large as the resulting frame or larger gets no downsampling.
   With `XC2_FSR3`, `vk_fsr3.c` runs AMD FSR (3.1.6, or FSR Upscaling 4.1.2 on Radeon RX 6000 and
   newer with a recent driver) through the AMD FSR SDK 2.4 loader on the game's own jitter, depth and motion: the raw scene
   goes through bloom and the tone map at the render scale, and FSR takes the tone-mapped picture to the output size in

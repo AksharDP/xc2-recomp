@@ -20,20 +20,23 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang binutils
-      - name: Prepare the release's pinned Vulkan and VMA headers
+      - name: Prepare the release's pinned Vulkan, VMA and SDL headers
         run: |
           python - <<'PY'
           import os
           import sys
           from pathlib import Path
           sys.path.insert(0, 'tools')
-          from make_release import unpack
+          from make_release import SDL_VERSION, unpack
+          sdl = unpack('sdl3-devel') / f'SDL3-{SDL_VERSION}/x86_64-w64-mingw32/include'
+          assert (sdl / 'SDL3/SDL_clipboard.h').is_file()
           vma = unpack('vma') / 'ucrt64/include/vma'
           vulkan = unpack('vulkan-headers') / 'ucrt64/include'
           assert (vma / 'vk_mem_alloc.h').is_file()
           assert (vulkan / 'vulkan/vulkan.h').is_file()
           with Path(os.environ['GITHUB_ENV']).open('a', encoding='utf-8') as out:
               out.write(f'VMA_INCLUDE_DIR={vma}\nVULKAN_INCLUDE_DIR={vulkan}\n')
+              out.write(f'SDL_INCLUDE_DIR={sdl}\n')
           PY
       - name: Check texture allocation recovery without a GPU
         run: |
@@ -45,11 +48,30 @@ jobs:
           CC: clang
           XC2_TEST_REQUIRE_DEPS: "1"
         run: python tests/shadow_capture_lifetime_test.py
+      - name: Check performance trace census selection
+        run: |
+          clang -Iruntime -I"$VMA_INCLUDE_DIR" -I"$VULKAN_INCLUDE_DIR" -O1 -ffunction-sections -fdata-sections \
+            -Wl,--gc-sections tests/perf_census.c -lm -o "$RUNNER_TEMP/perf-census"
+          timeout 15 "$RUNNER_TEMP/perf-census"
+      - name: Check guest heap backing and commit retries
+        run: |
+          for test in heap_demand commit_pressure; do
+            clang -O1 -Iruntime -I"$SDL_INCLUDE_DIR" -ffunction-sections -fdata-sections -Wl,--gc-sections \
+              "tests/$test.c" runtime/platform/linux.c -pthread -ldl -lm -o "$RUNNER_TEMP/$test"
+            timeout 15 "$RUNNER_TEMP/$test"
+          done
+      - name: Check normal and deferred pipeline cache writes
+        run: |
+          clang -Wall -Wextra -Werror tests/pipe_autosave.c -o "$RUNNER_TEMP/pipe-autosave"
+          "$RUNNER_TEMP/pipe-autosave"
       - name: Check the released texture budget and eviction limits
         run: |
           clang -Iruntime -I"$VMA_INCLUDE_DIR" -I"$VULKAN_INCLUDE_DIR" -O1 -ffunction-sections -fdata-sections \
             -Wl,--gc-sections tests/texture_budget.c -lm -o "$RUNNER_TEMP/texture-budget"
           timeout 15 "$RUNNER_TEMP/texture-budget"
+          clang -Iruntime -I"$VMA_INCLUDE_DIR" -I"$VULKAN_INCLUDE_DIR" -O1 -ffunction-sections -fdata-sections \
+            -Wl,--gc-sections tests/texture_slots.c -lm -o "$RUNNER_TEMP/texture-slots"
+          timeout 15 "$RUNNER_TEMP/texture-slots"
           clang -Iruntime -I"$VMA_INCLUDE_DIR" -I"$VULKAN_INCLUDE_DIR" -O1 -ffunction-sections -fdata-sections \
             -Wl,--gc-sections tests/texture_pressure.c -lm -o "$RUNNER_TEMP/texture-pressure"
           timeout 15 "$RUNNER_TEMP/texture-pressure"

@@ -20,6 +20,17 @@ static bool resume_stream(SDL_AudioStream *stream) {
     return !atomic_exchange(&fail_resume, 0) && SDL_ResumeAudioStreamDevice(stream);
 }
 #define SDL_ResumeAudioStreamDevice resume_stream
+static int reported_channels;
+static _Atomic int format_queries;
+static SDL_AudioDeviceID queried;
+static bool test_format(SDL_AudioDeviceID id, SDL_AudioSpec *spec, int *frames) {
+    (void)frames;
+    ++format_queries;
+    queried = id;
+    spec->channels = reported_channels;
+    return reported_channels > 0;
+}
+#define SDL_GetAudioDeviceFormat test_format
 #include "../runtime/audio_mixer.c"
 #include <assert.h>
 
@@ -27,7 +38,12 @@ static const char *selected = "default";
 static unsigned version;
 static _Atomic int fallback, switched, failed;
 unsigned cfg_version(void) { return version; }
-const char *cfg_value(const char *name) { assert(!strcmp(name, "XC2_AUDIO_DEVICE")); return selected; }
+static const char *layout = "stereo";
+const char *cfg_value(const char *name) {
+    if (!strcmp(name, "XC2_AUDIO_CHANNELS")) return layout;
+    assert(!strcmp(name, "XC2_AUDIO_DEVICE"));
+    return selected;
+}
 static int disabled;
 const char *cfg_get(const char *name) { return disabled && !strcmp(name, "XC2_AUDIO") ? "none" : NULL; }
 void rt_log(const char *fmt, ...) {
@@ -39,7 +55,8 @@ void rt_log(const char *fmt, ...) {
 static void change(Mixer *m, const char *name) {
     selected = name;
     ++version;
-    float samples[480] = {0.5f};
+    float samples[240 * 6] = {0};
+    samples[m->channels - 1] = 0.5f;
     output_push(m, samples, 240);
 }
 
@@ -48,8 +65,81 @@ static void wait_for(_Atomic int *count, int value) {
     assert(atomic_load(count) == value);
 }
 
-int main(void) {
+static void speakers(void) {
+    layout = "5.1";
+    disabled = 1;
+    assert(detect_channels() == 2 && !SDL_WasInit(SDL_INIT_AUDIO));
+    disabled = 0;
+    assert(detect_channels() == 6);
+    layout = "auto";
+    for (reported_channels = 0; reported_channels <= 8; ++reported_channels) {
+        assert(detect_channels() == (reported_channels >= 6 ? 6 : 2));
+        assert(queried == SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK && !SDL_WasInit(SDL_INIT_AUDIO));
+    }
+    assert(SDL_InitSubSystem(SDL_INIT_AUDIO));
+    char names[AUDIO_OUTPUT_MAX][AUDIO_OUTPUT_NAME];
+    assert(audio_output_names(names) > 0);
+    selected = names[0];
+    assert(detect_channels() == 6 && queried != SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK);
+    selected = "__missing_device__";
+    assert(detect_channels() == 6 && queried == SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK);
+    selected = "default";
+    SDL_QuitSubSystem(SDL_INIT_AUDIO);
+    layout = "stereo";
+
+    AudrenSinkIn sink = {.input_count = 6};
+    float tones[6][6] = {0}, out[42], stereo[12];
+    const float *ch[6];
+    for (int c = 0; c < 6; c++) {
+        tones[c][c] = 1;
+        ch[c] = tones[c];
+    }
+    mix_speakers(&sink, ch, 0.5f, out, 6, 6);
+    for (int i = 0; i < 36; ++i) assert(out[i] == (i % 7 ? 0 : 0.5f));
+    mix_speakers(&sink, ch, 1, stereo, 6, 2);
+    const float expected[] = {1,0, 0,1, .7071f,.7071f, .251f,.251f, .7071f,0, 0,.7071f};
+    assert(!memcmp(stereo, expected, sizeof expected));
+
+    Mixer m = {.channels = 6, .audio_initialized = 1, .playing = 1, .frame = 6, .ready = 1};
+    m.ring = calloc(RING_FRAMES * 6, sizeof(float));
+    assert(m.ring);
+    m.rd = m.wr = RING_FRAMES - 2;
+    m.stream = (SDL_AudioStream *)&m; // Only used as a non-null flag by output_push.
+    output_push(&m, out, 6);
+    memset(out, 0xff, sizeof out);
+    ring_pull(&m, out, 7);
+    assert(m.callback_nonzero == 6 && m.missing_frames == 1 && !m.ready);
+    for (int i = 0; i < 42; ++i) assert(out[i] == (i < 36 && !(i % 7) ? 0.5f : 0));
+    free(m.ring);
+    sink.input_count = 2;
+    mix_speakers(&sink, ch, 2, out, 6, 6);
+    for (int i = 0; i < 36; ++i) assert(out[i] == (i == 0 || i == 7));
+}
+
+static int SDLCALL query_layout(void *unused) {
+    (void)unused;
+    for (int i = 0; i < 1000; ++i) assert(audio_output_channels() == 6);
+    return 0;
+}
+
+int main(int argc, char **argv) {
     assert(SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "dummy", SDL_HINT_OVERRIDE));
+    speakers();
+    if (argc == 2) layout = argv[1];
+    reported_channels = 8;
+    format_queries = 0;
+    audio_select_speakers();
+    if (!strcmp(layout, "auto")) {
+        assert(format_queries == 1);
+        reported_channels = 2;
+        SDL_Thread *readers[8];
+        for (int i = 0; i < 8; ++i) {
+            readers[i] = SDL_CreateThread(query_layout, "speaker-query", NULL);
+            assert(readers[i]);
+        }
+        for (int i = 0; i < 8; ++i) SDL_WaitThread(readers[i], NULL);
+        assert(format_queries == 1 && !SDL_WasInit(SDL_INIT_AUDIO));
+    } else assert(!format_queries);
     char names[AUDIO_OUTPUT_MAX][AUDIO_OUTPUT_NAME];
     assert(!audio_output_names(names));
     for (int i = 0; i < 3; ++i) {
@@ -58,6 +148,9 @@ int main(void) {
         if (i == 2) selected = "__missing_device__";
         output_open(&m, 48000);
         assert(m.stream && fallback == (i == 2));
+        SDL_AudioSpec input;
+        assert(SDL_GetAudioStreamFormat(m.stream, &input, NULL));
+        assert(input.channels == (argc == 2 ? 6 : 2));
         if (!i) assert(audio_output_names(names) > 0);
         output_close(&m);
     }
@@ -75,6 +168,9 @@ int main(void) {
     assert(fallback == 2);
     unplugged = 0;
     wait_for(&switched, 3);
+    SDL_AudioSpec reopened;
+    assert(SDL_GetAudioStreamFormat(live.stream, &reopened, NULL));
+    assert(reopened.channels == (argc == 2 ? 6 : 2));
     SDL_AudioStream *working = live.stream;
     fail_resume = 1;
     change(&live, "default");

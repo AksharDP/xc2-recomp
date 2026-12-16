@@ -11,6 +11,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "audio_output.h"
 #include "host.h"
 #include "platform/platform.h"
 
@@ -242,7 +243,7 @@ static void ov_set_volume(Cpu *c) {
     plat_mutex_unlock(&lock);
 }
 
-// ---- the output device as the game sees it: one stereo TV output that never changes
+// ---- the output device as the game sees it: one TV output with a fixed speaker layout
 #define DEVICE_NAME "AudioTvOutput"
 // Result GetActiveAudioDeviceName(AudioDeviceName *out): 256 bytes
 static void ov_device_name(Cpu *c) {
@@ -250,7 +251,7 @@ static void ov_device_name(Cpu *c) {
     if (out) memset(out, 0, 256), memcpy(out, DEVICE_NAME, sizeof DEVICE_NAME);
     ret_x(c, 0);
 }
-static void ov_device_channels(Cpu *c) { ret_x(c, 2); }
+static void ov_device_channels(Cpu *c) { ret_x(c, audio_output_channels()); }
 // Result AcquireAudioDeviceNotificationForOutput(os::SystemEvent *): an event that never fires
 static void ov_device_notification(Cpu *c) {
     kern_bind_system_event(c, arg_x(c, 0), 1);

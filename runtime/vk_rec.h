@@ -1,7 +1,7 @@
 // The recorder thread (vk_rec.c): the Vulkan calls the replay makes into its command buffer are made by a thread of
-// their own. vk_sync.c brackets each part of a submission with rec_begin (after vkBeginCommandBuffer) and rec_end
-// (before vkEndCommandBuffer). In between, every vkCmd* on that command buffer copies its arguments into a packet of a
-// ring, in call order, and the recorder makes the real call in that order; calls into any other command buffer (uploads,
+// their own. vk_sync.c brackets each part of a submission with rec_begin and rec_end. XC2_REC_BEGIN=1
+// includes the begin and its marker in the ring. Each vkCmd* on that command buffer copies its arguments into a
+// packet in call order, and the recorder makes the real call in that order; calls into any other command buffer (uploads,
 // the window, probes) are made at once. A call the ring has no packet for (a structure with a pNext chain) waits for
 // the recorder to empty the ring and is then made at once on the calling thread. rec_end returns once the recorder made
 // every call. vk_sync.c ends a part through rec_end_cb: the recorder makes the last calls into a part it recorded,
@@ -17,6 +17,7 @@
 #pragma once
 
 void rec_begin(VkCommandBuffer cb);   // the submitting thread, sub_lock held
+void rec_begin_cb(VkCommandBuffer cb, uint64_t fence);   // begin and mark a replay part, queued if owned
 void rec_end(void);                   // waits for the recorder; no-op when rec_begin did not start it
 // The end of part cb: the breadcrumb crumb (0: none, vk_crumbs.c), then vkEndCommandBuffer, both made by the recorder
 // when it records cb, and the wait for it (1); otherwise rec_end and the breadcrumb, and the caller ends cb (0).

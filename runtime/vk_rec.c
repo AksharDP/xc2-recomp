@@ -44,7 +44,7 @@ enum {
     R_SetRasterizerDiscardEnable, R_SetScissorWithCount, R_SetStencilCompareMask, R_SetStencilOp, R_SetStencilReference,
     R_SetStencilTestEnable, R_SetStencilWriteMask, R_SetViewportWithCount, R_WriteTimestamp, R_WriteTimestamp2,
     R_PushTpl, R_UpdateTpl, R_Push, R_VertexInput, R_Bool, R_PolygonMode, R_BlendEnable, R_BlendEquation, R_WriteMask, R_XfbBind,
-    R_XfbMark, R_EndCb,
+    R_XfbMark, R_BeginCb, R_EndCb,
 };
 
 static uint64_t now_ns(void) { return plat_now_ns(); }
@@ -176,6 +176,24 @@ void rec_begin(VkCommandBuffer cb) {
     rec_cb = cb;   // rec_end drained the previous commands. A pending submit never reads rec_cb.
     rec_live = 1;
     __atomic_store_n(&part_open, 1, __ATOMIC_RELAXED);
+}
+
+static void begin_part(VkCommandBuffer cb, uint64_t fence) {
+    VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+                                   .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+    VkResult r = vkBeginCommandBuffer(cb, &bi);
+    if (r != VK_SUCCESS) rt_fatal("vk: beginning submission %llu failed (%d)", (unsigned long long)fence, (int)r);
+    vk_crumb(cb, VK_CRUMB_SUBMIT, fence);
+}
+
+void rec_begin_cb(VkCommandBuffer cb, uint64_t fence) {
+    if (!rec_live || cb != rec_cb) {
+        begin_part(cb, fence);
+        return;
+    }
+    uint64_t *value = put(R_BeginCb, sizeof *value);
+    *value = fence;
+    pub();
 }
 
 void rec_end(void) {
@@ -759,6 +777,7 @@ static void exec_packet(uint32_t op, void *p) {
     case R_WriteMask: { A_Targets *a = p; ((PFN_vkCmdSetColorWriteMaskEXT)a->fn)(cb, a->first, a->n, a->v); break; }
     case R_XfbBind: { A_XfbBind *a = p; a->fn(cb, 0, 1, &a->b, &a->offset, &a->size); break; }
     case R_XfbMark: { A_XfbMark *a = p; a->fn(cb, 0, 0, NULL, NULL); break; }
+    case R_BeginCb: begin_part(cb, *(uint64_t *)p); break;
     case R_EndCb: {
         A_EndCb *a = p;
         if (a->kind) vk_crumb(cb, a->kind, a->n);
