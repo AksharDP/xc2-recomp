@@ -22,6 +22,8 @@ int rt_knob(const char *name, const char *def) {
 }
 void rt_log(const char *fmt, ...) { (void)fmt; }
 void rt_fatal(const char *fmt, ...) { (void)fmt; abort(); }
+// vk_rec.c reports a failed queue submission through this; the test never submits.
+void vk_device_fault_report(VkResult r) { (void)r; abort(); }
 
 static uint32_t producer;
 static int worker, early, end, step;
