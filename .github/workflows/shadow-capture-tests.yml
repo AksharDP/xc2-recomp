@@ -19,7 +19,7 @@ jobs:
       - name: Install native test tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang binutils
+          sudo apt-get install -y clang binutils libvulkan-dev
       - name: Prepare the release's pinned Vulkan, VMA and SDL headers
         run: |
           python - <<'PY'
@@ -59,6 +59,26 @@ jobs:
             clang -O1 -Iruntime -I"$SDL_INCLUDE_DIR" -ffunction-sections -fdata-sections -Wl,--gc-sections \
               "tests/$test.c" runtime/platform/linux.c -pthread -ldl -lm -o "$RUNNER_TEMP/$test"
             timeout 15 "$RUNNER_TEMP/$test"
+          done
+      - name: Check the recorder's part begins and queue submissions without a GPU
+        run: |
+          for t in recorder_begin recorder_submit; do
+            clang -O2 -Iruntime -I"$VMA_INCLUDE_DIR" -I"$VULKAN_INCLUDE_DIR" -I"$SDL_INCLUDE_DIR" \
+              -ffunction-sections -fdata-sections -Wl,--gc-sections "tests/$t.c" runtime/vk_rec.c \
+              runtime/platform/linux.c runtime/platform/common.c -pthread -ldl -lvulkan -lm -o "$RUNNER_TEMP/$t"
+          done
+          for rec in 0 1; do
+            for end in 0 1; do
+              XC2_VK_RECORDER=$rec XC2_REC_END=$end timeout 60 "$RUNNER_TEMP/recorder_begin"
+            done
+            for async in 0 1; do
+              XC2_VK_RECORDER=$rec XC2_REC_ASYNC=$async timeout 60 "$RUNNER_TEMP/recorder_submit"
+              # A lost device must reach the fault report and the fatal path, which the test ends with 42.
+              status=0
+              XC2_VK_RECORDER=$rec XC2_REC_ASYNC=$async TEST_DEVICE_LOST=1 timeout 60 "$RUNNER_TEMP/recorder_submit" \
+                || status=$?
+              test "$status" -eq 42
+            done
           done
       - name: Check normal and deferred pipeline cache writes
         run: |
