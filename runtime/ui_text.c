@@ -69,11 +69,9 @@ static const char *const text_en[UI_TEXT_COUNT] = {
                                 "to the screen's edges, instead of keeping the interface in a 16:9 area at the left. "
                                 "No effect at 16:9.",
     [UI_MENU_RENDER_SCALE] = "3D render scale",
-    [UI_MENU_RENDER_SCALE_DESC] = "Size of the 3D scene relative to the game resolution; the game scales it up to "
-                                  "that size. Game leaves it to the game's dynamic resolution (70 to 100 %); a "
-                                  "percentage fixes it. "
-                                  "For supersampling, set the game resolution above the window's. Takes effect after "
-                                  "a restart.",
+    [UI_MENU_RENDER_SCALE_DESC] = "Game uses dynamic resolution (70 to 100 %). Up to 100 % sets the scene size. "
+                                  "Above 100 % enlarges the whole frame within XC2's memory limit. A smaller window "
+                                  "downsamples it. High GPU and memory cost. Restart required.",
     [UI_MENU_RENDER_SCALE_GAME] = "Game (dynamic)",
     [UI_MENU_MATERIAL_LOD_BIAS] = "Texture LOD bias",
     [UI_MENU_MATERIAL_LOD_BIAS_DESC] = "Negative values sharpen distant textures but can cause shimmering. Positive values soften them. Zero keeps the game and FSR settings.",
@@ -449,7 +447,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_HUD_CENTER] = "界面适配宽屏",
     [UI_MENU_HUD_CENTER_DESC] = "游戏分辨率宽于 16:9 时：菜单居中，场景与战斗 HUD 移至屏幕边缘，而不是将界面留在左侧的 16:9 区域内。16:9 下无效果。",
     [UI_MENU_RENDER_SCALE] = "3D 渲染比例",
-    [UI_MENU_RENDER_SCALE_DESC] = "3D 场景相对于游戏分辨率的缩放比例，随后由游戏放大至游戏分辨率。“跟随游戏”使用原版动态分辨率（70% 至 100%）；设为百分比则固定比例。若要超采样，可将游戏分辨率设高于窗口尺寸。重启后生效。",
+    [UI_MENU_RENDER_SCALE_DESC] = "“跟随游戏”使用动态分辨率（70% 至 100%）。100% 及以下调整场景大小。超过 100% 时，在游戏内存限制内放大整个画面，再缩小到较小的窗口。会增加显卡负载和内存占用。重启后生效。",
     [UI_MENU_RENDER_SCALE_GAME] = "跟随游戏（动态）",
     [UI_MENU_MATERIAL_LOD_BIAS] = "纹理 LOD 偏移",
     [UI_MENU_MATERIAL_LOD_BIAS_DESC] = "负值使远处纹理更清晰，但可能引起闪烁。正值使纹理更柔和。零保留游戏和 FSR 设置。",
@@ -783,7 +781,7 @@ static const char *const text_zh_hant[UI_TEXT_COUNT] = {
     [UI_MENU_HUD_CENTER] = "介面適配寬螢幕",
     [UI_MENU_HUD_CENTER_DESC] = "遊戲解析度寬於 16:9 時：選單置中，場景與戰鬥 HUD 移至螢幕邊緣，而不是將介面留在左側的 16:9 區域內。16:9 下無效果。",
     [UI_MENU_RENDER_SCALE] = "3D 算繪比例",
-    [UI_MENU_RENDER_SCALE_DESC] = "3D 場景相對於遊戲解析度的比例，之後會放大至遊戲解析度。「跟隨遊戲」使用原版動態解析度（70% 至 100%）；百分比則固定比例。若要超採樣，可將遊戲解析度設高於視窗大小。重新啟動後生效。",
+    [UI_MENU_RENDER_SCALE_DESC] = "「跟隨遊戲」使用動態解析度（70% 至 100%）。100% 以下（含）調整場景大小。超過 100% 時，在遊戲記憶體限制內放大整個畫面，再縮小至較小的視窗。會增加顯示卡負載和記憶體用量。重新啟動後生效。",
     [UI_MENU_RENDER_SCALE_GAME] = "跟隨遊戲（動態）",
     [UI_MENU_MATERIAL_LOD_BIAS] = "材質 LOD 偏移",
     [UI_MENU_MATERIAL_LOD_BIAS_DESC] = "負值使遠處材質更清晰，但可能引起閃爍。正值使材質更柔和。零保留遊戲和 FSR 設定。",

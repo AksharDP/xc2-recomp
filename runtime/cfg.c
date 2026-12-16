@@ -111,7 +111,7 @@ static const CfgMeta metas[] = {
     {"VK_PRESENT", "mailbox", "mailbox|fifo|immediate", LIVE}, {"GPU_INDEX", "", NULL, RESTART},
     {"PERF_OVERLAY", "off", "off|fps|full", LIVE},
     {"ANISOTROPY", "0", "0|1|2|4|8|16", RESTART}, {"MATERIAL_LOD_BIAS", "0", "-2..2", RESTART},
-    {"OUTPUT_RES", "1280x720", NULL, RESTART}, {"RENDER_SCALE", "game", "game|50|67|75|100", RESTART},
+    {"OUTPUT_RES", "1280x720", NULL, RESTART}, {"RENDER_SCALE", "game", "game|50|67|75|100|125|150|200", RESTART},
     {"HUD_CENTER", "1", "0|1", RESTART},
     {"GAME_TAA", "1", "0|1", RESTART}, {"NO_GAME_SHARPEN", "0", "0|1", RESTART},
     {"HALF_SHADOWS", "0", "0|1", RESTART}, {"AA", "off", "off|fxaa|smaa", LIVE},
