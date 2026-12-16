@@ -363,6 +363,12 @@ setup, so an update of the release leaves it in place and the launcher runs the 
 command line work as before. A new mod that changes the game's frame size makes the game start itself again once, so the launcher may
 show it as closed meanwhile.
 
+After setup, **Game text** writes `[language] lang`. Automatic uses the runtime locale. The launcher lists all
+releases together, so a choice missing from the installed files falls back to English when available or the first
+installed language. Restart the game after changing it. **Settings menu language** writes `menu_lang` separately.
+Its Automatic option follows the system display language. Neither setting selects a voice pack. Updates keep both
+choices and refresh the list of available text languages from the game files.
+
 ## Constraints
 
 - The installer steps contain no Win32 calls: Linux runs the same steps with its own compiler ("Linux release").

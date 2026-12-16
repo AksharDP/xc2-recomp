@@ -14,7 +14,8 @@ class LauncherSettingsTest(unittest.TestCase):
         source = (ROOT / 'runtime/cfg.c').read_text(encoding='utf-8')
         settings = {s['id']: s for s in manifest['settings']}
         self.assertEqual(len(settings), len(manifest['settings']))
-        for control, path in [('device_profile', 'display/device_profile'), ('prompts', 'input/prompts'),
+        for control, path in [('lang', 'language/lang'), ('menu_lang', 'language/menu_lang'),
+                              ('device_profile', 'display/device_profile'), ('prompts', 'input/prompts'),
                               ('vk_present', 'display/vk_present'), ('fps', 'frame rate/fps_limit'),
                               ('render_scale', 'display/render_scale')]:
             with self.subTest(control=control):
@@ -25,7 +26,9 @@ class LauncherSettingsTest(unittest.TestCase):
                 self.assertIsNotNone(meta)
                 default, values = meta.groups()
                 choices = values.split('|')
-                if control == 'vk_present':
+                if control in ('lang', 'menu_lang'):
+                    choices.append('')  # Automatic uses the system locale or display language.
+                elif control == 'vk_present':
                     # An empty INI value lets the device profile choose FIFO or Mailbox.
                     choices.append('')
                     default = ''
