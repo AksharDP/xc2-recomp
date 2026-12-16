@@ -256,7 +256,9 @@ with that release's `--toolchain` and `--ninja`.
   done/total/unit), `space` (bytes needed and free on the install disk and the temp disk), `warning`, `error`, `end` (`installer/events.py`). Messages are ids with parameters;
   `installer/text/en.json` holds their English text. The human-readable log goes to `<temp>/logs/`.
 - `--progress-lines` (`events.LauncherReporter`): stdout carries `progress <0 to 1> <text>` lines instead of JSON, the
-  format of RecompLauncher's setup step (`recomplauncher.json`, `prepare`), and an error is one line on stderr. A first
+  format of RecompLauncher's setup step (`recomplauncher.json`, `prepare`). Errors go to stderr. When one field
+  can be identified, stdout also carries `wrong-input <id> <text>`. Named add-on options (`--dlc1` through
+  `--dlc6` and `--torna`) preserve the field ID when optional inputs are omitted. A first
   install without `--lang` gets en-US, or ja on the Japanese release; an update keeps the existing configuration's
   language, using the recorded one only when the configuration is missing. `--dlc` may be repeated
   (`--dlc=FILE` once per add-on). In the AppImage, `AppRun -m installer ...` runs the module with the bundled Python
@@ -354,7 +356,7 @@ and later), then runs the setup without a window. A .nup that holds the update o
 their arguments are left out:
 
 ```
-python\python.exe -m installer --progress-lines --base=... --update=... --keys=... --dlc=... --dest=<release folder>\game
+python\python.exe -m installer --progress-lines --base=... --update=... --keys=... --dlc1=... --dest=<release folder>\game
 ```
 
 On Linux the same arguments go to the AppImage (`AppRun -m installer ...`). The game lands in `game/` next to the
