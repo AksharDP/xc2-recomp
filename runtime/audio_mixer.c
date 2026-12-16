@@ -121,15 +121,10 @@ static int detect_channels(void) {
     return channels;
 }
 
-int audio_output_channels(void) {
-    static _Atomic int layout;
-    int n = atomic_load(&layout);
-    if (!n) {
-        int detected = detect_channels();
-        if (atomic_compare_exchange_strong(&layout, &n, detected)) return detected;
-    }
-    return n;
-}
+// Only boot probes SDL. Guest queries and device switches read the published layout.
+static int speaker_channels = 2;
+void audio_select_speakers(void) { speaker_channels = detect_channels(); }
+int audio_output_channels(void) { return speaker_channels; }
 
 // Fills `frames` interleaved frames from the ring (zeros for what is missing). Lock-free; runs on SDL's audio thread.
 static void ring_pull(Mixer *m, float *out, uint32_t frames) {

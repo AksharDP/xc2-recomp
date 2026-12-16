@@ -21,9 +21,11 @@ static bool resume_stream(SDL_AudioStream *stream) {
 }
 #define SDL_ResumeAudioStreamDevice resume_stream
 static int reported_channels;
+static _Atomic int format_queries;
 static SDL_AudioDeviceID queried;
 static bool test_format(SDL_AudioDeviceID id, SDL_AudioSpec *spec, int *frames) {
     (void)frames;
+    ++format_queries;
     queried = id;
     spec->channels = reported_channels;
     return reported_channels > 0;
@@ -114,13 +116,30 @@ static void speakers(void) {
     for (int i = 0; i < 36; ++i) assert(out[i] == (i == 0 || i == 7));
 }
 
+static int SDLCALL query_layout(void *unused) {
+    (void)unused;
+    for (int i = 0; i < 1000; ++i) assert(audio_output_channels() == 6);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     assert(SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "dummy", SDL_HINT_OVERRIDE));
     speakers();
-    if (argc == 2) {
-        assert(!strcmp(argv[1], "5.1"));
-        layout = "5.1";
-    }
+    if (argc == 2) layout = argv[1];
+    reported_channels = 8;
+    format_queries = 0;
+    audio_select_speakers();
+    if (!strcmp(layout, "auto")) {
+        assert(format_queries == 1);
+        reported_channels = 2;
+        SDL_Thread *readers[8];
+        for (int i = 0; i < 8; ++i) {
+            readers[i] = SDL_CreateThread(query_layout, "speaker-query", NULL);
+            assert(readers[i]);
+        }
+        for (int i = 0; i < 8; ++i) SDL_WaitThread(readers[i], NULL);
+        assert(format_queries == 1 && !SDL_WasInit(SDL_INIT_AUDIO));
+    } else assert(!format_queries);
     char names[AUDIO_OUTPUT_MAX][AUDIO_OUTPUT_NAME];
     assert(!audio_output_names(names));
     for (int i = 0; i < 3; ++i) {
