@@ -89,8 +89,13 @@ static void rec_main(void *arg) {
             uint32_t op = (uint32_t)(w & 0xffff), n = (uint32_t)(w >> 32);
             if (op != R_PAD) exec_packet(op, &ring[t % RING_WORDS + 1]);
             t += n;
-            if ((k & 63) == 63) __atomic_store_n(&Q.tail, t, __ATOMIC_RELEASE);
+            // Only free ring space here. A partial tail is strictly below the published
+            // head, so it cannot satisfy rec_drain, even on a batch of exactly 64.
+            if ((k & 63) == 63 && t != h) __atomic_store_n(&Q.tail, t, __ATOMIC_RELEASE);
         }
+        // The driver may have used streaming stores for command data. On x86 the release
+        // store alone does not order them before a thread that drains and submits the buffer.
+        _mm_sfence();
         __atomic_store_n(&Q.tail, t, __ATOMIC_RELEASE);
     }
     return;
