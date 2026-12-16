@@ -87,8 +87,48 @@ static PlatRMutex tex_lock;
 static PlatOnce tex_once = PLAT_ONCE_INIT;
 static nvn_hmap by_key = {.klen = sizeof(TexKey)};
 static nvn_hmap by_addr = {.klen = 8};
-static TexSlot *tslots;
-static int ntslots;
+// Slot IDs span 20 bits. Allocate only the groups the game registers. The descriptors
+// are protected by tex_lock and may be freed on shutdown. The shader memo also reads
+// tokens and components without the lock, so published metadata pages never move.
+enum { SLOT_LIMIT = 1 << 20, SLOT_PAGE = 256 };
+typedef struct {
+    uint64_t token[SLOT_PAGE];   // registration serial above the 16-bit address generation index
+    uint8_t component[SLOT_PAGE];
+    TexSlot *slots;
+} SlotPage;
+static SlotPage *slot_pages[SLOT_LIMIT / SLOT_PAGE];
+
+static SlotPage *slot_page(int id) {
+    if ((unsigned)id >= SLOT_LIMIT) return NULL;
+    return __atomic_load_n(&slot_pages[id / SLOT_PAGE], __ATOMIC_ACQUIRE);
+}
+
+static SlotPage *slot_allocate(int id) {
+    SlotPage *p = slot_page(id);
+    if (!p) {
+        p = calloc(1, sizeof *p);
+        if (!p) rt_fatal("vk: out of memory for texture slot tokens");
+        __atomic_store_n(&slot_pages[id / SLOT_PAGE], p, __ATOMIC_RELEASE);
+    }
+    if (!p->slots) {
+        p->slots = calloc(SLOT_PAGE, sizeof *p->slots);
+        if (!p->slots) rt_fatal("vk: out of memory for texture slots");
+    }
+    return p;
+}
+
+static void slot_reset(void) {
+    for (unsigned i = 0; i < SLOT_LIMIT / SLOT_PAGE; ++i) {
+        SlotPage *p = slot_pages[i];
+        if (!p || !p->slots) continue;
+        free(p->slots);
+        p->slots = NULL;
+        for (int j = 0; j < SLOT_PAGE; ++j) {
+            __atomic_store_n(&p->token[j], 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&p->component[j], 0, __ATOMIC_RELEASE);
+        }
+    }
+}
 static SampSlot *sslots;
 static int nsslots;
 static nvn_hmap samplers = {.klen = sizeof(samp_par)};
@@ -131,15 +171,10 @@ static uint64_t n_checks;    // draw-binding storage checks (make_fresh_snap) si
 // which emptied every cache keyed on the global generations.
 #define AGEN_N 4096
 static uint32_t agen[AGEN_N];
-// Per slot id, for vk_texture_slot_token without the lock: the registration serial (bits 16-47; 0: never registered)
-// and the address generation index (bits 0-15), one word so a reader gets a consistent pair. Fixed-size (slot ids are
-// 20 bits), unlike tslots, which moves when it grows.
-static uint64_t *sinfo;
 static uint32_t reg_serial;
 // Per slot id, for vk_texture_slot_component without the lock: GFX_TEX_SINT or GFX_TEX_UINT when the texture the slot
 // samples has an integer format or is read in STENCIL mode, else 0. Of the registered descriptor until the slot
 // resolves, then of what it resolved to.
-static uint8_t scomp[1 << 20];
 static uint8_t component_of_desc(const tex_t *t, const view_t *v);
 
 static uint32_t agen_idx(uint64_t addr) { return (uint32_t)(addr * 0x9E3779B97F4A7C15ull >> 52); }
@@ -1536,29 +1571,18 @@ void vk_texture_range_gone(uint64_t lo, uint64_t size, VmaAllocation alloc) {
 
 // ---------------------------------------------------------------- descriptor slots
 void vk_texture_register(int id, const tex_t *t, const view_t *v) {
-    if (id < 0 || id >= (1 << 20)) rt_fatal("vk: texture slot %d out of range", id);
+    if ((unsigned)id >= SLOT_LIMIT) rt_fatal("vk: texture slot %d out of range", id);
     lock();
-    if (id >= ntslots) {
-        int n = ntslots ? ntslots : 1024;
-        while (n <= id) n *= 2;
-        TexSlot *s = realloc(tslots, sizeof *s * (size_t)n);
-        if (!s) rt_fatal("vk: out of memory for texture slots");
-        memset(s + ntslots, 0, sizeof *s * (size_t)(n - ntslots));
-        tslots = s, ntslots = n;
-    }
-    if (!sinfo) {
-        uint64_t *p = calloc(1 << 20, sizeof *p);
-        if (!p) rt_fatal("vk: out of memory for texture slot tokens");
-        __atomic_store_n(&sinfo, p, __ATOMIC_RELEASE);
-    }
-    TexSlot *s = &tslots[id];
+    SlotPage *p = slot_allocate(id);
+    int index = id % SLOT_PAGE;
+    TexSlot *s = &p->slots[index];
     s->t = *t;
     s->used = 1;
     s->ce = NULL;
-    __atomic_store_n(&scomp[id], component_of_desc(t, v), __ATOMIC_RELEASE);   // before slots_gen: the shader memo reads both unlocked
+    __atomic_store_n(&p->component[index], component_of_desc(t, v), __ATOMIC_RELEASE);
     if (!++reg_serial) reg_serial = 1;
-    __atomic_store_n(&sinfo[id], (uint64_t)reg_serial << 16 | agen_idx((uintptr_t)t->mem), __ATOMIC_RELEASE);
-    slots_gen_bump();   // after sinfo: a memo observing the new generation must also observe the new token
+    __atomic_store_n(&p->token[index], (uint64_t)reg_serial << 16 | agen_idx((uintptr_t)t->mem), __ATOMIC_RELEASE);
+    slots_gen_bump();   // a memo observing the new generation must also observe the new token
     s->has_view = v != NULL;
     if (v) s->v = *v;
     else memset(&s->v, 0, sizeof s->v);
@@ -1588,7 +1612,10 @@ static uint8_t component_of_desc(const tex_t *t, const view_t *v) {
     return component_of(f.vk, aspect_of(&f), mode == NVN_TEXTURE_DEPTH_STENCIL_MODE_STENCIL);
 }
 
-int vk_texture_slot_component(int id) { return id >= 0 && id < (1 << 20) ? __atomic_load_n(&scomp[id], __ATOMIC_RELAXED) : 0; }
+int vk_texture_slot_component(int id) {
+    SlotPage *p = slot_page(id);
+    return p ? __atomic_load_n(&p->component[id % SLOT_PAGE], __ATOMIC_RELAXED) : 0;
+}
 
 // The entry slot s resolves to, and the view and has_view a caller gets with it (the slot's, with the descriptor's
 // swizzle when the entry is another descriptor at the same storage). NULL when the slot names no texture.
@@ -1647,9 +1674,9 @@ void vk_texture_unlock(void) { unlock(); }
 uint32_t vk_texture_slots_gen(void) { return __atomic_load_n(&slots_gen, __ATOMIC_ACQUIRE); }
 
 uint64_t vk_texture_slot_token(int id) {
-    const uint64_t *si = __atomic_load_n(&sinfo, __ATOMIC_ACQUIRE);
-    if (!si || id < 0 || id >= (1 << 20)) return 0;
-    uint64_t v = __atomic_load_n(&si[id], __ATOMIC_ACQUIRE);
+    SlotPage *p = slot_page(id);
+    if (!p) return 0;
+    uint64_t v = __atomic_load_n(&p->token[id % SLOT_PAGE], __ATOMIC_ACQUIRE);
     return v ? (v >> 16) << 32 | __atomic_load_n(&agen[v & 0xffff], __ATOMIC_ACQUIRE) : 0;
 }
 uint32_t vk_sampler_gen(void) { return __atomic_load_n(&samp_gen, __ATOMIC_RELAXED); }
@@ -1662,9 +1689,12 @@ const VkTexImage *vk_texture_by_id(int id, view_t *view, int *has_view) {
 }
 
 const VkTexImage *vk_texture_by_id_locked(int id, view_t *view, int *has_view) {
-    if (id < 0 || id >= ntslots || !tslots[id].used) return NULL;
-    TexSlot *s = &tslots[id];
-    uint32_t g = agen[sinfo[id] & 0xffff];
+    SlotPage *p = slot_page(id);
+    if (!p || !p->slots) return NULL;
+    int index = id % SLOT_PAGE;
+    TexSlot *s = &p->slots[index];
+    if (!s->used) return NULL;
+    uint32_t g = agen[p->token[index] & 0xffff];
     if (!s->ce || s->cgen != g) {   // resolved again: an entry at its address was created, dropped or released, or the
         view_t v;                   // slot registered (s->ce cleared); an empty result is not kept: image creation may
         int hv;                     // succeed later
@@ -1676,7 +1706,7 @@ const VkTexImage *vk_texture_by_id_locked(int id, view_t *view, int *has_view) {
         // samples what is bound, and slots_gen makes them look the shader up again.
         int stencil = hv && v.set_dsmode && v.dsmode == NVN_TEXTURE_DEPTH_STENCIL_MODE_STENCIL;
         uint8_t comp = s->ce ? component_of(s->ce->pub.format, s->ce->pub.aspect, stencil) : 0;
-        if (comp != scomp[id]) __atomic_store_n(&scomp[id], comp, __ATOMIC_RELEASE), slots_gen_bump();
+        if (comp != p->component[index]) __atomic_store_n(&p->component[index], comp, __ATOMIC_RELEASE), slots_gen_bump();
         s->cepoch = 0;
     }
     Tex *e = s->ce;
@@ -1699,9 +1729,10 @@ const VkTexImage *vk_texture_by_id_locked(int id, view_t *view, int *has_view) {
 // vk_dump: the swizzle selectors of the descriptor registered in slot id; 0 when the slot is empty.
 int vk_texture_slot_swz(int id, uint8_t swz[4]) {
     lock();
-    int ok = id >= 0 && id < ntslots && tslots[id].used;
+    SlotPage *p = slot_page(id);
+    int ok = p && p->slots && p->slots[id % SLOT_PAGE].used;
     if (ok) {
-        const nvn_texdesc *d = &tslots[id].t.d;
+        const nvn_texdesc *d = &p->slots[id % SLOT_PAGE].t.d;
         swz[0] = (uint8_t)d->swizzle_r, swz[1] = (uint8_t)d->swizzle_g, swz[2] = (uint8_t)d->swizzle_b;
         swz[3] = (uint8_t)d->swizzle_a;
     }
@@ -2516,13 +2547,13 @@ void vk_texture_shutdown(void) {
     by_key = (nvn_hmap){.klen = sizeof(TexKey)};
     by_addr = (nvn_hmap){.klen = 8};
     samplers = (nvn_hmap){.klen = sizeof(samp_par)};
-    free(tslots), free(sslots);
-    tslots = NULL, sslots = NULL, ntslots = nsslots = 0, nreleased = 0;
+    slot_reset();
+    free(sslots);
+    sslots = NULL, nsslots = 0, nreleased = 0;
     rel_head = rel_tail = NULL;
     if (rt_trace & RT_TRACE_PERF) {
         report_evictions();
         memset(evictions, 0, sizeof evictions);
     }
-    if (sinfo) memset(sinfo, 0, sizeof *sinfo << 20);   // no slot is registered: tokens 0
     unlock();
 }
