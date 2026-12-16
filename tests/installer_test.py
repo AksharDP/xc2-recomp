@@ -598,8 +598,9 @@ class EventsTest(unittest.TestCase):
         rep.error('check.input_damaged', {'input': 'base', 'path': 'b', 'detail': 'short'})
         rep.error('check.dlc_not_game', {'path': 'same'})
         rep.error('check.dlc_not_game', {'path': 'unnamed'})
+        rep.error('check.exefs_failed', {'input': 'base', 'log': 'extract.log'})
         messages = err.getvalue().splitlines()
-        self.assertEqual(len(messages), 6)
+        self.assertEqual(len(messages), 7)
         self.assertEqual(out.getvalue().splitlines(), [
             f'wrong-input {name} {text}' for name, text in zip(('keys', 'base', 'update', 'update'), messages)])
 
@@ -729,6 +730,38 @@ class NupTest(unittest.TestCase):
                                           'romfs': BASE_ROMFS}),
                              (XC2 + 0x800, 0x110000, 1, {'exefs': UPDATE_EXEFS, 'romfs': UPDATE_ROMFS}),
                              (XC2 + 0x1001, 0, 2, {'romfs': {'aoc.bin': b'dlc'}})])
+
+    def test_launcher_matches_selected_update_source(self):
+        other = self.tmp / 'other.nup'
+        for version, field in ((0x100000, 'base'), (0x120000, 'update')):
+            make_nup(other, [(XC2 + 0x800, version, 1, {'exefs': UPDATE_EXEFS})])
+            ctx = SimpleNamespace(options=SimpleNamespace(base=self.path, update=other), state={}, temp=self.tmp)
+            with mock.patch.object(steps, 'known_versions', return_value=['3.0.1']), \
+                    mock.patch.object(steps, 'expected_of', return_value={}), \
+                    mock.patch.object(steps.extract, 'exefs_problems', return_value=[]), \
+                    mock.patch.object(steps.extract, 'identify_update', side_effect=ValueError), \
+                    self.assertRaises(runner.InstallError) as cm:
+                steps.Check().versions(ctx)
+            self.assertEqual(cm.exception.id, 'check.update_wrong_version')
+            rep = LauncherReporter(inputs={'base': self.path, 'update': other})
+            self.assertEqual(rep.wrong_input(cm.exception.id, cm.exception.params), field)
+
+    def test_launcher_addon_errors(self):
+        rep = LauncherReporter(inputs={'base': self.path, 'dlc4': self.tmp / 'extra.nsp'})
+        with mock.patch.object(steps, 'nup_packages', return_value=[
+                (self.nup.Nup(self.path), SimpleNamespace(title='0000000000000000'))]), \
+                self.assertRaises(runner.InstallError) as cm:
+            steps.nup_aoc([], steps.xc2_titles.DEFAULT)
+        self.assertEqual(cm.exception.params['title'], '0000000000000000')
+        self.assertEqual(rep.wrong_input(cm.exception.id, cm.exception.params), 'base')
+        path = self.tmp / 'extra.nsp'
+        path.touch()
+        for detail, field in [('Expected NCA3', 'keys'), ('unknown format', 'dlc4')]:
+            with mock.patch.object(steps, 'container_entries', return_value=(None, [])), \
+                    mock.patch.object(steps, 'nca_inventory', side_effect=ValueError(detail)), \
+                    self.assertRaises(runner.InstallError) as cm:
+                steps.dlc_record(None, path, {}, steps.xc2_titles.DEFAULT)
+            self.assertEqual(rep.wrong_input(cm.exception.id, cm.exception.params), field)
 
     def test_packages_and_layered_romfs(self):
         n = self.nup.Nup(self.path)
