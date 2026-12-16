@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdio.h>
 
+#include "cfg.h"
 #include "gfx.h"
 #include "platform/platform.h"
 
@@ -36,6 +37,38 @@ static const Fit fits[] = {
 _Static_assert(sizeof(NVNtextureView) == 16, "NVNtextureView is 16 bytes in XCX's NVN 55");
 _Static_assert(offsetof(cmd_t, inline_cur) == 0x20 && offsetof(cmd_t, inline_end) == 0x28, "cmd_t inline fields");
 _Static_assert(RT_GPU_VA_BASE >= RT_ADDRESS_LIMIT, "GPU address window overlaps the guest address space");
+
+#ifdef _WIN32
+static void touch_heap(void *arg) {
+    volatile uint8_t *p = arg;
+    for (unsigned i = 0; i < 16; ++i) p[i << 20] = (uint8_t)(i + 1);
+}
+
+static void check_lazy_heap(void) {
+    uint64_t heap, end;
+    CHECK(mem_set_heap_size(0x1000000, &heap) == 0, "grow lazy heap for concurrent access");
+    PlatThread *threads[4];
+    for (unsigned i = 0; i < 4; ++i)
+        threads[i] = plat_thread_new(touch_heap, (void *)(uintptr_t)(heap + i * 4096), "heap probe");
+    for (unsigned i = 0; i < 4; ++i) {
+        CHECK(threads[i], "start heap worker");
+        if (threads[i]) plat_thread_join(threads[i]);
+    }
+    for (unsigned i = 0; i < 4; ++i)
+        for (unsigned j = 0; j < 16; ++j)
+            CHECK(*(volatile uint8_t *)(uintptr_t)(heap + i * 4096 + (j << 20)) == j + 1, "lost concurrent write");
+    CHECK(mem_set_heap_size(0, &heap) == 0, "release concurrent heap");
+
+    CHECK(mem_set_heap_size(0x200000, &heap) == 0, "grow lazy heap for stack move");
+    uint64_t stack = mem_layout()->stack.base + 0x100000;
+    CHECK(mem_map(stack, heap, 4096) == 0, "move untouched heap page to stack");
+    mem_heap_prepare(heap, 0x200000);
+    CHECK(plat_mem_state(heap, heap + 1, &end) == PLAT_PROT_NONE, "preparation reopened a stack source");
+    *(volatile uint8_t *)(uintptr_t)stack = 91;
+    CHECK(mem_unmap(stack, heap, 4096) == 0 && *(volatile uint8_t *)(uintptr_t)heap == 91, "restore stack source");
+    CHECK(mem_set_heap_size(0, &heap) == 0, "release stack test heap");
+}
+#endif
 
 // Write watch: a committed heap page and an alias page, written once, are reported once.
 static void check_write_watch(void) {
@@ -122,6 +155,29 @@ static void check_write_watch(void) {
 
     CHECK(mem_written_pages(RT_KERNEL_BASE, 0x1000, pages, 8) == UINT64_MAX, "kernel region is not write-watched");
     CHECK(mem_set_heap_size(0, &heap) == 0, "SetHeapSize 0");
+#ifdef _WIN32
+    if (cfg_bool("XC2_HEAP_LAZY") && !cfg_get("XC2_RECORD")) {
+        CHECK(mem_set_heap_size(0x600000, &heap) == 0, "grow lazy heap");
+        CHECK(plat_mem_state(heap, heap + 1, &end) == PLAT_MEM_RESERVED, "growth committed a page");
+        CHECK(p[0x5000] == 0, "first read after regrowth retained data");
+        CHECK(plat_mem_state(heap + 0x100000, heap + 0x100001, &end) == PLAT_MEM_RESERVED,
+              "first read committed the next chunk");
+        p[0x500000] = 42;
+        mem_read_begin(heap + 0x1fffff, 2);
+        CHECK(plat_mem_readable(heap + 0x1fffff, 2), "file read crosses an uncommitted boundary");
+        mem_read_end(heap + 0x1fffff, 2);
+        mem_heap_prepare(heap + 0x3fffff, 2);
+        CHECK(plat_mem_readable(heap + 0x3fffff, 2), "external access crosses an uncommitted boundary");
+        CHECK(mem_set_heap_size(0x200000, &heap) == 0, "shrink lazy heap");
+        mem_heap_prepare(heap + 0x200000, 1);
+        CHECK(plat_mem_state(heap + 0x200000, heap + 0x200001, &end) == PLAT_MEM_RESERVED,
+              "prepared storage beyond the current heap");
+        CHECK(mem_set_heap_size(0x600000, &heap) == 0 && p[0x500000] == 0, "shrunk data survived regrowth");
+        mem_heap_report();
+        CHECK(mem_set_heap_size(0, &heap) == 0, "release lazy heap");
+        check_lazy_heap();
+    }
+#endif
     printf("write-watch: alias page written once: reported once, then not\n");
 }
 
