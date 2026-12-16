@@ -45,7 +45,7 @@ static const char *const known[] = {
     "GPU_INDEX", "GPU_NAME", "HANG_DUMP", "HIGHFPS_FIX", "HID_TRACE", "HUD_CENTER", "INFLATE_CACHE", "INFLATE_STATS", "INPUT", "INPUT_RECORD", "INPUT_SCRIPT", "JIGGLE_GUARD", "JOB_POLL", "LANG", "LIB_PREBUILD",
     "LIB_PREBUILD_KEEP", "LIB_PREBUILD_THREADS", "LOCALE", "LOD_GUARD", "LOW_TEXTURE_CACHE", "LSTICK_DEADZONE", "MATERIAL_LOD_BIAS", "MEMORY", "MENU_LANG", "MENU_TEST",
     "MENU_TEST_DIR", "MENU_TEST_SET", "MINIMAL_LAYOUT", "MIRROR_GAP", "MIRROR_LAZY", "MIRROR_STAGE", "MIRROR_WB", "MODS_BUILD", "MODS_DIR", "MODS_DISABLED", "MODS_ORDER", "MOTION", "MOUSE_SENS", "MOVIE_HOST", "MOVIE_PACE",
-    "ONE_PER_CORE", "ONLY_PROG", "OPERATION_MODE", "NO_GAME_SHARPEN", "OQ_GPU", "OQ_VISIBLE", "OUTPUT_RES", "PACE", "PAD_BACKGROUND", "PAD_LAYOUT", "PATCH_OUTPUT", "PATCH_SCENE", "PERF_OVERLAY", "PERF_SLOW_MS", "PICTURE_FIT", "PIPELINE_CACHE", "PIPE_MEMO", "PIPE_PREBUILD", "PIPE_SKIP", "PIPE_SYNC", "PIPE_WAIT",
+    "ONE_PER_CORE", "ONLY_PROG", "OPERATION_MODE", "NO_GAME_SHARPEN", "OQ_GPU", "OQ_VISIBLE", "OUTPUT_RES", "PACE", "PAD_BACKGROUND", "PAD_LAYOUT", "PATCH_OUTPUT", "PATCH_SCENE", "PERF_CENSUS", "PERF_OVERLAY", "PERF_SLOW_MS", "PICTURE_FIT", "PIPELINE_CACHE", "PIPE_MEMO", "PIPE_PREBUILD", "PIPE_SKIP", "PIPE_SYNC", "PIPE_WAIT",
     "POWER_THROTTLING", "PREWARM_XLATE", "PROBE_MOVIE", "PROBE_MOVIE_SHOT", "PROFILE", "PROFILE_CHAINS", "PROFILE_DIR", "PROFILE_FRAMES",
     "PROFILE_MAIN", "PROFILE_RENDER", "PROG_COPY", "PROMPTS", "PULSE_FIX", "PUSH_SKIP", "PUSH_STAGE", "QTE_FIX", "QTE_GRADE_BY_RING", "RDOC", "RDOC_DIR", "RDOC_DLL", "REALTIME", "REC_END", "REEXEC",
     "RENDER_SCALE", "REPLAY_ASYNC", "RES_BUFFER",
@@ -97,6 +97,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"VK_DYN_VERTEX", "performance"}, {"VK_DYN_A2C", "performance"}, {"VK_SUBGROUP_PIN", "performance"},
     {"VARYING_REPAIR", "performance"},
     {"TRACE", "diagnostics"}, {"FLIGHT", "diagnostics"}, {"FLIGHT_SPIKE_MS", "diagnostics"}, {"DEBUG_CONSOLE", "diagnostics"},
+    {"PERF_CENSUS", "diagnostics"},
 };
 
 // The settings the menu shows: the value in effect when the key is unset, and what the key accepts. The only place a
@@ -185,6 +186,7 @@ static const CfgMeta metas[] = {
     // diagnostics
     {"TRACE", "", NULL, RESTART}, {"FLIGHT", "0", "0|1", RESTART}, {"FLIGHT_SPIKE_MS", "100", "0..60000", RESTART},
     {"HID_TRACE", "0", "0|1", RESTART},
+    {"PERF_CENSUS", "1", "0|1", RESTART},
     {"INPUT_RECORD", "", NULL, RESTART},
     {"DEBUG_CONSOLE", "", NULL, RESTART},   // dbgcon.c: the folder of its cmd.txt and out.txt
 };
