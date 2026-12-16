@@ -382,6 +382,9 @@
 # Extra lines in the log, comma separated: svc, host, ipc, fs, gfx, perf, sched, audio, present or all. The menu's
 # Performance log sets perf (frame timings). Default: none.
 # trace = perf
+# Set to 0 for frame timings without the extra write-watch scans that produce the
+# "mem: dirty" upload estimates. Restart to apply. Requires trace = perf or all.
+# perf_census = 1
 # Flight recorder: keeps the last frames and saves them to a flight folder next to the folder of xc2.exe when a frame
 # takes longer than flight_spike_ms (0 to 60000).
 # flight = 0

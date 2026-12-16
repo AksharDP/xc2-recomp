@@ -48,6 +48,11 @@ jobs:
           CC: clang
           XC2_TEST_REQUIRE_DEPS: "1"
         run: python tests/shadow_capture_lifetime_test.py
+      - name: Check performance trace census selection
+        run: |
+          clang -Iruntime -I"$VMA_INCLUDE_DIR" -I"$VULKAN_INCLUDE_DIR" -O1 -ffunction-sections -fdata-sections \
+            -Wl,--gc-sections tests/perf_census.c -lm -o "$RUNNER_TEMP/perf-census"
+          timeout 15 "$RUNNER_TEMP/perf-census"
       - name: Check guest heap backing and commit retries
         run: |
           for test in heap_demand commit_pressure; do
