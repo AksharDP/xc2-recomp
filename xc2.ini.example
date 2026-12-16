@@ -196,9 +196,10 @@
 # it. No effect at 16:9. Read at start.
 # output_res = 1280x720
 # hud_center = 1
-# 3D render scale: the scene's size relative to the game resolution: game (its dynamic resolution) or a fixed
-# percentage from 25 to 100; a higher one counts as 100. For supersampling, set output_res above window_size. Read at
-# start.
+# game uses dynamic resolution. A percentage from 25 to 100 fixes the scene size relative to output_res.
+# 125, 150 and 200 enlarge the entire frame including the HUD, up to the game's graphics memory limit.
+# For example, 150 at 1280x720 draws 1920x1080. Use a smaller window to downsample. This costs GPU time and
+# memory. Other values above 100 still count as 100. Frame size mods take priority. Read at start.
 # render_scale = game
 # Anisotropic filtering for mipmapped material samplers that already use it. 0 keeps the game setting, 1 disables
 # it, and 2, 4, 8 or 16 select a level up to the GPU limit. Higher levels can cost GPU time. Read at startup.
