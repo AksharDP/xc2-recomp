@@ -45,6 +45,10 @@ jobs:
           CC: clang
           XC2_TEST_REQUIRE_DEPS: "1"
         run: python tests/shadow_capture_lifetime_test.py
+      - name: Check normal and deferred pipeline cache writes
+        run: |
+          clang -Wall -Wextra -Werror tests/pipe_autosave.c -o "$RUNNER_TEMP/pipe-autosave"
+          "$RUNNER_TEMP/pipe-autosave"
       - name: Check the released texture budget and eviction limits
         run: |
           clang -Iruntime -I"$VMA_INCLUDE_DIR" -I"$VULKAN_INCLUDE_DIR" -O1 -ffunction-sections -fdata-sections \
