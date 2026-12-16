@@ -1,11 +1,12 @@
 // The recorder thread (vk_rec.c): the Vulkan calls the replay makes into its command buffer are made by a thread of
-// their own. vk_sync.c brackets each part of a submission with rec_begin (after vkBeginCommandBuffer) and rec_end
-// (before vkEndCommandBuffer). In between, every vkCmd* on that command buffer copies its arguments into a packet of a
-// ring, in call order, and the recorder makes the real call in that order; calls into any other command buffer (uploads,
+// their own. vk_sync.c brackets each part of a submission with rec_begin and rec_end. XC2_REC_BEGIN=1
+// includes the begin and its marker in the ring. Each vkCmd* on that command buffer copies its arguments into a
+// packet in call order, and the recorder makes the real call in that order; calls into any other command buffer (uploads,
 // the window, probes) are made at once. A call the ring has no packet for (a structure with a pNext chain) waits for
 // the recorder to empty the ring and is then made at once on the calling thread. rec_end returns once the recorder made
 // every call. vk_sync.c ends a part through rec_end_cb: the recorder makes the last calls into a part it recorded,
-// vkEndCommandBuffer included; submitting and the command pool stay on the submitting thread.
+// vkEndCommandBuffer included. The submitting thread owns pool allocation and prepares uploads and mirror copies.
+// XC2_REC_ASYNC=1 lets the recorder submit the finished buffers while the replay prepares the next part.
 //
 // Every vkCmd* the runtime calls through vk.h goes through the rc_* wrappers below (the macros at the end); the
 // extension commands called through function pointers have rec_* wrappers of their own. XC2_VK_RECORDER=0 makes every
@@ -16,10 +17,13 @@
 #pragma once
 
 void rec_begin(VkCommandBuffer cb);   // the submitting thread, sub_lock held
+void rec_begin_cb(VkCommandBuffer cb, uint64_t fence);   // begin and mark a replay part, queued if owned
 void rec_end(void);                   // waits for the recorder; no-op when rec_begin did not start it
 // The end of part cb: the breadcrumb crumb (0: none, vk_crumbs.c), then vkEndCommandBuffer, both made by the recorder
 // when it records cb, and the wait for it (1); otherwise rec_end and the breadcrumb, and the caller ends cb (0).
 int rec_end_cb(VkCommandBuffer cb, int crumb, uint64_t n);
+// After rec_end_cb and upload flush. Only the final part signals the timeline. A null cb omits an empty part.
+void rec_submit(VkQueue queue, VkCommandBuffer pro, VkCommandBuffer cb, VkSemaphore timeline, uint64_t value, int owned);
 void rec_drain(void);                 // waits until the recorder made every call queued so far
 void rec_stats_log(void);             // XC2_TRACE=perf: packets, bytes, drains and waits since the last call
 

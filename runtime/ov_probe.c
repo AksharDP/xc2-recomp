@@ -1057,6 +1057,8 @@ static void child_main(Cpu *c) {
                (unsigned long long)nvn_proc_address("nvnDeviceGetProcAddress"), (unsigned long long)unknown);
         return;
     }
+    // The parent checks the message and exit code for these deliberately failing calls.
+    rt_expect_fatal();
     if (!strcmp(child_mode, "opus")) CALL("codec.Decode", U(buf), U(buf + 8), U(buf + 16), U(buf + 64), 0x100, U(buf + 0x800), 16);
     else if (!strcmp(child_mode, "font-address")) CALL("pl.GetSharedFontAddress", 0);
     else if (!strcmp(child_mode, "font-size")) CALL("pl.GetSharedFontSize", 0);

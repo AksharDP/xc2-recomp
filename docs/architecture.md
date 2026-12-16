@@ -90,6 +90,7 @@ Every guest thread is a host thread. XCX assumes Horizon's scheduler: three appl
 - Frame bound (`XC2_FRAME_BOUND`, on by default). The game queues a present once the replay thread has handled the one before it. The replay used to count texture releases as presents too, so after the first release the bound never waited again and only `XC2_FLIGHT_MAX` and the replay queue held the game back; `XC2_FRAME_BOUND=0` restores that count. On the camera-turn route, eight interleaved pairs (slow window 813-1199, host present intervals) gave a 1% low of 24.5 with the bound and 21.5 without (medians 24.6 and 22.8), fps 71.2 against 69.7, and frames over 25 ms 29 against 36 per run. The bound made 12-23 waits per run against 3-4 without it. The spread across pairs is wider than these differences, so the default follows the design (one present behind) and not a measured gain.
 - Dynamic vertex input. Set `pipe_vi = 1` in `[performance]` or `XC2_PIPE_VI=1` and restart to reuse up to 32 vertex layouts during replay. This costs about 59 KiB on x86-64. The renderer still emits the same commands and keeps its existing device checks. The default is `0`. Use `check` to compare every hit with a fresh description or `ab` with `XC2_AB` for timing. The pipeline log reports hits and misses when enabled.
 - Recorder thread. The Vulkan calls the replay makes into its command buffer are made by a thread of their own (`vk_rec.c`, after Savage Wind Recomp and LAS Recomp): each `vkCmd*` copies its arguments into a packet of a ring and the recorder makes the calls in order; calls into other command buffers are made at once; the recorder also ends the command buffer, and the submit waits until it has. In the town on an RX 9070 the replay takes 17% less time on the submitting thread. `XC2_VK_RECORDER=0` makes every call on the submitting thread.
+- Experimental queue submission. With `XC2_REC_ASYNC=1`, a recorder that ended a replay part can submit it while replay prepares the next part. Uploads and mirror preparation still run before this handoff. The queue lock reserves the recorder's turn so a present, upload or device wait cannot pass it. Only the final part signals the timeline. The default is 0. With the recorder disabled, `XC2_REC_END=0` or a nested queue lock, submission stays synchronous. Use `XC2_REC_ASYNC=ab` with `XC2_AB` to compare in one session.
 - Uniform snapshot. The game rewrites per-object uniform blocks on other threads soon after it submits the frame
   that reads them, while the replay still records it. At the start of a submission's replay every uniform range it
   binds from CPU-written pools is copied, and the draws bind the copy (`vk_usnap.c`, after MacNativeGames'
@@ -123,7 +124,11 @@ Every guest thread is a host thread. XCX assumes Horizon's scheduler: three appl
   (`shaders/smaa.glsl`, iryoku's reference at preset high) in three compute passes, luma edges, blending weights from
   its area and search textures (`smaa_textures.h`, made by `tools/smaa_textures.py`) and the neighbourhood blend. The
   SMAA passes write no edge and no weight outside the drawn rectangle, so a dynamic-resolution frame does not blend
-  across its border. For supersampling, `output_res` above `window_size` already scales down at the present.
+  across its border. For supersampling, `render_scale` presets 125, 150 and 200 enlarge the composition frame
+  before the application pool is sized. The scene share stays at 100% so it fits its targets. The game draws
+  the HUD at the same aspect ratio and the present scales the whole frame to the window. A 1280×720 output
+  at 200% gives 2560×1440 and adds 698 MiB to the pool. A 1920×1080 output at 200% reaches the 3040×1710
+  limit. A window as large as the resulting frame or larger gets no downsampling.
   With `XC2_FSR3`, `vk_fsr3.c` runs AMD FSR (3.1.6, or FSR Upscaling 4.1.2 on Radeon RX 6000 and
   newer with a recent driver) through the AMD FSR SDK 2.4 loader on the game's own jitter, depth and motion: the raw scene
   goes through bloom and the tone map at the render scale, and FSR takes the tone-mapped picture to the output size in

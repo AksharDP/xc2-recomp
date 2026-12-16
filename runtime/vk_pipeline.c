@@ -52,6 +52,7 @@
 #include "host.h"
 #include "nvn_api.h"
 #include "nvn_hmap.h"
+#include "pipe_autosave.h"
 #include "platform/platform.h"
 #include "tex.h"
 #include "vk_varying.h"
@@ -175,6 +176,7 @@ static void cache_path_init(void) {
 // holds it alone (a stall of the copy's length, about 60 ms, every 20 s at most while pipelines are new).
 static PlatMutex cache_rw = PLAT_MUTEX_INIT;
 static int cache_sync;
+static int save_quiet;
 
 static VkResult cache_build_graphics(const VkGraphicsPipelineCreateInfo *pi, VkPipeline *out) {
     if (cache_sync) plat_mutex_lock_shared(&cache_rw);
@@ -193,6 +195,7 @@ static VkResult cache_build_compute(const VkComputePipelineCreateInfo *ci, VkPip
 // Cache data whose header names another device or driver is dropped before Vulkan sees it.
 static void cache_load(VkCtx *c) {
     cache_sync = c->props.vendorID == 0x8086;
+    save_quiet = cfg_bool("XC2_PIPE_SAVE_QUIET");
     cache_path_init();
     void *data = NULL;
     size_t size = 0;
@@ -3432,20 +3435,19 @@ void vk_pipeline_save(void) {
     plat_mutex_unlock(&save_lock);
 }
 
-// The game never shuts the device down (boot.c and the window end the process), so the cache is saved while it
-// runs: at most every 20 s, and only after new pipelines were built. New pipeline keys are appended every 2 s.
+// Only full driver cache copies can be deferred. Keys and shader records keep their
+// usual cadence and normal exits call vk_pipeline_save directly.
 static void autosave_once(void) {
-    static uint64_t last_n, last_ms, last_keys;
+    static uint64_t last_keys;
+    static PipeAutosave schedule;
     if (!P.ready) return;
     uint64_t now = plat_now_ms();
     if (*(volatile uint32_t *)&K.pend_n && now - last_keys >= 2000) last_keys = now, keys_flush();
     gfx_shader_record_flush(0);
-    if (now - last_ms < 20000) return;
+    if (!pipe_autosave_poll(&schedule, now, save_quiet)) return;
     VkPipeStats s;
     vk_pipeline_stats(&s);
-    if (s.graphics + s.compute == last_n) return;
-    last_n = s.graphics + s.compute, last_ms = now;
-    vk_pipeline_save();
+    if (pipe_autosave_due(&schedule, now, s.graphics + s.compute, save_quiet)) vk_pipeline_save();
 }
 
 // On its own thread: the save (vkGetPipelineCacheData and the file write, about 60 ms) and the key appends (a flush to
@@ -3472,7 +3474,9 @@ void vk_pipeline_shutdown(void) {
     workers_drain();   // jobs point at layouts and Pipe entries freed below
     vk_pipeline_save();
     plat_mutex_lock(&P.lock);
+    vk_queue_lock();
     vkDeviceWaitIdle(P.device);
+    vk_queue_unlock();
     for (int i = 0; i < PIPE_BUCKETS; i++) {
         for (Pipe *p = pipes[i], *n; p; p = n) {
             n = p->next;

@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "audio_output.h"
 #include "cfg.h"
 #include "cheats.h"
 #include "dbgcon.h"
@@ -342,6 +343,7 @@ static void prewarm_main(void *arg) {
 
 void rt_boot(void) {
     check_npdm();
+    audio_select_speakers();
     modcode_prepare();   // before anything reads the mods' files
     if (!rt_config()->shot) vk_pipeline_async_enable();   // a --shot image must not depend on build timing
     // Shaders and pipelines recorded in earlier runs are made ready while the modules load; the guest waits for them.
