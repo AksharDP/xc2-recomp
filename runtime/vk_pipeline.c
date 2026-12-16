@@ -85,6 +85,8 @@ static struct {
     struct { uint64_t links, wlinks, dlinks, requeued, link_fail, defer, lib_n[4], lib_fail, swaps, slow, pre_used[4]; double link_ms, link_max, lib_ms[4], lib_max[4], dlink_ms, dlink_max; } g;
     int vs_outs_all;                   // XC2_VS_OUTS: 0 union of paired fragment inputs, 1 (all) all 32 output locations
     int dyn_vi, dyn_clamp, dyn_poly, dyn_blend_en, dyn_blend_eq, dyn_wmask, dyn_a2c;
+    int vi_mode;
+    uint64_t vi_hits, vi_misses;
     int f_logic_op, f_depth_clamp, f_fill_non_solid, f_dual_src;
     int pv_last;                       // provokingVertexLast enabled: NVN's default is the last vertex
     int varying_repair;                // original-vertex interpolation: 0 off, REPAIR_BARYCENTRIC or REPAIR_GEOMETRY
@@ -308,6 +310,8 @@ static int ensure_init(void) {
     int intel_legacy = c->props.vendorID == 0x8086 && c->props.apiVersion <= VK_MAKE_API_VERSION(0, 1, 3, 215);
     int dv_on = dv && *dv ? strcmp(dv, "0") != 0 : !intel_legacy;
     P.dyn_vi = dv_on && c->has_vertex_input_dynamic_state && PROC(set_vi, "vkCmdSetVertexInputEXT");
+    const char *vi = cfg_value("XC2_PIPE_VI");
+    P.vi_mode = !strcmp(vi, "check") ? 3 : !strcmp(vi, "ab") ? 2 : !strcmp(vi, "1");
     if (!dv_on && c->has_vertex_input_dynamic_state)
         rt_log("vk_pipeline: dynamic vertex input off (%s)", dv && *dv ? "XC2_VK_DYN_VERTEX=0" : "Intel's older Windows driver draws nothing with it");
     if (c->has_eds3) {
@@ -623,9 +627,8 @@ static VkFormat zero_format(int type) {
 }
 
 // Attributes for the Locations the vertex shader reads; one without a usable NVN attribute reads VK_PIPE_ZERO_BINDING.
-static void vertex_input(const VkPipeState *s, VtxInput *v) {
-    GfxShaderIo io[32];
-    uint32_t used = gfx_shader_inputs(s->vs, io), streams = 0;
+static void build_vertex_input(const VkPipeState *s, VtxInput *v, uint32_t used, const GfxShaderIo io[32]) {
+    uint32_t streams = 0;
     int zero = 0;
     memset(v, 0, sizeof *v);
     for (int l = 0; l < 32; l++) {
@@ -656,6 +659,49 @@ static void vertex_input(const VkPipeState *s, VtxInput *v) {
         v->b[v->n_bind++] = (VkVertexInputBindingDescription2EXT){
             .sType = VK_STRUCTURE_TYPE_VERTEX_INPUT_BINDING_DESCRIPTION_2_EXT, .binding = VK_PIPE_ZERO_BINDING,
             .stride = 0, .inputRate = VK_VERTEX_INPUT_RATE_VERTEX, .divisor = 1};
+}
+
+static void vertex_input(const VkPipeState *s, VtxInput *v) {
+    GfxShaderIo io[32];
+    uint32_t used = gfx_shader_inputs(s->vs, io);
+    build_vertex_input(s, v, used, io);
+}
+
+// Only the serialized replay uses this table. Pipeline workers build private descriptions.
+// Keep values, never shader pointers. The device determines which formats need widening.
+typedef struct {
+    uint32_t used, attr[16];
+    vs_st stream[16];
+    GfxShaderIo io[32];
+    VtxInput input;
+} VertexEntry;
+static VertexEntry vi_cache[32];
+
+static const VtxInput *replay_vertex_input(const VkPipeState *s, VtxInput *scratch) {
+    if (!RT_KNOB_ON(P.vi_mode)) {
+        vertex_input(s, scratch);
+        return scratch;
+    }
+    GfxShaderIo io[32];
+    uint32_t used = gfx_shader_inputs(s->vs, io);
+    uint32_t h = used ^ s->vattr[0] ^ (s->vattr[1] * 31u) ^ (s->vstream[0].stride * 17u);
+    VertexEntry *e = &vi_cache[(h * 2654435769u) >> 27];
+    if (e->used == used && !memcmp(e->attr, s->vattr, sizeof e->attr) &&
+        !memcmp(e->stream, s->vstream, sizeof e->stream) && !memcmp(e->io, io, sizeof io)) {
+        if (P.vi_mode == 3) {
+            vertex_input(s, scratch);
+            if (memcmp(&e->input, scratch, sizeof *scratch)) rt_fatal("vk_pipeline: cached vertex input differs");
+        }
+        __atomic_add_fetch(&P.vi_hits, 1, __ATOMIC_RELAXED);
+        return &e->input;
+    }
+    __atomic_add_fetch(&P.vi_misses, 1, __ATOMIC_RELAXED);
+    e->used = used;
+    memcpy(e->attr, s->vattr, sizeof e->attr);
+    memcpy(e->stream, s->vstream, sizeof e->stream);
+    memcpy(e->io, io, sizeof io);
+    build_vertex_input(s, &e->input, used, io);
+    return &e->input;
 }
 
 int vk_pipeline_vertex_input_dynamic(void) { return ensure_init() && P.dyn_vi; }
@@ -3287,9 +3333,9 @@ void vk_pipeline_set_dynamic2(VkCommandBuffer cb, const VkPipeState *s, const Vk
     if (P.dyn_vi && s->vs &&
         (all || prev->vs != s->vs || memcmp(prev->vattr, s->vattr, sizeof s->vattr) ||
          memcmp(prev->vstream, s->vstream, sizeof s->vstream))) {
-        VtxInput v;
-        vertex_input(s, &v);
-        rec_vertex_input(P.set_vi, cb, v.n_bind, v.b, v.n_attr, v.a);
+        VtxInput scratch;
+        const VtxInput *v = replay_vertex_input(s, &scratch);
+        rec_vertex_input(P.set_vi, cb, v->n_bind, v->b, v->n_attr, v->a);
         __atomic_add_fetch(&P.stats.setdyn_vi, 1, __ATOMIC_RELAXED);
     }
     if (P.dyn_clamp && (all || prev->depth_clamp != s->depth_clamp)) rec_bool(P.set_clamp, cb, s->depth_clamp != 0);
@@ -3365,6 +3411,10 @@ void vk_pipeline_save(void) {
                (unsigned long long)__atomic_load_n(&P.stats.setdyn_calls, __ATOMIC_RELAXED),
                (unsigned long long)__atomic_load_n(&P.stats.setdyn_prev, __ATOMIC_RELAXED),
                (unsigned long long)__atomic_load_n(&P.stats.setdyn_vi, __ATOMIC_RELAXED));
+    if (P.ready && P.vi_mode)
+        rt_log("vk_pipeline: dynamic vertex input mode %d, %llu hits, %llu misses", P.vi_mode,
+               (unsigned long long)__atomic_load_n(&P.vi_hits, __ATOMIC_RELAXED),
+               (unsigned long long)__atomic_load_n(&P.vi_misses, __ATOMIC_RELAXED));
     gfx_shader_record_flush(1);
     if (!P.ready || !P.cache || !P.cache_path[0]) return;
     // Not under P.lock: the driver synchronises P.cache, and holding P.lock through the copy and the file write (about
@@ -3457,6 +3507,8 @@ void vk_pipeline_shutdown(void) {
     P.cache = VK_NULL_HANDLE;
     plat_mutex_unlock(&save_lock);
     memset(&P.stats, 0, sizeof P.stats);
+    if (P.vi_mode) memset(vi_cache, 0, sizeof vi_cache);
+    P.vi_hits = P.vi_misses = 0;
     plat_xchg32(&P.ready, 0);
     plat_mutex_unlock(&P.lock);
 }
