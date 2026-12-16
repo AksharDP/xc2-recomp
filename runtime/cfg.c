@@ -45,7 +45,7 @@ static const char *const known[] = {
     "GPU_INDEX", "GPU_NAME", "HANG_DUMP", "HIGHFPS_FIX", "HID_TRACE", "HUD_CENTER", "INFLATE_CACHE", "INFLATE_STATS", "INPUT", "INPUT_RECORD", "INPUT_SCRIPT", "JIGGLE_GUARD", "JOB_POLL", "LANG", "LIB_PREBUILD",
     "LIB_PREBUILD_KEEP", "LIB_PREBUILD_THREADS", "LOCALE", "LOD_GUARD", "LOW_TEXTURE_CACHE", "LSTICK_DEADZONE", "MATERIAL_LOD_BIAS", "MEMORY", "MENU_LANG", "MENU_TEST",
     "MENU_TEST_DIR", "MENU_TEST_SET", "MINIMAL_LAYOUT", "MIRROR_GAP", "MIRROR_LAZY", "MIRROR_STAGE", "MIRROR_WB", "MODS_BUILD", "MODS_DIR", "MODS_DISABLED", "MODS_ORDER", "MOTION", "MOUSE_SENS", "MOVIE_HOST", "MOVIE_PACE",
-    "ONE_PER_CORE", "ONLY_PROG", "OPERATION_MODE", "NO_GAME_SHARPEN", "OQ_GPU", "OQ_VISIBLE", "OUTPUT_RES", "PACE", "PAD_BACKGROUND", "PAD_LAYOUT", "PATCH_OUTPUT", "PATCH_SCENE", "PERF_OVERLAY", "PERF_SLOW_MS", "PICTURE_FIT", "PIPELINE_CACHE", "PIPE_MEMO", "PIPE_PREBUILD", "PIPE_SKIP", "PIPE_SYNC", "PIPE_WAIT",
+    "ONE_PER_CORE", "ONLY_PROG", "OPERATION_MODE", "NO_GAME_SHARPEN", "OQ_GPU", "OQ_VISIBLE", "OUTPUT_RES", "PACE", "PAD_BACKGROUND", "PAD_LAYOUT", "PATCH_OUTPUT", "PATCH_SCENE", "PERF_OVERLAY", "PERF_SLOW_MS", "PICTURE_FIT", "PIPELINE_CACHE", "PIPE_MEMO", "PIPE_PREBUILD", "PIPE_SKIP", "PIPE_SYNC", "PIPE_VI", "PIPE_WAIT",
     "POWER_THROTTLING", "PREWARM_XLATE", "PROBE_MOVIE", "PROBE_MOVIE_SHOT", "PROFILE", "PROFILE_CHAINS", "PROFILE_DIR", "PROFILE_FRAMES",
     "PROFILE_MAIN", "PROFILE_RENDER", "PROG_COPY", "PROMPTS", "PULSE_FIX", "PUSH_SKIP", "PUSH_STAGE", "QTE_FIX", "QTE_GRADE_BY_RING", "RDOC", "RDOC_DIR", "RDOC_DLL", "REALTIME", "REC_END", "REEXEC",
     "RENDER_SCALE", "REPLAY_ASYNC", "RES_BUFFER",
@@ -92,7 +92,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"PREWARM_XLATE", "performance"}, {"GPL", "performance"}, {"ASTC", "performance"}, {"ASTC_BAND", "performance"}, {"MEMORY", "performance"},
     {"TEX_RELEASED_MIB", "performance"}, {"TEX_VRAM_PRESSURE", "performance"},
     {"TEX_ALIAS", "performance"}, {"LOW_TEXTURE_CACHE", "performance"}, {"LOD_GUARD", "performance"}, {"FEEDBACK_SNAP", "performance"}, {"FIX_C0", "performance"}, {"FIX_ZERO", "performance"},
-    {"BIND_SKIP", "performance"}, {"SHADER_MEMO", "performance"}, {"PIPE_MEMO", "performance"}, {"TEX_MEMO", "performance"}, {"DESC_TEMPLATE", "performance"},
+    {"BIND_SKIP", "performance"}, {"SHADER_MEMO", "performance"}, {"PIPE_MEMO", "performance"}, {"PIPE_VI", "performance"}, {"TEX_MEMO", "performance"}, {"DESC_TEMPLATE", "performance"},
     {"PUSH_SKIP", "performance"}, {"SPLIT_DRAWS", "performance"}, {"SPLIT_US", "performance"}, {"VK_VALIDATION", "performance"},
     {"VK_DYN_VERTEX", "performance"}, {"VK_DYN_A2C", "performance"}, {"VK_SUBGROUP_PIN", "performance"},
     {"VARYING_REPAIR", "performance"},
@@ -163,7 +163,7 @@ static const CfgMeta metas[] = {
     // render fixes. FEEDBACK_SNAP has no fixed default: unset it is 0 on NVIDIA GPUs and 1 elsewhere (vk_exec_draw.c
     // snap_setting), so its consumer reads cfg_get, not cfg_int.
     {"LOD_GUARD", "1", "0|1", RESTART}, {"FEEDBACK_SNAP", "", "0|1|2", RESTART}, {"SUBMIT_WAIT", "0", "0|1", RESTART}, {"FRAME_GUARD", "auto", "auto|0|1", RESTART}, {"FIX_C0", "1", "0|1", RESTART}, {"FIX_ZERO", "1", "0|1", RESTART},
-    {"BIND_SKIP", "1", "0|1", RESTART}, {"SHADER_MEMO", "1", "0|1", RESTART}, {"PIPE_MEMO", "1", "0|1", RESTART}, {"TEX_MEMO", "1", "0|1", RESTART},
+    {"BIND_SKIP", "1", "0|1", RESTART}, {"SHADER_MEMO", "1", "0|1", RESTART}, {"PIPE_MEMO", "1", "0|1", RESTART}, {"PIPE_VI", "0", "0|1|check|ab", RESTART}, {"TEX_MEMO", "1", "0|1", RESTART},
     {"DESC_TEMPLATE", "1", "0|1", RESTART},
     {"OQ_GPU", "1", "0|1", RESTART},   // samples-passed reports also written by the GPU in command order (vk_exec_xfer.c)
     {"STOP_FRAME", "0", "0..1000000000", RESTART},   // diagnostic: a run ends at this frame
