@@ -3,7 +3,7 @@
 #include "../runtime/vk_memory.c"
 
 unsigned rt_trace;
-static int enable, capture;
+static int enable, capture, host_import = 1;
 static const char *mode;
 
 void rt_log(const char *fmt, ...) { (void)fmt; }
@@ -23,7 +23,7 @@ int cfg_bool(const char *key) {
 }
 
 static void check(int expected) {
-    mirror_mode(0, 1, 0x8086, 0);
+    mirror_mode(0, host_import, 0x8086, 0);
     assert(vk_mem_census_on == expected);
     PoolRec pool = {0};
     VkMemSpan span = {.pool = &pool};
@@ -44,11 +44,23 @@ int main(void) {
     mode = "mirror";
     check(0);
     assert(vk_mirror_on);
+    enable = 0;
+    mode = "verify";
+    check(0);
+    assert(vk_mirror_on && mirror_verify);
     mode = "import";
+    host_import = 0;
     capture = 1;
     check(0);
-    assert(shadow_cap);
+    assert(shadow_is_on() && shadow_cap);
+    enable = 1;
+    check(0);
+    assert(shadow_is_on() && shadow_cap);
     capture = 0;
     check(1);
+    assert(shadow_is_on() && !shadow_cap);
+    enable = 0;
+    check(0);
+    assert(shadow_is_on() && !shadow_cap);
     return 0;
 }
