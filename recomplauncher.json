@@ -114,6 +114,39 @@
   },
   "settings": [
     {
+      "id": "lang",
+      "label": "Game text",
+      "help": "Automatic follows the system locale. The Americas and Europe release includes English, French, German, Italian, Spanish and Korean. The Japanese release includes Japanese and Chinese. Unavailable choices fall back to the release default. Restart the game to apply.",
+      "choices": [
+        { "label": "Automatic", "set": { "language/lang": "" } },
+        { "label": "English (US)", "set": { "language/lang": "en-US" } },
+        { "label": "English (UK)", "set": { "language/lang": "en-GB" } },
+        { "label": "Français", "set": { "language/lang": "fr" } },
+        { "label": "Français (Canada)", "set": { "language/lang": "fr-CA" } },
+        { "label": "Deutsch", "set": { "language/lang": "de" } },
+        { "label": "Italiano", "set": { "language/lang": "it" } },
+        { "label": "Español", "set": { "language/lang": "es" } },
+        { "label": "Español (Latinoamérica)", "set": { "language/lang": "es-419" } },
+        { "label": "한국어", "set": { "language/lang": "ko" } },
+        { "label": "日本語", "set": { "language/lang": "ja" } },
+        { "label": "简体中文", "set": { "language/lang": "zh-CN" } },
+        { "label": "繁體中文", "set": { "language/lang": "zh-TW" } }
+      ],
+      "defaults": { "language/lang": "" }
+    },
+    {
+      "id": "menu_lang",
+      "label": "Settings menu language",
+      "help": "Changes the recompilation settings and overlay text independently of the game's dialogue and menus.",
+      "choices": [
+        { "label": "Automatic", "set": { "language/menu_lang": "" } },
+        { "label": "English", "set": { "language/menu_lang": "en" } },
+        { "label": "简体中文", "set": { "language/menu_lang": "zh-Hans" } },
+        { "label": "繁體中文", "set": { "language/menu_lang": "zh-Hant" } }
+      ],
+      "defaults": { "language/menu_lang": "" }
+    },
+    {
       "id": "device_profile",
       "label": "Device profile",
       "help": "Automatic detects Steam Deck. Compact reduces memory use and shader workers on memory-constrained PCs. This can increase loading stutter. Explicit game settings take priority.",

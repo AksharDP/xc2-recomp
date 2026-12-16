@@ -232,6 +232,25 @@ class CleanupLanguageTest(unittest.TestCase):
                         if name == 'xcx.ini':
                             self.assertFalse((dest / name).exists())
 
+    def test_launcher_languages_survive_update(self):
+        manifest = json.loads((ROOT / 'recomplauncher.json').read_text(encoding='utf-8'))
+        settings = {s['id']: s for s in manifest['settings']}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.cleanup(root, mode='install')
+            config = root / 'game' / 'xc2.ini'
+            for game in settings['lang']['choices']:
+                for menu in settings['menu_lang']['choices']:
+                    lang = game['set']['language/lang']
+                    overlay = menu['set']['language/menu_lang']
+                    with self.subTest(lang=lang, overlay=overlay):
+                        config.write_text(f'[language]\nlang = {lang}\nmenu_lang = {overlay}\ngame_langs = ja\n',
+                                          encoding='utf-8')
+                        after = self.cleanup(root)
+                        self.assertEqual(ini.get_language(after), lang)
+                        self.assertEqual(ini.get_value(after, 'menu_lang'), overlay)
+                        self.assertEqual(ini.get_value(after, 'game_langs'), 'en-US ko')
+
     def test_explicit_language_choice_still_wins(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

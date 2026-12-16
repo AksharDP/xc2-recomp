@@ -86,7 +86,7 @@ def main(argv=None):
         rep.error(e.id, {'path': str(e.path)})
         rep.emit('end', result='failed', seconds=0)
         return 1
-    # Without --lang (the launcher has no language field) a first install gets the default of the game's languages
+    # Without --lang a first install gets the default of the game's languages
     # (en-US, or Japanese on the Japanese release: installer/steps.py Check.language). Updates keep the existing
     # xc2.ini language; the recorded choice is the fallback when that file is missing.
     ctx = Context(layout, dest, temp, rep, args, state=state, verify=args.verify)
