@@ -221,14 +221,54 @@
       "defaults": { "display/render_scale": "game" }
     },
     {
+      "id": "game_taa",
+      "label": "Game temporal anti-aliasing",
+      "help": "Off removes camera jitter and disables temporal FSR and frame generation. Requires the game's jitter patch and a restart.",
+      "choices": [
+        { "label": "On", "set": { "display/game_taa": "1" } },
+        { "label": "Off", "set": { "display/game_taa": "0" } }
+      ],
+      "defaults": { "display/game_taa": "1" }
+    },
+    {
+      "id": "game_sharpening",
+      "label": "Game sharpening",
+      "help": "Changes the game's own sharpening on Western 3.0.1 and Japanese 3.0.0. Requires a restart. FSR sharpening is separate.",
+      "choices": [
+        { "label": "On", "set": { "display/no_game_sharpen": "0" } },
+        { "label": "Off", "set": { "display/no_game_sharpen": "1" } }
+      ],
+      "defaults": { "display/no_game_sharpen": "0" }
+    },
+    {
+      "id": "aa",
+      "label": "Post-process anti-aliasing",
+      "help": "Smooths edges in the 3D scene. FXAA is lighter. SMAA keeps more detail. Temporal FSR bypasses this pass while active.",
+      "choices": [
+        { "label": "Off", "set": { "display/aa": "off" } },
+        { "label": "FXAA", "set": { "display/aa": "fxaa" } },
+        { "label": "SMAA", "set": { "display/aa": "smaa" } }
+      ],
+      "defaults": { "display/aa": "off" }
+    },
+    {
       "id": "upscaler",
-      "label": "AMD FSR upscaling",
-      "help": "Draws at a lower render scale and sharpens the result back up to the game resolution. Works on any graphics card.",
+      "label": "AMD FSR temporal upscaling",
+      "help": "Reconstructs the scene at game resolution from the selected render scale. Window scaling is separate.",
       "choices": [
         { "label": "Off", "set": { "display/fsr3": "0" } },
         { "label": "On", "set": { "display/fsr3": "1" } }
       ],
-      "defaults": { "display/fsr3": "0" }
+      "defaults": { "display/fsr3": "0" },
+      "when": { "display/game_taa": "1" }
+    },
+    {
+      "id": "fsr_sharpness",
+      "label": "Temporal FSR sharpening",
+      "help": "Sharpen the reconstructed scene. Zero disables this pass.",
+      "slider": { "key": "display/fsr_sharpness", "min": 0, "max": 100, "step": 5, "format": "%.0f" },
+      "defaults": { "display/fsr_sharpness": "0" },
+      "when": { "display/game_taa": "1", "display/fsr3": "1" }
     },
     {
       "id": "frame_gen",
@@ -239,7 +279,25 @@
         { "label": "On", "set": { "display/frame_gen": "1" } }
       ],
       "defaults": { "display/frame_gen": "0" },
-      "when": { "display/fsr3": "1" }
+      "when": { "display/game_taa": "1", "display/fsr3": "1" }
+    },
+    {
+      "id": "window_scaling",
+      "label": "Window scaling",
+      "help": "Enlarges the finished picture when the window is larger than the game's output. Bilinear skips FSR 1 and its sharpening pass.",
+      "choices": [
+        { "label": "FSR 1", "set": { "display/upscaler": "fsr" } },
+        { "label": "Bilinear", "set": { "display/upscaler": "bilinear" } }
+      ],
+      "defaults": { "display/upscaler": "fsr" }
+    },
+    {
+      "id": "sharpness",
+      "label": "FSR 1 window sharpening",
+      "help": "Sharpen the enlarged picture. Zero disables this pass.",
+      "slider": { "key": "display/sharpness", "min": 0, "max": 100, "step": 5, "format": "%.0f" },
+      "defaults": { "display/sharpness": "80" },
+      "when": { "display/upscaler": "fsr" }
     },
     {
       "id": "prompts",
