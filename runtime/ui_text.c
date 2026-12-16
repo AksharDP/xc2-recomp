@@ -161,6 +161,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_MODE_DOCKED] = "Docked", [UI_MENU_MODE_HANDHELD] = "Handheld",
 
     [UI_MENU_VOLUME] = "Volume", [UI_MENU_VOLUME_DESC] = "Master volume of the game.",
+    [UI_MENU_SPEAKERS] = "Speakers", [UI_MENU_STEREO] = "Stereo", [UI_MENU_SURROUND] = "5.1",
+    [UI_MENU_SPEAKERS_DESC] = "Automatic selects 5.1 if the startup output has at least six channels. Stereo sources stay on the front speakers. Restart to change the layout.",
     [UI_MENU_AUDIO_DEVICE] = "Output device", [UI_MENU_SYSTEM_OUTPUT] = "System default",
     [UI_MENU_AUDIO_DEVICE_DESC] = "Switch the mixer to another output while audio is playing. If it is unavailable, the game tries the system default.",
 
@@ -516,6 +518,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_MODE_DOCKED] = "底座模式", [UI_MENU_MODE_HANDHELD] = "掌机模式",
 
     [UI_MENU_VOLUME] = "主音量", [UI_MENU_VOLUME_DESC] = "游戏总音量大小。",
+    [UI_MENU_SPEAKERS] = "扬声器", [UI_MENU_STEREO] = "立体声", [UI_MENU_SURROUND] = "5.1",
+    [UI_MENU_SPEAKERS_DESC] = "自动模式在启动时检测到输出设备至少有六个声道时选择 5.1。立体声信号仅通过前置扬声器播放。更改布局后需重启。",
     [UI_MENU_AUDIO_DEVICE] = "输出设备", [UI_MENU_SYSTEM_OUTPUT] = "系统默认",
     [UI_MENU_AUDIO_DEVICE_DESC] = "播放音频时可切换混音器的输出设备。如果该设备不可用，游戏将尝试使用系统默认设备。",
 
@@ -850,6 +854,8 @@ static const char *const text_zh_hant[UI_TEXT_COUNT] = {
     [UI_MENU_MODE_DOCKED] = "底座模式", [UI_MENU_MODE_HANDHELD] = "掌機模式",
 
     [UI_MENU_VOLUME] = "音量", [UI_MENU_VOLUME_DESC] = "遊戲主音量大小。",
+    [UI_MENU_SPEAKERS] = "喇叭", [UI_MENU_STEREO] = "立體聲", [UI_MENU_SURROUND] = "5.1",
+    [UI_MENU_SPEAKERS_DESC] = "自動模式在啟動時偵測到輸出裝置至少有六個聲道時選擇 5.1。立體聲訊號僅透過前置喇叭播放。變更配置後需重新啟動。",
     [UI_MENU_AUDIO_DEVICE] = "輸出裝置", [UI_MENU_SYSTEM_OUTPUT] = "系統預設",
     [UI_MENU_AUDIO_DEVICE_DESC] = "播放音訊時可切換混音器的輸出裝置。如果該裝置無法使用，遊戲會嘗試使用系統預設裝置。",
 

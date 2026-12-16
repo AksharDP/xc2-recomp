@@ -3,7 +3,8 @@
 #include <assert.h>
 
 static void check_prefill(int rate, const char *ms, uint32_t consumed, uint64_t expected) {
-    Mixer m = {.rate = rate, .frame = rate / 200, .prefill = prefill_blocks_for(ms)};
+    float ring[RING_FRAMES * 2] = {0};
+    Mixer m = {.channels = 2, .ring = ring, .rate = rate, .frame = rate / 200, .prefill = prefill_blocks_for(ms)};
     m.playing = 1;
     m.rd = consumed;
     m.wr = consumed;

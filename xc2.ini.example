@@ -270,6 +270,10 @@
 # Use the SDL device name from the Sound tab, or default to follow the system.
 # The mixer switches during playback. A missing output falls back to the system default.
 # audio_device = default
+
+# stereo (default), 5.1 or auto. At startup auto selects 5.1 for devices reporting six or
+# more channels. Changing devices keeps the layout until restart. Stereo sources stay in front.
+# audio_channels = stereo
 # none mixes without opening an audio device.
 # audio = default
 # Audio the output queues before it starts, in ms (0 to 500).
