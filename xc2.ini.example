@@ -18,6 +18,10 @@
 # jiggle_guard = 1
 
 [performance]
+# Experimental on Windows. Commit the guest heap in 1 MiB chunks on first use to lower
+# commit demand. First access can stall. Linux and replay recording keep eager mapping.
+# Restart after changing this option.
+# heap_lazy = 0
 # Preferred Vulkan allocation block size on heaps larger than 1 GiB. Restart to apply.
 # 0 keeps the profile default (16 MiB on compact, allocator default otherwise).
 # 1..1024 MiB overrides it. Smaller blocks can reduce unused space but increase allocation frequency.
