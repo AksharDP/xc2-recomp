@@ -165,6 +165,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_AUDIO_DEVICE_DESC] = "Switch the mixer to another output while audio is playing. If it is unavailable, the game tries the system default.",
 
     [UI_MENU_MOTION] = "Motion controls", [UI_MENU_MOTION_DESC] = "Aiming with the controller's gyroscope.",
+    [UI_MENU_GYRO_AUTO_BIAS] = "Auto-correct gyro drift",
+    [UI_MENU_GYRO_AUTO_BIAS_DESC] = "Rest the controller on a table for three seconds to learn its drift. Very slow turns can be mistaken for drift. Turn this off to clear the correction.",
     [UI_MENU_RUMBLE_STRENGTH] = "Vibration strength",
     [UI_MENU_RUMBLE_STRENGTH_DESC] = "How strong the controller vibrates.",
     [UI_MENU_RUMBLE_CURVE] = "Vibration curve",
@@ -520,6 +522,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_AUDIO_DEVICE_DESC] = "播放音频时可切换混音器的输出设备。如果该设备不可用，游戏将尝试使用系统默认设备。",
 
     [UI_MENU_MOTION] = "体感瞄准", [UI_MENU_MOTION_DESC] = "使用手柄陀螺仪进行视角/体感控制。",
+    [UI_MENU_GYRO_AUTO_BIAS] = "自动校正陀螺仪漂移",
+    [UI_MENU_GYRO_AUTO_BIAS_DESC] = "将手柄放在桌上静置三秒以测量漂移。非常缓慢的转动可能被误判为漂移。关闭此选项可清除校正值。",
     [UI_MENU_RUMBLE_STRENGTH] = "震动强度",
     [UI_MENU_RUMBLE_STRENGTH_DESC] = "手柄震动马达的强度百分比。",
     [UI_MENU_RUMBLE_CURVE] = "震动响应曲线",
@@ -854,6 +858,8 @@ static const char *const text_zh_hant[UI_TEXT_COUNT] = {
     [UI_MENU_AUDIO_DEVICE_DESC] = "播放音訊時可切換混音器的輸出裝置。如果該裝置無法使用，遊戲會嘗試使用系統預設裝置。",
 
     [UI_MENU_MOTION] = "體感操作", [UI_MENU_MOTION_DESC] = "使用手把陀螺儀進行控制。",
+    [UI_MENU_GYRO_AUTO_BIAS] = "自動校正陀螺儀漂移",
+    [UI_MENU_GYRO_AUTO_BIAS_DESC] = "將手把放在桌上靜置三秒以測量漂移。極緩慢的轉動可能被誤判為漂移。關閉此選項可清除校正值。",
     [UI_MENU_RUMBLE_STRENGTH] = "震動強度",
     [UI_MENU_RUMBLE_STRENGTH_DESC] = "手把震動的強度百分比。",
     [UI_MENU_RUMBLE_CURVE] = "震動曲線",

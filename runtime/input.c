@@ -16,6 +16,7 @@
 
 #include "cfg.h"
 #include "dbgcon.h"
+#include "gyro_drift.h"
 #include "host.h"
 #include "input.h"
 #include "input_map.h"
@@ -822,8 +823,8 @@ static int sensors_ready(void) {
 }
 
 int input_motion_enabled(void) {
-    static int on = -1;
-    static unsigned seen;
+    static _Thread_local int on = -1;
+    static _Thread_local unsigned seen;
     unsigned v = cfg_version();
     if (on < 0 || v != seen) {
         seen = v;
@@ -837,6 +838,9 @@ int input_motion_enabled(void) {
 // sensor reads at rest.
 static void motion_main(void *arg) {
     (void)arg;
+    GyroDrift drift = {0};
+    unsigned seen = 0;
+    int auto_bias = -1;
     for (;;) {
         plat_wait_ns(4000000);
         float a[3], g[3];
@@ -847,11 +851,23 @@ static void motion_main(void *arg) {
             have = sensors_ready() && SDL_GetGamepadSensorData(pad, SDL_SENSOR_ACCEL, a, 3) &&
                    SDL_GetGamepadSensorData(pad, SDL_SENSOR_GYRO, g, 3);
         }
+        SDL_JoystickID device = sensor_pad;
         plat_mutex_unlock(&lock);
-        if (!have || !input_motion_enabled()) continue;
+        if (!have || !input_motion_enabled()) {
+            if (drift.device) memset(&drift, 0, sizeof drift);
+            continue;
+        }
+        unsigned version = cfg_version();
+        if (auto_bias < 0 || version != seen) {
+            seen = version;
+            auto_bias = cfg_bool("XC2_GYRO_AUTO_BIAS");
+            if (!auto_bias) memset(&drift, 0, sizeof drift);
+        }
         double acc[3], gyro[3];
         input_motion_axes(a, g, acc, gyro);
-        motion_feed(motion_global(), acc, gyro, kern_now_ns());
+        uint64_t now = kern_now_ns();
+        if (auto_bias && !gyro_correct(&drift, device, now, acc, gyro)) continue;
+        motion_feed(motion_global(), acc, gyro, now);
     }
 }
 
