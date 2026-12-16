@@ -17,7 +17,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from installer import ini, runner, state, steps  # noqa: E402
+from installer import cli, ini, runner, state, steps  # noqa: E402
 from installer import layout as layouts  # noqa: E402
 from installer.events import LauncherReporter, Reporter  # noqa: E402
 from installer.layout import Layout  # noqa: E402
@@ -587,6 +587,45 @@ class EventsTest(unittest.TestCase):
         rep.error('check.disk_space', {'path': 'D:\\x', 'need_gb': 40, 'free_gb': 3}, step='check')
         self.assertEqual(out.getvalue(), '')
         self.assertIn('40 GB needed, 3 GB free', err.getvalue())
+
+    def test_launcher_identifies_one_bad_file(self):
+        out, err = io.StringIO(), io.StringIO()
+        rep = LauncherReporter(out=out, err=err, inputs={'base': Path('a'), 'update': Path('b'),
+                                                       'dlc2': Path('same'), 'torna': Path('same')})
+        rep.error('check.keys_wrong', {'input': 'base'})
+        rep.error('check.base_not_game', {'detail': 'bad\r\nwrong-input keys injected'})
+        rep.error('check.update_is_base', {})
+        rep.error('check.input_damaged', {'input': 'base', 'path': 'b', 'detail': 'short'})
+        rep.error('check.dlc_not_game', {'path': 'same'})
+        rep.error('check.dlc_not_game', {'path': 'unnamed'})
+        messages = err.getvalue().splitlines()
+        self.assertEqual(len(messages), 6)
+        self.assertEqual(out.getvalue().splitlines(), [
+            f'wrong-input {name} {text}' for name, text in zip(('keys', 'base', 'update', 'update'), messages)])
+
+    def test_launcher_sparse_addons_and_legacy_arguments(self):
+        manifest = json.loads((ROOT / 'recomplauncher.json').read_text(encoding='utf-8'))
+        def fail(steps, ctx):
+            self.assertEqual(ctx.options.dlc, [Path(p) for p in files])
+            ctx.reporter.error('check.input_missing', {'input': 'dlc', 'path': str(ctx.options.dlc[-1])})
+            return 'failed'
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(cli.signal, 'signal'), \
+                mock.patch.object(cli, 'run_steps', side_effect=fail):
+            for slot in ('dlc3', 'torna', None):
+                files = ['older.nsp', 'group.nsp', 'again.nsp']
+                args = ['--dlc', *files[:2], '--dlc=' + files[2], '--temp', tmp]
+                for arg in manifest['prepare']['args'][2:]:
+                    if '{input:' not in arg:
+                        args.append(arg.replace('{install}', tmp))
+                    elif slot and '{input:' + slot + '}' in arg:
+                        files.append('extra pack.nsp')
+                        args.append(arg.replace('{input:' + slot + '}', files[-1]))
+                out, err = io.StringIO(), io.StringIO()
+                with mock.patch('sys.stdout', out), mock.patch('sys.stderr', err):
+                    self.assertEqual(cli.main(args), 1)
+                self.assertIn(files[-1], err.getvalue())
+                self.assertEqual(out.getvalue(), f'wrong-input {slot} {err.getvalue()}' if slot else '')
 
     def test_catalog_has_every_id_the_code_uses(self):
         catalog = json.loads((ROOT / 'installer' / 'text' / 'en.json').read_text(encoding='utf-8'))

@@ -1054,7 +1054,7 @@ def dlc_record(f, path, keys, region):
         records = nca_inventory(f, entries, keys)
     except ValueError as e:
         raise_if_damaged(e, 'dlc', path)
-        raise InstallError('check.file_unreadable', input='dlc', detail=str(e)) from None
+        raise InstallError('check.file_unreadable', input='dlc', path=str(path), detail=str(e)) from None
     for record, _ in records:
         if record['content_type'] == AOC_DATA and region.aoc_index(record['title_id']) is not None:
             return record['title_id'], record
