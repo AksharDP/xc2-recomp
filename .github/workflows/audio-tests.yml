@@ -48,6 +48,8 @@ jobs:
           clang -Iruntime -I"$sdl/include" -ffunction-sections -fdata-sections -Wl,--gc-sections \
             tests/audio_output.c -L"$libdir" -Wl,-rpath,"$libdir" -lSDL3 -lm -o "$RUNNER_TEMP/audio-output"
           timeout 120 "$RUNNER_TEMP/audio-output"
+          timeout 120 "$RUNNER_TEMP/audio-output" auto
+          timeout 120 "$RUNNER_TEMP/audio-output" 5.1
       - name: Check that playback starts at every prefill setting
         run: |
           clang -Iruntime -I"$RUNNER_TEMP/sdl3/include" -ffunction-sections -fdata-sections -Wl,--gc-sections \

@@ -52,7 +52,10 @@ RtStats rt_stats(void) {
     return (RtStats){n, kern_threads_created(), hostfn_calls()};
 }
 
-static int readable(uint64_t a, uint64_t n) { return plat_mem_readable(a, n); }
+static int readable(uint64_t a, uint64_t n) {
+    mem_heap_prepare(a, n);
+    return plat_mem_readable(a, n);
+}
 
 void kern_backtrace(const Cpu *c) {
     char d[160];

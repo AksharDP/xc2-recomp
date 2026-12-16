@@ -2603,7 +2603,7 @@ static void bind_vertex_buffers(VkExec *ex) {
     ex->recorded++;
     for (int b = 0; b < 17; b++)
         if (vcls[b]) vk_mem_count(vcls[b], VK_MUSE_VB, vsz[b]);
-    if (rt_trace & RT_TRACE_PERF)
+    if (vk_mem_census_on)
         for (int b = 0; b < 17; b++)
             if (vpool[b]) vk_mem_bound_note(vpool[b]);
     memcpy(B.vb, vb, sizeof vb), memcpy(B.vo, vo, sizeof vo), memcpy(B.vsz, vsz, sizeof vsz), memcpy(B.vstr, vstr, sizeof vstr);
@@ -2724,8 +2724,8 @@ static int shader_memo_on(void) {
 
 // 4-way set-associative by a mix of the state's shaders and formats (the full memcmp against a way decides):
 // states that differ only in blend/depth/attributes hash alike but coexist in the set's ways. Entries are
-// retained while their pipeline is still building (info published by graphics()'s pending return): a hit
-// whose pipeline is not ready yet skips the draw without re-entering graphics() at all.
+// retained while their pipeline is still building (info published by graphics()'s pending return).
+// A pending hit avoids graphics() only when this draw can skip the wait.
 #define PM_N 64
 #define PM_WAYS 4
 static struct { int on; struct { int valid; VkPipeState s; const VkPipeInfo *info; } e[PM_N][PM_WAYS]; } PM = {-1};
@@ -2963,7 +2963,7 @@ static int prepare_draw_once(VkExec *ex, int prim, int32_t count, int restart) {
             VkPipeline mp = __atomic_load_n(&minfo->pipeline, __ATOMIC_ACQUIRE);
             if (mp) info = minfo, pending = 0, p = mp, pm_hit = 1;
             else if (!wait_ms && __atomic_load_n(&minfo->building, __ATOMIC_ACQUIRE))
-                info = minfo, pending = 1, p = VK_NULL_HANDLE, pm_hit = 1;   // still building: skip as graphics() would
+                info = minfo, pending = 1, p = VK_NULL_HANDLE, pm_hit = 1;
             // A null pipeline with building clear is a completed failure: fall through to graphics() so the
             // result is observed there instead of skipping as pending forever.
             if (pm_hit && w) {   // promote to the front way
@@ -2982,16 +2982,18 @@ static int prepare_draw_once(VkExec *ex, int prim, int32_t count, int restart) {
             wait_left_ns = spent < wait_left_ns ? wait_left_ns - spent : 0;
         }
         why = oneshot > 0 ? "one-shot, shader" : wait_ms ? "full-screen" : NULL;
-        if (pending && oneshot < 0 && !deterministic && !vk_exec_targets_recent(ex, skip >= 1)) {
-            perf_count(PERF_CNT_ONESHOT_WAIT);
-            why = "one-shot";
-            if (!w0) w0 = kern_now_ns();
-            p = vk_pipeline_graphics_async(&s, &info, &pending, ONESHOT_WAIT_MS);
-        }
-        if (info && (p || pending)) {   // retain ready and building entries (a failed result re-enters graphics())
-            memmove(&pmset[1], &pmset[0], (PM_WAYS - 1) * sizeof pmset[0]);
-            pmset[0] = (typeof(pmset[0])){1, s, info};
-        }
+    }
+    // The memo key includes target formats but not image identity. A pipeline building for a
+    // recurring pass may also draw into a new image whose contents are generated only once.
+    if (pending && oneshot < 0 && !deterministic && !vk_exec_targets_recent(ex, skip >= 1)) {
+        perf_count(PERF_CNT_ONESHOT_WAIT);
+        why = "one-shot";
+        if (!w0) w0 = kern_now_ns();
+        p = vk_pipeline_graphics_async(&s, &info, &pending, ONESHOT_WAIT_MS);
+    }
+    if (!pm_hit && info && (p || pending)) {   // retain ready and building entries
+        memmove(&pmset[1], &pmset[0], (PM_WAYS - 1) * sizeof pmset[0]);
+        pmset[0] = (typeof(pmset[0])){1, s, info};
     }
     if (check && (pending || !p || info != B.last_ready || !same_static_inputs(&s, &B.st)))
         rt_fatal("vk_exec: reused pipeline differs from the full lookup");

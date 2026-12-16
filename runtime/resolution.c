@@ -16,8 +16,8 @@
 // XC2_RENDER_SCALE sets the share of the game resolution the 3D scene draws in. The game picks that share itself by
 // dynamic resolution (at 100 % in every run so far, even at 19 fps), only inside its full-size render targets, so a scale
 // above 100 would draw outside them: the patch sets "scene" and "scenefull" (recomp/patches-upd.txt) replace the game's
-// share with a fixed smaller or a whole one, and a higher value counts as 100. "game" keeps the dynamic one. Supersampling
-// is a game resolution above the window's.
+// share with a fixed smaller or a whole one. "game" keeps the dynamic one. XC2 supersampling presets
+// grow the frame before the application pool is sized and keep the scene share at 100 percent.
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -30,6 +30,7 @@
 #include "host.h"
 #include "mods.h"
 #include "platform/platform.h"
+#include "xc2_frame.h"
 
 #define BASE_W 1920
 #define BASE_H 1080
@@ -130,8 +131,7 @@ static int xc2_decide(void) {
         // the interface width (the patch page's +0x80, ui_w in xc2_res_init below, which patches-v301.txt's xc2res
         // sites hand to the game's screen-size users; 1279 rather than 1280) leaves the full-screen fades 2.4 pixels short on the
         // right, so the 3D scene showed through along the right and bottom edges during loads and menu fades.
-        unsigned a = w, b = h;
-        while (b) { unsigned t = a % b; a = b, b = t; }
+        unsigned a = xc2_frame_gcd(w, h);
         unsigned bw = w / a, bh = h / a, step = (bw | bh) & 1u ? 2 : 1;
         unsigned n = (unsigned)sqrt(most * XC2_W * XC2_H / ((double)bw * bh)) / step * step;
         unsigned fw, fh;
@@ -143,6 +143,14 @@ static int xc2_decide(void) {
         }
         rt_log("resolution: %ux%u needs more graphics memory than XC2 can address; %ux%u", w, h, fw, fh);
         w = fw, h = fh, area = (double)w * h / (XC2_W * XC2_H);
+    }
+    const char *s = cfg_value("XC2_RENDER_SCALE");
+    if (!strcmp(s, "125") || !strcmp(s, "150") || !strcmp(s, "200")) {
+        unsigned bw = w & ~1u, bh = h & ~1u;
+        w = bw, h = bh;
+        xc2_supersample(&w, &h, (unsigned)atoi(s), (unsigned)(most * XC2_W * XC2_H));
+        area = (double)w * h / (XC2_W * XC2_H);
+        rt_log("resolution: %s %% requested on %ux%u, whole frame %ux%u before window scaling", s, bw, bh, w, h);
     }
     X.w = w & ~1u, X.h = h & ~1u;
     X.extra = extra_for(area);
