@@ -3,6 +3,10 @@
   "format": 1,
   "name": "XC2 Recomp",
   "repo": "AksharDP/xc2-recomp",
+  "system": {
+    "windows": { "version": "10", "graphics": { "vulkan": "1.3" } },
+    "linux": { "glibc": "2.34", "graphics": { "vulkan": "1.3" } }
+  },
   "inputs": [
     {
       "id": "base",
@@ -108,6 +112,7 @@
   ],
   "saves": ["{install}/game/profile"],
   "folders": {
+    "game": [{ "path": "{install}/game" }],
     "saves": [{ "path": "{install}/game/profile" }],
     "logs": [{ "path": "{install}/game/logs" }],
     "mods": [{ "path": "{install}/game/mods" }]
