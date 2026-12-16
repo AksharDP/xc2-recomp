@@ -643,18 +643,33 @@ uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t m
 }
 
 static int (*fault_hook)(uint64_t addr);
+static int (*read_hook)(uint64_t addr);
+
+static int fault_registered;
+
+int plat_mem_read_hook(int (*fn)(uint64_t addr)) {
+    if (!fault_registered) return 0;
+    read_hook = fn;
+    return 1;
+}
 
 // A write access violation (ExceptionInformation[0] == 1) goes to the hook; registered first, before the crash handler.
 static LONG CALLBACK fault_veh(EXCEPTION_POINTERS *ep) {
     const EXCEPTION_RECORD *er = ep->ExceptionRecord;
-    if (er->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || er->NumberParameters < 2 || er->ExceptionInformation[0] != 1)
+    if (er->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || er->NumberParameters < 2)
         return EXCEPTION_CONTINUE_SEARCH;
-    return fault_hook((uint64_t)er->ExceptionInformation[1]) ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
+    ULONG_PTR access = er->ExceptionInformation[0];
+    int (*handler)(uint64_t) = access == 1 ? fault_hook : access == 0 ? read_hook : NULL;
+    if (!handler) return EXCEPTION_CONTINUE_SEARCH;
+    DWORD error = GetLastError();
+    int retry = handler((uint64_t)er->ExceptionInformation[1]);
+    SetLastError(error);
+    return retry ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
 }
 
 void plat_mem_fault_hook(int (*fn)(uint64_t addr)) {
     fault_hook = fn;
-    AddVectoredExceptionHandler(1, fault_veh);
+    fault_registered = AddVectoredExceptionHandler(1, fault_veh) != NULL;
 }
 
 static void (*crash_fn)(const PlatCrash *c);
