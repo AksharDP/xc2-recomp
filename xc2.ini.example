@@ -65,6 +65,10 @@
 # lib_prebuild_threads = 4
 # Build known pipelines ahead of time.
 # pipe_prebuild = 1
+# Allow full Vulkan cache writes every 20 seconds (0) or after 30 minutes and 3 seconds
+# without new pipelines, capped at 32 minutes (1). Normal exit still saves the cache.
+# A crash can cost more shader compilation on the next launch. Restart to apply.
+# pipe_save_quiet = 0
 # Threads that translate known shaders at start (1 to 64; default: half the CPU threads, at most 16).
 # prewarm_xlate = 8
 # Vulkan graphics pipeline library, 0 or 1. Default: on, except on AMD's driver for RDNA 1 and 2 (RX 5000 and 6000).
@@ -196,9 +200,10 @@
 # it. No effect at 16:9. Read at start.
 # output_res = 1280x720
 # hud_center = 1
-# 3D render scale: the scene's size relative to the game resolution: game (its dynamic resolution) or a fixed
-# percentage from 25 to 100; a higher one counts as 100. For supersampling, set output_res above window_size. Read at
-# start.
+# game uses dynamic resolution. A percentage from 25 to 100 fixes the scene size relative to output_res.
+# 125, 150 and 200 enlarge the entire frame including the HUD, up to the game's graphics memory limit.
+# For example, 150 at 1280x720 draws 1920x1080. Use a smaller window to downsample. This costs GPU time and
+# memory. Other values above 100 still count as 100. Frame size mods take priority. Read at start.
 # render_scale = game
 # Anisotropic filtering for mipmapped material samplers that already use it. 0 keeps the game setting, 1 disables
 # it, and 2, 4, 8 or 16 select a level up to the GPU limit. Higher levels can cost GPU time. Read at startup.
@@ -270,6 +275,10 @@
 # Use the SDL device name from the Sound tab, or default to follow the system.
 # The mixer switches during playback. A missing output falls back to the system default.
 # audio_device = default
+
+# stereo (default), 5.1 or auto. At startup auto selects 5.1 for devices reporting six or
+# more channels. Changing devices keeps the layout until restart. Stereo sources stay in front.
+# audio_channels = stereo
 # none mixes without opening an audio device.
 # audio = default
 # Audio the output queues before it starts, in ms (0 to 500).

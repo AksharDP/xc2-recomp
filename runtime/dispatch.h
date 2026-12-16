@@ -55,5 +55,7 @@ typedef struct RtDispatchStats {
 } RtDispatchStats;
 RtDispatchStats rt_dispatch_stats(void);
 
+// A probe child expecting a fatal error on this thread captures stderr and cannot dismiss a dialog.
+void rt_expect_fatal(void);
 // Runtime fatal error: message to stderr, then exit. Used by the dispatcher and the stubs.
 void rt_fatal(const char *fmt, ...) __attribute__((noreturn, format(printf, 1, 2)));
