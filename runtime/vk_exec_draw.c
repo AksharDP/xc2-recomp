@@ -114,6 +114,7 @@ static struct {
     VkPipeline pipe[2];                  // bound per bind point: 0 graphics, 1 compute
     VkPipeState st;                      // the state vk_pipeline_set_dynamic last recorded
     int st_valid;
+    const VkPipeInfo *last_ready;         // graphics pipeline matching st, invalidated on static state writes
     VkBuffer vb[17];                     // vertex buffers last bound
     VkDeviceSize vo[17], vsz[17], vstr[17];
     int vcls[17];                        // their pool class and pool record, for the census
@@ -2752,6 +2753,34 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
 
 static void skip_draw(void) { vk_fsr3_skipped(); }
 
+// Compare the prediction against every byte of the normal state in check mode.
+static int same_static_inputs(const VkPipeState *s, const VkPipeState *last) {
+    VkPipeState predicted = *last;
+    predicted.poly = s->poly;
+    predicted.ds = s->ds;
+    return !memcmp(&predicted, s, sizeof predicted);
+}
+
+static int finish_draw(VkExec *ex, const VkPipeState *s, VkPipeline p, const VkPipeInfo *info, uint32_t fbl) {
+    bind_pipeline(ex, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
+    B.last_ready = info;
+    if (s != &B.st && (!B.st_valid || memcmp(&B.st, s, sizeof *s))) {
+        vk_pipeline_set_dynamic2(ex->cb, s, B.st_valid ? &B.st : NULL);
+        ex->recorded++;
+        B.st = *s, B.st_valid = 1;
+    }
+    record_fixed(ex);
+    repeat_stats(ex, info);
+    bind_resources(ex, info);
+    if (fbl & ex->fb_dirty) feedback_barrier(ex);
+    feedback_written(ex, s);
+    bind_vertex_buffers(ex);
+    if (vk_dump_armed) vk_dump_draw(ex, s, p, info);
+    vk_exec_oq_draw(ex);
+    vk_fsr3_note(ex);
+    return 1;
+}
+
 static int prepare_draw_once(VkExec *ex, int prim, int32_t count, int restart) {
     glow_prim = prim;
     if (ex->fsr3_armed == VK_FSR3_UPSCALE) vk_exec_pass_end(ex);
@@ -2853,11 +2882,50 @@ static int prepare_draw_once(VkExec *ex, int prim, int32_t count, int restart) {
     if (!vs || (has_fs && !fs) || (has_gs && !gs)) return 0;
     uint32_t fbl = feedback_prepare(ex, fs);
     if (fbl == FB_SKIP) return 0;   // a copy this draw samples could not be had: it is not made (feedback_snapshot)
+    uint8_t fb = (uint8_t)((fbl & 0xff ? 1 : 0) | (fbl & 0x100 ? 2 : 0));
+    uint8_t dmw = nvn_depth_minus_w() != 0;
+    static int key_mode = -1;
+    if (key_mode < 0) {
+        const char *e = cfg_value("XC2_PIPE_KEYGEN");
+        key_mode = !strcmp(e, "check") ? 3 : !strcmp(e, "ab") ? 2 : !strcmp(e, "1");
+    }
+    // The bind ops invalidate last_ready for blend, colour, mask, multisample and vertex writes.
+    // Compare the fields written outside the bind ops here. XC2's varying repair also reads
+    // polygon mode, cull and the depth test/write flags (gkey_fill and cloud_volume_composite).
+    const VkPipeState *last = &B.st, *cur = &ex->pipe;
+    int check = 0;
+    if (RT_KNOB_ON(key_mode) && pipe_memo_on() && B.last_ready && B.st_valid &&
+        last->vs == vs && last->fs == fs && last->gs == gs && last->prim == (uint8_t)prim &&
+        last->feedback == fb && last->depth_minus_w == dmw && last->prim_restart == (restart != 0) &&
+        last->samples == cur->samples && last->depth_fmt == cur->depth_fmt &&
+        last->depth_clamp == cur->depth_clamp && last->raster_discard == cur->raster_discard &&
+        last->poly.mode == cur->poly.mode && last->poly.cull == cur->poly.cull &&
+        last->ds.dt == cur->ds.dt && last->ds.dw == cur->ds.dw &&
+        !memcmp(last->color_fmt, cur->color_fmt, sizeof last->color_fmt)) {
+        VkPipeline ready = __atomic_load_n(&B.last_ready->pipeline, __ATOMIC_ACQUIRE);
+        if (ready) {
+            int changed = memcmp(&last->poly, &cur->poly, sizeof last->poly) || memcmp(&last->ds, &cur->ds, sizeof last->ds);
+            if (key_mode == 3) {
+                static unsigned hits, dynamic;
+                dynamic += changed;
+                if (!(++hits & 16383) || hits == 1)
+                    rt_log("vk_exec: checking pipeline reuse, %u hits, %u dynamic changes", hits, dynamic);
+                check = 1;
+            } else {
+                if (bind_stats_on()) BS.pm_hits++;
+                if (!changed) return finish_draw(ex, last, ready, B.last_ready, fbl);
+                VkPipeState updated = *last;
+                updated.poly = cur->poly;
+                updated.ds = cur->ds;
+                return finish_draw(ex, &updated, ready, B.last_ready, fbl);
+            }
+        }
+    }
     VkPipeState s = ex->pipe;
     s.vs = vs, s.fs = fs, s.gs = gs;
-    s.feedback = (uint8_t)((fbl & 0xff ? 1 : 0) | (fbl & 0x100 ? 2 : 0));
+    s.feedback = fb;
     s.prim = (uint8_t)prim;
-    s.depth_minus_w = (uint8_t)(nvn_depth_minus_w() != 0);
+    s.depth_minus_w = dmw;
     s.y_flip = 1;
     s.prim_restart = (uint8_t)(restart != 0);
     const VkPipeInfo *info = NULL;
@@ -2925,6 +2993,8 @@ static int prepare_draw_once(VkExec *ex, int prim, int32_t count, int restart) {
             pmset[0] = (typeof(pmset[0])){1, s, info};
         }
     }
+    if (check && (pending || !p || info != B.last_ready || !same_static_inputs(&s, &B.st)))
+        rt_fatal("vk_exec: reused pipeline differs from the full lookup");
     uint64_t waited = w0 ? kern_now_ns() - w0 : 0;
     static int wait_logs;
     if (why && waited >= 2000000 && wait_logs < 200) {
@@ -2940,22 +3010,7 @@ static int prepare_draw_once(VkExec *ex, int prim, int32_t count, int restart) {
         return 0;
     }
     if (!p || !info) return warn_once(W_PIPELINE, "a graphics pipeline could not be created: draws with it are skipped"), 0;
-    bind_pipeline(ex, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
-    if (!B.st_valid || memcmp(&B.st, &s, sizeof s)) {
-        vk_pipeline_set_dynamic2(ex->cb, &s, B.st_valid ? &B.st : NULL);
-        ex->recorded++;
-        B.st = s, B.st_valid = 1;
-    }
-    record_fixed(ex);
-    repeat_stats(ex, info);
-    bind_resources(ex, info);
-    if (fbl & ex->fb_dirty) feedback_barrier(ex);
-    feedback_written(ex, &s);
-    bind_vertex_buffers(ex);
-    if (vk_dump_armed) vk_dump_draw(ex, &s, p, info);
-    vk_exec_oq_draw(ex);
-    vk_fsr3_note(ex);
-    return 1;
+    return finish_draw(ex, &s, p, info, fbl);
 }
 
 static void bind_index(VkExec *ex, const void *data, uint64_t bytes, VkIndexType type) {
@@ -3437,6 +3492,7 @@ void vk_exec_op_draw(VkExec *ex, uint32_t op, const void *payload) {
     case OP_BIND_STATE: {
         const p_bind_state *b = payload;
         blend_st bs;
+        if (b->kind < 4) B.last_ready = NULL;
         switch (b->kind) {
         case 0:
             memcpy(&bs, b->bytes, sizeof bs);
@@ -3454,6 +3510,7 @@ void vk_exec_op_draw(VkExec *ex, uint32_t op, const void *payload) {
     case OP_BIND_VATTR: {
         const p_bind_vattr *b = payload;
         if (b->first < 0 || b->n < 0 || b->first + b->n > 16) break;
+        B.last_ready = NULL;
         memset(ex->pipe.vattr, 0, sizeof ex->pipe.vattr);   // MNG: the new list replaces the old one
         memcpy(&ex->pipe.vattr[b->first], b->st, sizeof(uint32_t) * (size_t)b->n);
         break;
@@ -3461,6 +3518,7 @@ void vk_exec_op_draw(VkExec *ex, uint32_t op, const void *payload) {
     case OP_BIND_VSTREAM: {
         const p_bind_vstream *b = payload;
         if (b->first < 0 || b->n < 0 || b->first + b->n > 16) break;
+        B.last_ready = NULL;
         memset(ex->pipe.vstream, 0, sizeof ex->pipe.vstream);
         memcpy(&ex->pipe.vstream[b->first], b->st, sizeof(vs_st) * (size_t)b->n);
         break;
