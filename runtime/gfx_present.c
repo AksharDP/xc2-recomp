@@ -35,11 +35,6 @@
 #define VSYNC_NS 1000000000ull
 #define VSYNC_HZ 60
 
-// ---- queue lock
-static PlatRMutex g_ql;
-void vk_queue_lock(void) { plat_rmutex_lock(&g_ql); }
-void vk_queue_unlock(void) { plat_rmutex_unlock(&g_ql); }
-
 // ---- window state shared with the back end
 static VkSurfaceKHR g_surface;
 static volatile int32_t g_dirty;               // the window was resized; swapchain stale
