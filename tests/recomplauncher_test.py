@@ -1,4 +1,4 @@
-"""Keep the launcher's INI choices in step with the runtime. No installed game needed."""
+"""Check the launcher's system requirements and INI choices without an installed game."""
 import json
 from pathlib import Path
 import re
@@ -9,6 +9,26 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class LauncherSettingsTest(unittest.TestCase):
+    def test_system_requirements(self):
+        manifest = json.loads((ROOT / 'recomplauncher.json').read_text(encoding='utf-8'))
+        steps = (ROOT / 'installer/steps.py').read_text(encoding='utf-8')
+        header = (ROOT / 'runtime/vk_require.h').read_text(encoding='utf-8')
+        api = re.search(r'^#define\s+VK_REQUIRE_API\s+VK_API_VERSION_(\d+)_(\d+)', header, re.M)
+        self.assertIsNotNone(api)
+        for platform, field in [('windows', 'version'), ('linux', 'glibc')]:
+            system = manifest['system'][platform]
+            self.assertEqual(system['graphics']['vulkan'], '.'.join(api.groups()))
+            name = 'WINDOWS_NEEDED' if platform == 'windows' else 'GLIBC_NEEDED'
+            minimum = re.search(rf'^{name}\s*=\s*\((\d+),\s*(\d+)\)', steps, re.M)
+            self.assertIsNotNone(minimum)
+            version = system[field].split('.')
+            if len(version) == 1:
+                version.append('0')
+            self.assertEqual(tuple(version), minimum.groups())
+        game = manifest['folders']['game'][0]['path']
+        for program in manifest['start']['program']:
+            self.assertEqual('{install}/' + program.rsplit('/', 1)[0], game)
+
     def test_runtime_choices(self):
         manifest = json.loads((ROOT / 'recomplauncher.json').read_text(encoding='utf-8'))
         source = (ROOT / 'runtime/cfg.c').read_text(encoding='utf-8')
