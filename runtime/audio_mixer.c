@@ -631,9 +631,36 @@ static void walk_step(Walk *w) {   /* the same transitions as advance_voice in a
     if (b->end_of_stream) w->ended = 1;
     walk_skip_empty(w);
 }
-/* Decodes `frames` output samples per channel into out[c][k]; the renderer advances the voice afterwards by the same amount. */
-static void voice_render(AudioRenderer *r, ServerVoice *v, float out[6][MAX_FRAME], int frames) {
-    const double step = v->in.sample_rate * (v->in.pitch > 0 ? v->in.pitch : 1.0) / r->param.sample_rate;
+// At integer positions and unit step, interpolation would only use the current sample.
+// Keep every transition (including a loop mid-block) in the general walker.
+static int pcm16_block(const ServerVoice *v, float out[6][MAX_FRAME], int frames) {
+    unsigned cc = v->in.channel_count;
+    if ((cc != 1 && cc != 2) || !v->valid[v->index]) return 0;
+    const AudrenWaveBuffer *b = &v->buffers[v->index];
+    if (!b->address || b->start < 0 || b->end <= b->start) return 0;
+    uint64_t length = (uint64_t)(b->end - b->start);
+    if (v->offset >= length || (uint64_t)frames > length - v->offset) return 0;
+    uint64_t first = (uint64_t)b->start + v->offset;
+    if (first + frames > b->size / (cc * sizeof(int16_t))) return 0;
+    const uint8_t *p = (const uint8_t *)(uintptr_t)b->address + first * cc * sizeof(int16_t);
+    if (cc == 2) {
+        for (int k = 0; k < frames; ++k) {
+            int16_t pair[2];
+            memcpy(pair, p + k * sizeof pair, sizeof pair);
+            out[0][k] = pair[0] / 32768.0f;
+            out[1][k] = pair[1] / 32768.0f;
+        }
+    } else {
+        for (int k = 0; k < frames; ++k) {
+            int16_t sample;
+            memcpy(&sample, p + k * sizeof sample, sizeof sample);
+            out[0][k] = sample / 32768.0f;
+        }
+    }
+    return 1;
+}
+
+static void voice_resample(ServerVoice *v, float out[6][MAX_FRAME], int frames, double step) {
     Walk w = {v, v->index, v->offset, v->loops_done, {0}, 0, v->adpcm.history[0], v->adpcm.history[1], v->adpcm.buffer, v->adpcm.at};
     memcpy(w.valid, v->valid, sizeof w.valid);
     walk_skip_empty(&w);
@@ -645,6 +672,13 @@ static void voice_render(AudioRenderer *r, ServerVoice *v, float out[6][MAX_FRAM
         while (frac >= 1.0) { frac -= 1.0; walk_step(&w); }
     }
     v->adpcm.history[0] = w.h1; v->adpcm.history[1] = w.h2; v->adpcm.buffer = w.abuf; v->adpcm.at = w.aat;
+}
+
+// The renderer advances the voice separately after mixing.
+static void voice_render(AudioRenderer *r, ServerVoice *v, float out[6][MAX_FRAME], int frames) {
+    const double step = v->in.sample_rate * (v->in.pitch > 0 ? v->in.pitch : 1.0) / r->param.sample_rate;
+    if (v->in.sample_format == FMT_PCM16 && step == 1.0 && v->fraction == 0 && pcm16_block(v, out, frames)) return;
+    voice_resample(v, out, frames, step);
 }
 
 /* ---------- mixing ---------- */
