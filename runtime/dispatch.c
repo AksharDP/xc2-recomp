@@ -40,6 +40,12 @@ static uint64_t g_table_bytes, g_functions;
 static struct { uint64_t addr; GuestFn fn; } g_host[HOST_CAP];
 static uint64_t g_nhost;
 
+static _Thread_local bool fatal_to_log_only;
+
+void rt_expect_fatal(void) {
+    fatal_to_log_only = true;
+}
+
 void rt_fatal(const char *fmt, ...) {
     va_list ap, again;
     va_start(ap, fmt);
@@ -53,6 +59,10 @@ void rt_fatal(const char *fmt, ...) {
     fflush(stdout);
     fflush(stderr);
     crash_fatal(msg);   // a game run: the crash report and its file (crash.c)
+    if (fatal_to_log_only) {
+        va_end(again);
+        _Exit(70);
+    }
     // A game started from the desktop exits with its console window, taking the message along: show it in a box too
     char text[2048];
     int n = snprintf(text, sizeof text, "XC2 Recomp stopped:\n\n");

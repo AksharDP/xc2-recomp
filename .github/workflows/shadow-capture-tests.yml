@@ -55,11 +55,18 @@ jobs:
               "tests/$test.c" runtime/platform/linux.c -pthread -ldl -lm -o "$RUNNER_TEMP/$test"
             timeout 15 "$RUNNER_TEMP/$test"
           done
+      - name: Check normal and deferred pipeline cache writes
+        run: |
+          clang -Wall -Wextra -Werror tests/pipe_autosave.c -o "$RUNNER_TEMP/pipe-autosave"
+          "$RUNNER_TEMP/pipe-autosave"
       - name: Check the released texture budget and eviction limits
         run: |
           clang -Iruntime -I"$VMA_INCLUDE_DIR" -I"$VULKAN_INCLUDE_DIR" -O1 -ffunction-sections -fdata-sections \
             -Wl,--gc-sections tests/texture_budget.c -lm -o "$RUNNER_TEMP/texture-budget"
           timeout 15 "$RUNNER_TEMP/texture-budget"
+          clang -Iruntime -I"$VMA_INCLUDE_DIR" -I"$VULKAN_INCLUDE_DIR" -O1 -ffunction-sections -fdata-sections \
+            -Wl,--gc-sections tests/texture_slots.c -lm -o "$RUNNER_TEMP/texture-slots"
+          timeout 15 "$RUNNER_TEMP/texture-slots"
           clang -Iruntime -I"$VMA_INCLUDE_DIR" -I"$VULKAN_INCLUDE_DIR" -O1 -ffunction-sections -fdata-sections \
             -Wl,--gc-sections tests/texture_pressure.c -lm -o "$RUNNER_TEMP/texture-pressure"
           timeout 15 "$RUNNER_TEMP/texture-pressure"
