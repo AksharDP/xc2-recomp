@@ -57,8 +57,8 @@ name (`installer/layout.py` `Layout.versions`), so its numbering may differ from
 Each release installs into its own folder, so both can sit side by side: `xc2-install.json` records the release
 (`region`), the build bakes its title id into `xc2.exe` (`rt_title_id` in `modules.c`: the save data and program id
 the game sees, and the title id folders `runtime/mods.c` looks in), and the code patch table is the release's
-(`Region.patch_table` in `tools/xc2_titles.py`: Japan's 3.0.0 and 3.0.1 have the code and data of 3.0.1 and both share
-`recomp/patches-v301.txt`; an update without a table runs at the console's 30 fps and 1280x720, since the
+(`Region.patch_table` in `tools/xc2_titles.py`: Japan's 3.0.0 and 3.0.1 have the code and data of the Western 3.0.1
+and both share `recomp/patches-v301.txt`; an update without a table runs at the console's 30 fps and 1280x720, since the
 runtime's frame rate and resolution code reads `main`'s data only with those patch sets). A mod's title id folders are
 the installed release's, so a mod that holds folders of both works on either. `tools/cheats.py` and
 `tools/exefs_patches.py` take the release from the program id in `main.npdm`.
