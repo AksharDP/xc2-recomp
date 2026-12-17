@@ -78,7 +78,8 @@ From the repository root, in PowerShell. Every step that depends on the game ver
    American and European release. `--region jp --record <update version>` writes such hashes from your files instead
    of checking against them (base 1.0.0 and the update's ExeFS and merged RomFS; check them against a second dump
    before committing). It refuses while either expected file exists, so recording a new Japanese update means removing
-   `expected-xc2-jp-1.0.0.json` first and checking that it comes back the same. Japan's 3.0.0 and 3.0.1 mains have
+   `expected-xc2-jp-1.0.0.json` first. The recorded base file has its own `_comment` and fields, so compare only its
+   `exefs_sha256` with the committed one (`git diff`), then restore the committed file (`git restore`). Japan's 3.0.0 and 3.0.1 mains have
    the code and data of the American and European 3.0.1, so `v300jp` and `v301jp` take `recomp\patches-v301.txt` too
    (`PATCH_TABLES` in `tools/xc2_titles.py`; pass that file to `gen.py` below). An update without a table runs as the
    console does (30 fps, 1280x720).
