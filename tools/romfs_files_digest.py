@@ -14,6 +14,8 @@ release by someone with the game:
         --write tools\\data\\expected-xc2-3.0.1.json
     .venv-py314\\Scripts\\python tools\\romfs_files_digest.py --romfs build\\extracted\\v300jp\\romfs ^
         --write tools\\data\\expected-xc2-jp-3.0.0.json
+    .venv-py314\\Scripts\\python tools\\romfs_files_digest.py --romfs build\\extracted\\v301jp\\romfs ^
+        --write tools\\data\\expected-xc2-jp-3.0.1.json
 
 An install folder's romfs/ works too. Only the digest goes into tools/data, never file names or data.
 """

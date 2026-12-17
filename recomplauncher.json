@@ -19,7 +19,7 @@
     },
     {
       "id": "update",
-      "label": "The game's last update (3.0.1; 3.0.0 for the Japanese release): a .nup, or an .nsp with keys, of the same release as the base game.",
+      "label": "The game's last update (3.0.1; 3.0.0 also accepted for the Japanese release): a .nup, or an .nsp with keys, of the same release as the base game.",
       "role": "update",
       "formats": [
         { "type": "file", "extensions": ["nup"] },
@@ -241,7 +241,7 @@
     {
       "id": "game_sharpening",
       "label": "Game sharpening",
-      "help": "Changes the game's own sharpening on Western 3.0.1 and Japanese 3.0.0. Requires a restart. FSR sharpening is separate.",
+      "help": "Changes the game's own sharpening on Western 3.0.1 and Japanese 3.0.0/3.0.1. Requires a restart. FSR sharpening is separate.",
       "choices": [
         { "label": "On", "set": { "display/no_game_sharpen": "0" } },
         { "label": "Off", "set": { "display/no_game_sharpen": "1" } }

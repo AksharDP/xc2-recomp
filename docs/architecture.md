@@ -113,7 +113,7 @@ Every guest thread is a host thread. XCX assumes Horizon's scheduler: three appl
   (or `XC2_NO_GAME_SHARPEN=1`) disables the game's separate final scene sharpening after a restart. Patch set
   `xc2nosh` zeros its strength before `main+0x7f6c20` selects the `ENABLE_SHARPEN` shader variant and uploads the
   coefficients, preserving the rest of that pass. This leaves game temporal AA and FSR settings independent:
-  `sharpness = 0` disables FSR 1's RCAS only, and `upscaler = bilinear` avoids its window scaling. Western 3.0.1 and Japanese 3.0.0 share this patch table (`tools/xc2_titles.py`,
+  `sharpness = 0` disables FSR 1's RCAS only, and `upscaler = bilinear` avoids its window scaling. Western 3.0.1 and Japanese 3.0.0/3.0.1 share this patch table (`tools/xc2_titles.py`,
   `PATCH_TABLES`); native validation so far covers Western 3.0.1 only. This component addresses the game sharpening part of issue #182.
   `aa = fxaa` or `aa = smaa` (`XC2_AA`, applies at once) adds post-process anti-aliasing, mainly for `game_taa = 0`:
   `vk_fsr3_note` follows the resolve's target 4 to the tone map, and when the tone map's pass ends `vk_aa.c` copies the
