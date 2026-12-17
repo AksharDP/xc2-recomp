@@ -96,7 +96,7 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_HALF_SHADOWS_DESC] = "Halves the width and height of the three shadow cascades. Shadows may look softer or more jagged. Restart required.",
     [UI_MENU_NO_GAME_SHARPEN] = "Disable game sharpening",
     [UI_MENU_NO_GAME_SHARPEN_DESC] = "Restart required. Uses the game's unsharpened shader variant. "
-                                     "FSR sharpening has a separate slider. Included for Western 3.0.1 and Japanese 3.0.0.",
+                                     "FSR sharpening has a separate slider. Included for Western 3.0.1 and Japanese 3.0.0/3.0.1.",
     [UI_MENU_AA] = "Post-process anti-aliasing",
     [UI_MENU_AA_DESC] = "Smooths jagged edges of the 3D scene after it is drawn; the interface stays untouched. Meant "
                         "for when game temporal anti-aliasing is off. FXAA is the lighter one and softens the picture "
@@ -473,7 +473,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_HALF_SHADOWS] = "半分辨率阴影贴图",
     [UI_MENU_HALF_SHADOWS_DESC] = "将三级级联阴影贴图的宽度和高度减半。阴影可能变得模糊或出现锯齿。重启后生效。",
     [UI_MENU_NO_GAME_SHARPEN] = "禁用游戏锐化",
-    [UI_MENU_NO_GAME_SHARPEN_DESC] = "重启后生效。使用游戏未锐化的着色器变体。FSR 锐化另有独立滑块。适用于欧美版 3.0.1 与日版 3.0.0。",
+    [UI_MENU_NO_GAME_SHARPEN_DESC] = "重启后生效。使用游戏未锐化的着色器变体。FSR 锐化另有独立滑块。适用于欧美版 3.0.1 与日版 3.0.0/3.0.1。",
     [UI_MENU_FSR3] = "AMD FSR 超分",
     [UI_MENU_RTAO] = "光线追踪环境光遮蔽（实验性）",
     [UI_MENU_RTAO_DESC] = "使用 AMD FSR 超分时，根据可见表面添加接触阴影。需要支持 Vulkan 光线查询，重启后生效。可能降低帧率并导致边缘闪烁。",
@@ -811,7 +811,7 @@ static const char *const text_zh_hant[UI_TEXT_COUNT] = {
     [UI_MENU_HALF_SHADOWS] = "半解析度陰影貼圖",
     [UI_MENU_HALF_SHADOWS_DESC] = "將三級串聯陰影貼圖的寬度和高度減半。陰影可能變得模糊或出現鋸齒。重新啟動後生效。",
     [UI_MENU_NO_GAME_SHARPEN] = "停用遊戲銳化",
-    [UI_MENU_NO_GAME_SHARPEN_DESC] = "重新啟動後生效。使用遊戲未銳化的著色器變體。FSR 銳化另有獨立滑桿。支援歐美版 3.0.1 與日版 3.0.0。",
+    [UI_MENU_NO_GAME_SHARPEN_DESC] = "重新啟動後生效。使用遊戲未銳化的著色器變體。FSR 銳化另有獨立滑桿。支援歐美版 3.0.1 與日版 3.0.0/3.0.1。",
     [UI_MENU_FSR3] = "AMD FSR 升頻",
     [UI_MENU_RTAO] = "光線追蹤環境光遮蔽（實驗性）",
     [UI_MENU_RTAO_DESC] = "使用 AMD FSR 升頻時，根據可見表面加入接觸陰影。需要支援 Vulkan 光線查詢，重新啟動後生效。可能降低幀率並導致邊緣閃爍。",
