@@ -637,7 +637,7 @@ PFN_vkUpdateDescriptorSetWithTemplate vk_pipeline_update_tpl_fn(void);
 // the previous mode. 1 needs vk_caps.gpl (the independent-sets flag comes with the extension).
 int vk_pipeline_set_indep(int on);
 typedef struct {
-    uint64_t graphics, compute, failures, hits, layouts, push_layouts, async_built, pending_skips;
+    uint64_t graphics, compute, failures, hits, layouts, push_layouts, async_built, pending_lookups;
     uint64_t setdyn_calls, setdyn_prev, setdyn_vi;   // vk_pipeline_set_dynamic2: calls, with a previous state, vertex-input emits
     uint64_t cs_calls, cs_hits;                      // vk_pipeline_compute calls / lock-free cache hits
 } VkPipeStats;

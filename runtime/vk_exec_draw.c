@@ -3008,6 +3008,8 @@ static int prepare_draw_once(VkExec *ex, int prim, int32_t count, int restart) {
                pending ? ", skipped after all" : "", count, ex->pass_w, ex->pass_h, tg);
     }
     if (pending) {   // a background worker is building it: the draw is skipped until it is ready
+        // Count once after any one-shot retry, including pending hits served entirely by the pipeline memo.
+        perf_count(PERF_CNT_PIPE_SKIP);
         if (vk_dump_armed) vk_dump_note("draw skipped (pipeline building): program %llu", (unsigned long long)ex->prog->serial);
         return 0;
     }
