@@ -2880,6 +2880,15 @@ static int prepare_draw_once(VkExec *ex, int prim, int32_t count, int restart) {
         if (gs_wait) gs = shader_for(ex, NVN_STAGE_GS, &has_gs, NULL, 1);
     }
     if (!vs || (has_fs && !fs) || (has_gs && !gs)) return 0;
+    if (vk_skip_graphics) {
+        // Both stages report first matches, even when either alone would cull the draw.
+        int skip_vs = vk_skip_shader(vs);
+        int skip_fs = vk_skip_shader(fs);
+        if (skip_vs || skip_fs) {
+            draw_culled = 1;
+            return 0;
+        }
+    }
     uint32_t fbl = feedback_prepare(ex, fs);
     if (fbl == FB_SKIP) return 0;   // a copy this draw samples could not be had: it is not made (feedback_snapshot)
     uint8_t fb = (uint8_t)((fbl & 0xff ? 1 : 0) | (fbl & 0x100 ? 2 : 0));
@@ -3346,7 +3355,7 @@ static void op_dispatch(VkExec *ex, const p_dispatch *d) {
     dummies_init();
     int present;
     const GfxShader *cs = shader_for(ex, NVN_STAGE_CS, &present, NULL, 0);   // synchronous: a skipped dispatch changes results
-    if (!cs) return;
+    if (!cs || (vk_skip_compute && vk_skip_shader(cs))) return;
     const VkPipeInfo *info = NULL;
     VkPipeline p = vk_pipeline_compute(cs, &info);
     if (!p || !info) return warn_once(W_PIPELINE, "a compute pipeline could not be created: dispatches with it are skipped");
@@ -3372,7 +3381,7 @@ static void op_dispatch_ind(VkExec *ex, const p_dispatch_ind *d) {
     dummies_init();
     int present;
     const GfxShader *cs = shader_for(ex, NVN_STAGE_CS, &present, NULL, 0);
-    if (!cs) return;
+    if (!cs || (vk_skip_compute && vk_skip_shader(cs))) return;
     const VkPipeInfo *info = NULL;
     VkPipeline p = vk_pipeline_compute(cs, &info);
     if (!p || !info) return warn_once(W_PIPELINE, "a compute pipeline could not be created: dispatches with it are skipped");

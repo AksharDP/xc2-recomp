@@ -119,3 +119,23 @@ opening cloud volumes. Try it when clouds or menus look wrong on a GPU whose log
 To check the opening clouds, compare the title screen at 1280×720 with the default setting and with the repair
 off. Look below the button prompt and along the edges of the moving clouds during the opening credits.
 With the repair on, the block pattern should disappear while the rain stays visible.
+
+## Isolate a shader in a graphics report
+
+Use a disposable profile. These diagnostics deliberately omit work and can leave later draws or
+dispatches reading incomplete results. Do not save during a test or use the resulting FPS as a benchmark.
+
+For first-run flicker, record a control with no filters before narrowing the search. Use
+`XC2_SHOTS=w23-52:0.05` for a sequence between 23 and 52 seconds of game time. Omit `--shot`
+because it makes pipeline creation synchronous and can hide missing draws. Repeat with the same
+cache and compare the log's skipped draw counts. These captures precede final window scaling.
+
+1. Capture the affected frame with `XC2_DUMP`. In `passes.txt`, find the draw or dispatch and read its
+   `input` line. The numbers on this line identify the shader inputs across translator builds. The hashes
+   on the preceding line identify the translated SPIR-V.
+2. Relaunch with `XC2_SKIP_FS` (fragment), `XC2_SKIP_VS` (vertex) or `XC2_SKIP_CS` (compute) set to the
+   corresponding input ID. Each accepts up to 32 comma- or space-separated hexadecimal prefixes of 1–16
+   digits. Prefer all 16 digits to avoid matching unrelated shaders.
+3. Check the log for the first match of each prefix. The filter applies for the entire run, including
+   startup, even with frame capture off. A missing effect helps locate the relevant draw but does not
+   establish which shader or input caused the problem. Remove the settings and restart to restore rendering.
