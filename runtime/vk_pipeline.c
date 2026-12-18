@@ -2670,11 +2670,10 @@ static VkPipeline graphics(const VkPipeState *s, const VkPipeInfo **info, int as
         if (wait_ms && !p->building) perf_count(PERF_CNT_PIPE_WAIT);
     }
     int wait = p && p->building && !p->info.pipeline;
-    if (wait) P.stats.pending_skips++;
+    if (wait) P.stats.pending_lookups++;
     VkPipeline pipe = p ? p->info.pipeline : VK_NULL_HANDLE;
     plat_mutex_unlock(&P.lock);
     if (wait) {
-        perf_count(PERF_CNT_PIPE_SKIP);
         if (pending) *pending = 1;
         if (info && p) *info = &p->info;   // publish the building entry: the draw-side pipe memo retains it
         return VK_NULL_HANDLE;
