@@ -79,6 +79,7 @@ int probe_cfg(void) {
     // Clearing only XC2_ would expose inherited legacy XCX_ overrides.
     static const char *const profile_keys[] = {
         "DEVICE_PROFILE", "XLATE_PROCS", "PREWARM_XLATE", "VRAM_HEADROOM", "LOW_TEXTURE_CACHE", "FPS_LIMIT", "ASTC_BAND",
+        "FPS60", "WINDOW_SIZE", "OUTPUT_RES", "RENDER_SCALE", "GPU_NAME", "GPU_INDEX",
         "SPLIT_ALT", "SPLIT_ALT_DRAWS", "SPLIT_ALT_US", "SPLIT_DRAWS", "SPLIT_US"
     };
     for (size_t i = 0; i < sizeof profile_keys / sizeof *profile_keys; ++i) {
@@ -116,6 +117,34 @@ int probe_cfg(void) {
     CHECK(cfg_load(path) && !cfg_compact() && !cfg_get("XC2_XLATE_PROCS"), "desktop keeps normal shader workers");
     CHECK(!cfg_bool("XC2_ASTC_BAND"), "desktop retains the default ASTC decoder");
     plat_setenv("XC2_DEVICE_PROFILE", NULL);
+    static const char igpu[] = "[display]\ndevice_profile = igpu\nrender_scale =\n[frame rate]\nfps_limit =\n";
+    CHECK(plat_file_write(path, igpu, sizeof igpu - 1) && cfg_load(path), "load igpu profile");
+    CHECK(cfg_compact() && EQ(cfg_device_profile(), "igpu") && cfg_bool("XC2_ASTC_BAND") &&
+          !cfg_bool("XC2_VRAM_HEADROOM"), "igpu inherits compact settings");
+    CHECK(EQ(cfg_get("XC2_RENDER_SCALE"), "67") && EQ(cfg_get("XC2_OUTPUT_RES"), "1280x720") &&
+          EQ(cfg_get("XC2_WINDOW_SIZE"), "1280x720"), "igpu keeps 720p output");
+    CHECK(EQ(cfg_get("XC2_FPS_LIMIT"), "30") && !cfg_bool("XC2_FPS60"), "igpu frame rate");
+    CHECK(!cfg_get("XC2_GPU_NAME") && !cfg_get("XC2_GPU_INDEX"), "igpu leaves adapter selection alone");
+    cfg_set("XC2_RENDER_SCALE", "75");
+    CHECK(EQ(cfg_get("XC2_RENDER_SCALE"), "75"), "scale overrides igpu default");
+    plat_setenv("XC2_RENDER_SCALE", "100");
+    CHECK(EQ(cfg_get("XC2_RENDER_SCALE"), "100"), "environment wins over scale override");
+    plat_setenv("XC2_RENDER_SCALE", NULL);
+    cfg_set("XC2_FPS_LIMIT", "60");
+    CHECK(EQ(cfg_get("XC2_FPS_LIMIT"), "60"), "frame limit overrides igpu default");
+    const char *const profile_overrides[] = {"XC2_RENDER_SCALE", "XC2_FPS_LIMIT"};
+    cfg_reset(profile_overrides, 2);
+    CHECK(EQ(cfg_get("XC2_RENDER_SCALE"), "67") && EQ(cfg_get("XC2_FPS_LIMIT"), "30"),
+          "reset restores igpu scale and limit");
+    static const char legacy[] = "[display]\ndevice_profile = igpu\n[frame rate]\nfps60 = 1\n";
+    CHECK(plat_file_write(path, legacy, sizeof legacy - 1) && cfg_load(path), "load legacy frame setting");
+    CHECK(!cfg_get("XC2_FPS_LIMIT") && cfg_bool("XC2_FPS60"), "legacy fps60 keeps the 120 fps fallback");
+    cfg_set("XC2_FPS_LIMIT", "45");
+    CHECK(EQ(cfg_get("XC2_FPS_LIMIT"), "45"), "explicit limit wins over legacy fps60");
+    cfg_reset(profile_overrides, 2);
+    plat_setenv("XC2_FPS60", "0");
+    CHECK(!cfg_get("XC2_FPS_LIMIT") && !cfg_bool("XC2_FPS60"), "legacy environment setting selects 30 fps");
+    plat_setenv("XC2_FPS60", NULL);
     plat_file_delete(path);
     CHECK(!cfg_load(path), "clear test profile");
 
