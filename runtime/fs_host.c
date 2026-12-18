@@ -888,10 +888,10 @@ static uint32_t mount_cache(const char *name, int index) {
 #define AOC_UNSEARCHED MODS_PACK_UNSEARCHED   // the one pack the game mounts but leaves out of the packs it asks for files
 // The port's own pack, listed when the player has no pack the game would ask for a file: with none, the game reads
 // bf2.ard directly and only a mount can give it the redrawn prompts. The game does three things with a listed index
-// (the same code in 3.0.1 and the Japanese 3.0.0): it mounts it as aoc<index>:, adds that mount to the places it looks
-// for files, and reads key.bin of packs 1 to 6, the only check that grants add-on content. So an index above 6 that no
-// title uses unlocks nothing and touches no save data. Its folder does not exist: the pack holds only what
-// prompts_aoc_path and mod_aoc_path answer for.
+// (the same code in Western 3.0.1 and Japanese 3.0.0/3.0.1): it mounts it as aoc<index>:, adds that mount to the
+// places it looks for files, and reads key.bin of packs 1 to 6, the only check that grants add-on content. So an
+// index above 6 that no title uses unlocks nothing and touches no save data. Its folder does not exist: the pack holds
+// only what prompts_aoc_path and mod_aoc_path answer for.
 #define AOC_PORT_PACK MODS_PACK_PORT
 
 static void aoc_dir(int index, char *out, size_t cap) { snprintf(out, cap, "%s/../aoc/%d", rt_config()->romfs, index); }
@@ -1207,6 +1207,7 @@ static uint32_t write_file(uint64_t h, int64_t offset, const void *buffer, uint6
     if (!plat_file_id(f, &id)) rt_fatal("fs: host save size");
     if ((uint64_t)offset + size > id.size && !(mode & FS_OPEN_APPEND)) return FS_R_APPEND_REQUIRED;
     if (file->save) save_touched();
+    mem_heap_prepare((uintptr_t)buffer, size);
     for (uint64_t done = 0; done < size;) {
         uint32_t chunk = size - done > 0x40000000 ? 0x40000000 : (uint32_t)(size - done);
         int64_t put = plat_file_pwrite(f, (const uint8_t *)buffer + done, chunk, (uint64_t)offset + done);

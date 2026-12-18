@@ -69,11 +69,9 @@ static const char *const text_en[UI_TEXT_COUNT] = {
                                 "to the screen's edges, instead of keeping the interface in a 16:9 area at the left. "
                                 "No effect at 16:9.",
     [UI_MENU_RENDER_SCALE] = "3D render scale",
-    [UI_MENU_RENDER_SCALE_DESC] = "Size of the 3D scene relative to the game resolution; the game scales it up to "
-                                  "that size. Game leaves it to the game's dynamic resolution (70 to 100 %); a "
-                                  "percentage fixes it. "
-                                  "For supersampling, set the game resolution above the window's. Takes effect after "
-                                  "a restart.",
+    [UI_MENU_RENDER_SCALE_DESC] = "Game uses dynamic resolution (70 to 100 %). Up to 100 % sets the scene size. "
+                                  "Above 100 % enlarges the whole frame within XC2's memory limit. A smaller window "
+                                  "downsamples it. High GPU and memory cost. Restart required.",
     [UI_MENU_RENDER_SCALE_GAME] = "Game (dynamic)",
     [UI_MENU_MATERIAL_LOD_BIAS] = "Texture LOD bias",
     [UI_MENU_MATERIAL_LOD_BIAS_DESC] = "Negative values sharpen distant textures but can cause shimmering. Positive values soften them. Zero keeps the game and FSR settings.",
@@ -98,7 +96,7 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_HALF_SHADOWS_DESC] = "Halves the width and height of the three shadow cascades. Shadows may look softer or more jagged. Restart required.",
     [UI_MENU_NO_GAME_SHARPEN] = "Disable game sharpening",
     [UI_MENU_NO_GAME_SHARPEN_DESC] = "Restart required. Uses the game's unsharpened shader variant. "
-                                     "FSR sharpening has a separate slider. Included for Western 3.0.1 and Japanese 3.0.0.",
+                                     "FSR sharpening has a separate slider. Included for Western 3.0.1 and Japanese 3.0.0/3.0.1.",
     [UI_MENU_AA] = "Post-process anti-aliasing",
     [UI_MENU_AA_DESC] = "Smooths jagged edges of the 3D scene after it is drawn; the interface stays untouched. Meant "
                         "for when game temporal anti-aliasing is off. FXAA is the lighter one and softens the picture "
@@ -161,6 +159,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_MODE_DOCKED] = "Docked", [UI_MENU_MODE_HANDHELD] = "Handheld",
 
     [UI_MENU_VOLUME] = "Volume", [UI_MENU_VOLUME_DESC] = "Master volume of the game.",
+    [UI_MENU_SPEAKERS] = "Speakers", [UI_MENU_STEREO] = "Stereo", [UI_MENU_SURROUND] = "5.1",
+    [UI_MENU_SPEAKERS_DESC] = "Automatic selects 5.1 if the startup output has at least six channels. Stereo sources stay on the front speakers. Restart to change the layout.",
     [UI_MENU_AUDIO_DEVICE] = "Output device", [UI_MENU_SYSTEM_OUTPUT] = "System default",
     [UI_MENU_AUDIO_DEVICE_DESC] = "Switch the mixer to another output while audio is playing. If it is unavailable, the game tries the system default.",
 
@@ -288,6 +288,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_LIB_PREBUILD_THREADS_DESC] = "Threads used for the prebuild; Automatic picks a number from your CPU.",
     [UI_MENU_PIPE_PREBUILD] = "Pipeline prebuild",
     [UI_MENU_PIPE_PREBUILD_DESC] = "Builds known pipelines ahead of time.",
+    [UI_MENU_PIPE_SAVE_QUIET] = "Defer pipeline cache writes",
+    [UI_MENU_PIPE_SAVE_QUIET_DESC] = "Waits 30–32 minutes between full cache writes to reduce interruptions. Saves on normal exit. A crash may require more recompilation.",
     [UI_MENU_PREWARM_XLATE] = "Translator prewarm",
     [UI_MENU_PREWARM_XLATE_DESC] = "Threads that translate known shaders at start; Automatic takes half the CPU threads, at most 16.",
     [UI_MENU_GPL] = "Graphics pipeline library",
@@ -461,7 +463,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_HUD_CENTER] = "界面适配宽屏",
     [UI_MENU_HUD_CENTER_DESC] = "游戏分辨率宽于 16:9 时：菜单居中，场景与战斗 HUD 移至屏幕边缘，而不是将界面留在左侧的 16:9 区域内。16:9 下无效果。",
     [UI_MENU_RENDER_SCALE] = "3D 渲染比例",
-    [UI_MENU_RENDER_SCALE_DESC] = "3D 场景相对于游戏分辨率的缩放比例，随后由游戏放大至游戏分辨率。“跟随游戏”使用原版动态分辨率（70% 至 100%）；设为百分比则固定比例。若要超采样，可将游戏分辨率设高于窗口尺寸。重启后生效。",
+    [UI_MENU_RENDER_SCALE_DESC] = "“跟随游戏”使用动态分辨率（70% 至 100%）。100% 及以下调整场景大小。超过 100% 时，在游戏内存限制内放大整个画面，再缩小到较小的窗口。会增加显卡负载和内存占用。重启后生效。",
     [UI_MENU_RENDER_SCALE_GAME] = "跟随游戏（动态）",
     [UI_MENU_MATERIAL_LOD_BIAS] = "纹理 LOD 偏移",
     [UI_MENU_MATERIAL_LOD_BIAS_DESC] = "负值使远处纹理更清晰，但可能引起闪烁。正值使纹理更柔和。零保留游戏和 FSR 设置。",
@@ -483,7 +485,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_HALF_SHADOWS] = "半分辨率阴影贴图",
     [UI_MENU_HALF_SHADOWS_DESC] = "将三级级联阴影贴图的宽度和高度减半。阴影可能变得模糊或出现锯齿。重启后生效。",
     [UI_MENU_NO_GAME_SHARPEN] = "禁用游戏锐化",
-    [UI_MENU_NO_GAME_SHARPEN_DESC] = "重启后生效。使用游戏未锐化的着色器变体。FSR 锐化另有独立滑块。适用于欧美版 3.0.1 与日版 3.0.0。",
+    [UI_MENU_NO_GAME_SHARPEN_DESC] = "重启后生效。使用游戏未锐化的着色器变体。FSR 锐化另有独立滑块。适用于欧美版 3.0.1 与日版 3.0.0/3.0.1。",
     [UI_MENU_FSR3] = "AMD FSR 超分",
     [UI_MENU_RTAO] = "光线追踪环境光遮蔽（实验性）",
     [UI_MENU_RTAO_DESC] = "使用 AMD FSR 超分时，根据可见表面添加接触阴影。需要支持 Vulkan 光线查询，重启后生效。可能降低帧率并导致边缘闪烁。",
@@ -528,6 +530,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_MODE_DOCKED] = "底座模式", [UI_MENU_MODE_HANDHELD] = "掌机模式",
 
     [UI_MENU_VOLUME] = "主音量", [UI_MENU_VOLUME_DESC] = "游戏总音量大小。",
+    [UI_MENU_SPEAKERS] = "扬声器", [UI_MENU_STEREO] = "立体声", [UI_MENU_SURROUND] = "5.1",
+    [UI_MENU_SPEAKERS_DESC] = "自动模式在启动时检测到输出设备至少有六个声道时选择 5.1。立体声信号仅通过前置扬声器播放。更改布局后需重启。",
     [UI_MENU_AUDIO_DEVICE] = "输出设备", [UI_MENU_SYSTEM_OUTPUT] = "系统默认",
     [UI_MENU_AUDIO_DEVICE_DESC] = "播放音频时可切换混音器的输出设备。如果该设备不可用，游戏将尝试使用系统默认设备。",
 
@@ -652,6 +656,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_LIB_PREBUILD_THREADS_DESC] = "用于预构建阶段库的线程数；“自动”会根据 CPU 核心数自动决定。",
     [UI_MENU_PIPE_PREBUILD] = "管线预构建",
     [UI_MENU_PIPE_PREBUILD_DESC] = "提前预编译已知图形管线。",
+    [UI_MENU_PIPE_SAVE_QUIET] = "延迟写入管线缓存",
+    [UI_MENU_PIPE_SAVE_QUIET_DESC] = "每隔 30–32 分钟才完整写入缓存，以减少卡顿。正常退出时仍会保存。崩溃后可能需要重新编译更多管线。",
     [UI_MENU_PREWARM_XLATE] = "着色器转译器预热线程数",
     [UI_MENU_PREWARM_XLATE_DESC] = "启动时并行转译已知着色器的线程数；“自动”取 CPU 线程数的一半（最多 16）。",
     [UI_MENU_GPL] = "图形管线库 (GPL)",
@@ -807,7 +813,7 @@ static const char *const text_zh_hant[UI_TEXT_COUNT] = {
     [UI_MENU_HUD_CENTER] = "介面適配寬螢幕",
     [UI_MENU_HUD_CENTER_DESC] = "遊戲解析度寬於 16:9 時：選單置中，場景與戰鬥 HUD 移至螢幕邊緣，而不是將介面留在左側的 16:9 區域內。16:9 下無效果。",
     [UI_MENU_RENDER_SCALE] = "3D 算繪比例",
-    [UI_MENU_RENDER_SCALE_DESC] = "3D 場景相對於遊戲解析度的比例，之後會放大至遊戲解析度。「跟隨遊戲」使用原版動態解析度（70% 至 100%）；百分比則固定比例。若要超採樣，可將遊戲解析度設高於視窗大小。重新啟動後生效。",
+    [UI_MENU_RENDER_SCALE_DESC] = "「跟隨遊戲」使用動態解析度（70% 至 100%）。100% 以下（含）調整場景大小。超過 100% 時，在遊戲記憶體限制內放大整個畫面，再縮小至較小的視窗。會增加顯示卡負載和記憶體用量。重新啟動後生效。",
     [UI_MENU_RENDER_SCALE_GAME] = "跟隨遊戲（動態）",
     [UI_MENU_MATERIAL_LOD_BIAS] = "材質 LOD 偏移",
     [UI_MENU_MATERIAL_LOD_BIAS_DESC] = "負值使遠處材質更清晰，但可能引起閃爍。正值使材質更柔和。零保留遊戲和 FSR 設定。",
@@ -829,7 +835,7 @@ static const char *const text_zh_hant[UI_TEXT_COUNT] = {
     [UI_MENU_HALF_SHADOWS] = "半解析度陰影貼圖",
     [UI_MENU_HALF_SHADOWS_DESC] = "將三級串聯陰影貼圖的寬度和高度減半。陰影可能變得模糊或出現鋸齒。重新啟動後生效。",
     [UI_MENU_NO_GAME_SHARPEN] = "停用遊戲銳化",
-    [UI_MENU_NO_GAME_SHARPEN_DESC] = "重新啟動後生效。使用遊戲未銳化的著色器變體。FSR 銳化另有獨立滑桿。支援歐美版 3.0.1 與日版 3.0.0。",
+    [UI_MENU_NO_GAME_SHARPEN_DESC] = "重新啟動後生效。使用遊戲未銳化的著色器變體。FSR 銳化另有獨立滑桿。支援歐美版 3.0.1 與日版 3.0.0/3.0.1。",
     [UI_MENU_FSR3] = "AMD FSR 升頻",
     [UI_MENU_RTAO] = "光線追蹤環境光遮蔽（實驗性）",
     [UI_MENU_RTAO_DESC] = "使用 AMD FSR 升頻時，根據可見表面加入接觸陰影。需要支援 Vulkan 光線查詢，重新啟動後生效。可能降低幀率並導致邊緣閃爍。",
@@ -874,6 +880,8 @@ static const char *const text_zh_hant[UI_TEXT_COUNT] = {
     [UI_MENU_MODE_DOCKED] = "底座模式", [UI_MENU_MODE_HANDHELD] = "掌機模式",
 
     [UI_MENU_VOLUME] = "音量", [UI_MENU_VOLUME_DESC] = "遊戲主音量大小。",
+    [UI_MENU_SPEAKERS] = "喇叭", [UI_MENU_STEREO] = "立體聲", [UI_MENU_SURROUND] = "5.1",
+    [UI_MENU_SPEAKERS_DESC] = "自動模式在啟動時偵測到輸出裝置至少有六個聲道時選擇 5.1。立體聲訊號僅透過前置喇叭播放。變更配置後需重新啟動。",
     [UI_MENU_AUDIO_DEVICE] = "輸出裝置", [UI_MENU_SYSTEM_OUTPUT] = "系統預設",
     [UI_MENU_AUDIO_DEVICE_DESC] = "播放音訊時可切換混音器的輸出裝置。如果該裝置無法使用，遊戲會嘗試使用系統預設裝置。",
 
@@ -998,6 +1006,8 @@ static const char *const text_zh_hant[UI_TEXT_COUNT] = {
     [UI_MENU_LIB_PREBUILD_THREADS_DESC] = "預先建置使用的執行緒數量；「自動」會依您的 CPU 自動決定。",
     [UI_MENU_PIPE_PREBUILD] = "管線預先建置",
     [UI_MENU_PIPE_PREBUILD_DESC] = "預先建置已知的繪圖管線。",
+    [UI_MENU_PIPE_SAVE_QUIET] = "延後寫入管線快取",
+    [UI_MENU_PIPE_SAVE_QUIET_DESC] = "每隔 30–32 分鐘才完整寫入快取，以減少卡頓。正常結束時仍會儲存。當機後可能需要重新編譯更多管線。",
     [UI_MENU_PREWARM_XLATE] = "轉譯器預熱執行緒數",
     [UI_MENU_PREWARM_XLATE_DESC] = "啟動時預先轉譯已知著色器的執行緒數；「自動」取 CPU 執行緒數的一半（最多 16）。",
     [UI_MENU_GPL] = "圖形管線庫 (GPL)",

@@ -34,7 +34,7 @@ static int save_ok = 1;                         // the last cfg_save_to wrote (o
 // logged as unknown. A new variable goes here too, or its ini key logs a harmless "unknown key" line.
 static const char *const known[] = {
     "VMA_BLOCK_MIB",
-    "AA", "AB", "ANISOTROPY", "APP_POOL", "ASSUME_FOCUS", "ASTC", "ASTC_BAND", "ASTC_TIME", "ASYNC_PREEMPT", "AUDIO", "AUDIO_DEVICE", "AUDIO_OFF", "AUDIO_PREFILL_MS",
+    "AA", "AB", "ANISOTROPY", "APP_POOL", "ASSUME_FOCUS", "ASTC", "ASTC_BAND", "ASTC_TIME", "ASYNC_PREEMPT", "AUDIO", "AUDIO_CHANNELS", "AUDIO_DEVICE", "AUDIO_OFF", "AUDIO_PREFILL_MS",
     "BACKGROUND_WINDOW", "BIND_A", "BIND_B", "BIND_DOWN", "BIND_L", "BIND_LCLICK", "BIND_LEFT", "BIND_LSTICK_DOWN", "BIND_LSTICK_LEFT",
     "BIND_LSTICK_RIGHT", "BIND_LSTICK_UP", "BIND_MINUS",
     "BIND_PLUS", "BIND_R", "BIND_RCLICK", "BIND_RIGHT", "BIND_RSTICK_DOWN", "BIND_RSTICK_LEFT", "BIND_RSTICK_RIGHT", "BIND_RSTICK_UP",
@@ -42,12 +42,12 @@ static const char *const known[] = {
     "BIND_ZL", "BIND_ZR", "BLOCK_VIEWS_3D", "CALLCAP", "CALLCAP_FILES", "CALLCAP_MB", "CALLCAP_MS", "CAPTURE", "CLOTH_REALTIME", "CORE_DIAG", "CORE_FLOAT", "COPY_CACHE", "COPY_PAR", "COPY_PAR_MIN", "CRASH_DUMP", "CRASH_TEST", "CRIT", "CRIT_OUT", "CUTSCENE_30", "DEBUG_CONSOLE", "DESC_TEMPLATE", "DEVICE_PROFILE", "DRAW_CALLERS", "DUMP", "DUMP_BUF", "DUMP_DIR", "DUMP_LOG", "DUMP_MESH", "DUMP_ONLY", "DUMP_PASS", "DUMP_PASS_ONLY", "DUMP_RAWF", "DUMP_SKIP_RUNS", "DUMP_TEX", "DUMP_UBO",
     "EFFSPD_FIX", "EXEFS", "FEEDBACK", "FEEDBACK_SNAP", "FIX_C0", "FIX_ZERO", "FLIGHT", "FLIGHT_AT", "FLIGHT_CPU", "FLIGHT_DIR", "FLIGHT_EXIT", "FLIGHT_FRAMES",
     "FLIGHT_SLOW_MS", "FNPROF", "FLIGHT_SPIKE_MS", "FLIGHT_THUMBS", "FPS60", "FPS_LIMIT", "FRAME_BOUND", "FRAME_GEN", "FRAME_GEN_TEST", "FRAME_GUARD","FREEZE_IDLE", "FREE_CORES", "FSR3", "RTAO", "RT_REFLECTIONS", "RT_GI", "FSR_BUILTIN", "FSR_DEBUG_VIEW", "FSR_JITTER", "FSR_MIP_BIAS", "FSR_REACTIVE", "FSR_SHARPNESS", "FSR_VERSION", "GAME_TAA", "FULLSCREEN", "GAMEPAD_ONLY", "GAME_LANGS", "GATHER_BIAS", "GLOW_AUDIT", "GLOW_FULL", "GLOW_ORTHO", "GPL", "GPL_DRAW_BUILD", "GPU",
-    "GPU_INDEX", "GPU_NAME", "GYRO_AUTO_BIAS", "GYRO_BIAS", "GYRO_CALIBRATION", "HANG_DUMP", "HIGHFPS_FIX", "HID_TRACE", "HUD_CENTER", "INFLATE_CACHE", "INFLATE_STATS", "INPUT", "INPUT_RECORD", "INPUT_SCRIPT", "JIGGLE_GUARD", "JOB_POLL", "LANG", "LIB_PREBUILD",
+    "GPU_INDEX", "GPU_NAME", "GYRO_AUTO_BIAS", "GYRO_BIAS", "GYRO_CALIBRATION", "HANG_DUMP", "HEAP_LAZY", "HIGHFPS_FIX", "HID_TRACE", "HUD_CENTER", "INFLATE_CACHE", "INFLATE_STATS", "INPUT", "INPUT_RECORD", "INPUT_SCRIPT", "JIGGLE_GUARD", "JOB_POLL", "LANG", "LIB_PREBUILD",
     "LIB_PREBUILD_KEEP", "LIB_PREBUILD_THREADS", "LOCALE", "LOD_GUARD", "LOW_TEXTURE_CACHE", "LSTICK_DEADZONE", "MATERIAL_LOD_BIAS", "MEMORY", "MENU_LANG", "MENU_TEST",
     "MENU_TEST_DIR", "MENU_TEST_SET", "MINIMAL_LAYOUT", "MIRROR_GAP", "MIRROR_LAZY", "MIRROR_STAGE", "MIRROR_WB", "MODS_BUILD", "MODS_DIR", "MODS_DISABLED", "MODS_ORDER", "MOTION", "MOUSE_SENS", "MOVIE_HOST", "MOVIE_PACE",
-    "ONE_PER_CORE", "ONLY_PROG", "OPERATION_MODE", "NO_GAME_SHARPEN", "OQ_GPU", "OQ_VISIBLE", "OUTPUT_RES", "PACE", "PAD_BACKGROUND", "PAD_LAYOUT", "PATCH_OUTPUT", "PATCH_SCENE", "PERF_OVERLAY", "PERF_SLOW_MS", "PICTURE_FIT", "PIPELINE_CACHE", "PIPE_MEMO", "PIPE_PREBUILD", "PIPE_SKIP", "PIPE_SYNC", "PIPE_WAIT",
+    "ONE_PER_CORE", "ONLY_PROG", "OPERATION_MODE", "NO_GAME_SHARPEN", "OQ_GPU", "OQ_VISIBLE", "OUTPUT_RES", "PACE", "PAD_BACKGROUND", "PAD_LAYOUT", "PATCH_OUTPUT", "PATCH_SCENE", "PERF_CENSUS", "PERF_OVERLAY", "PERF_SLOW_MS", "PICTURE_FIT", "PIPELINE_CACHE", "PIPE_KEYGEN", "PIPE_MEMO", "PIPE_PREBUILD", "PIPE_SAVE_QUIET", "PIPE_SKIP", "PIPE_SYNC", "PIPE_VI", "PIPE_WAIT",
     "POWER_THROTTLING", "PREWARM_XLATE", "PROBE_MOVIE", "PROBE_MOVIE_SHOT", "PROFILE", "PROFILE_CHAINS", "PROFILE_DIR", "PROFILE_FRAMES",
-    "PROFILE_MAIN", "PROFILE_RENDER", "PROG_COPY", "PROMPTS", "PULSE_FIX", "PUSH_SKIP", "PUSH_STAGE", "QTE_FIX", "QTE_GRADE_BY_RING", "RDOC", "RDOC_DIR", "RDOC_DLL", "REALTIME", "REC_END", "REEXEC",
+    "PROFILE_MAIN", "PROFILE_RENDER", "PROG_COPY", "PROMPTS", "PULSE_FIX", "PUSH_SKIP", "PUSH_STAGE", "QTE_FIX", "QTE_GRADE_BY_RING", "RDOC", "RDOC_DIR", "RDOC_DLL", "REALTIME", "REC_ASYNC", "REC_BEGIN", "REC_END", "REEXEC",
     "RENDER_SCALE", "REPLAY_ASYNC", "RES_BUFFER",
     "REPLAY_CHECK", "RESOLVE_CHECK", "ROMFS", "ROMFS_INDEX", "ROMFS_MMAP", "ROMFS_MODS", "ROMFS_PATCHES",
     "ROMFS_PROOF_DIR", "ROMFS_VERIFY", "RSTICK_DEADZONE", "RUMBLE", "RUMBLE_CURVE", "RUMBLE_STRENGTH", "RUMBLE_TRIGGERS", "SEA_TOP", "SHADER_CACHE", "HALF_SHADOWS", "SHADOW", "SHADOW_CAPTURE",
@@ -72,7 +72,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"DEVICE_PROFILE", "display"},
     {"MODS_DIR", "mods"}, {"MODS_ORDER", "mods"}, {"MODS_DISABLED", "mods"}, {"MODS_BUILD", "mods"},
     {"MENU_LANG", "language"}, {"LANG", "language"}, {"GAME_LANGS", "language"}, {"OPERATION_MODE", "language"},
-    {"VOLUME", "audio"}, {"AUDIO_DEVICE", "audio"},
+    {"VOLUME", "audio"}, {"AUDIO_CHANNELS", "audio"}, {"AUDIO_DEVICE", "audio"},
     {"GYRO_CALIBRATION", "input"}, {"GYRO_BIAS", "input"},
     {"MOTION", "input"}, {"GYRO_AUTO_BIAS", "input"}, {"RUMBLE_STRENGTH", "input"}, {"RUMBLE_CURVE", "input"}, {"RUMBLE_TRIGGERS", "input"},
     {"GAMEPAD_ONLY", "input"},
@@ -90,14 +90,17 @@ static const struct { const char *key, *section; } sections[] = {
     {"VMA_BLOCK_MIB", "performance"},
     {"TIMER_1MS", "performance"}, {"POWER_THROTTLING", "performance"}, {"PROG_COPY", "performance"}, {"WAIT_SPIN_US", "performance"}, {"PIPE_WAIT", "performance"}, {"PIPE_SKIP", "performance"},
     {"LIB_PREBUILD", "performance"}, {"LIB_PREBUILD_THREADS", "performance"}, {"PIPE_PREBUILD", "performance"},
+    {"PIPE_SAVE_QUIET", "performance"},
     {"PREWARM_XLATE", "performance"}, {"GPL", "performance"}, {"ASTC", "performance"}, {"ASTC_BAND", "performance"}, {"MEMORY", "performance"},
     {"TEX_RELEASED_MIB", "performance"}, {"TEX_VRAM_PRESSURE", "performance"},
     {"TEX_ALIAS", "performance"}, {"LOW_TEXTURE_CACHE", "performance"}, {"LOD_GUARD", "performance"}, {"FEEDBACK_SNAP", "performance"}, {"FIX_C0", "performance"}, {"FIX_ZERO", "performance"},
-    {"BIND_SKIP", "performance"}, {"SHADER_MEMO", "performance"}, {"PIPE_MEMO", "performance"}, {"TEX_MEMO", "performance"}, {"DESC_TEMPLATE", "performance"},
+    {"HEAP_LAZY", "performance"},
+    {"BIND_SKIP", "performance"}, {"SHADER_MEMO", "performance"}, {"PIPE_KEYGEN", "performance"}, {"PIPE_MEMO", "performance"}, {"PIPE_VI", "performance"}, {"TEX_MEMO", "performance"}, {"DESC_TEMPLATE", "performance"},
     {"PUSH_SKIP", "performance"}, {"SPLIT_DRAWS", "performance"}, {"SPLIT_US", "performance"}, {"VK_VALIDATION", "performance"},
     {"VK_DYN_VERTEX", "performance"}, {"VK_DYN_A2C", "performance"}, {"VK_SUBGROUP_PIN", "performance"},
     {"VARYING_REPAIR", "performance"},
     {"TRACE", "diagnostics"}, {"FLIGHT", "diagnostics"}, {"FLIGHT_SPIKE_MS", "diagnostics"}, {"DEBUG_CONSOLE", "diagnostics"},
+    {"PERF_CENSUS", "diagnostics"},
 };
 
 // The settings the menu shows: the value in effect when the key is unset, and what the key accepts. The only place a
@@ -112,7 +115,7 @@ static const CfgMeta metas[] = {
     {"VK_PRESENT", "mailbox", "mailbox|fifo|immediate", LIVE}, {"GPU_INDEX", "", NULL, RESTART},
     {"PERF_OVERLAY", "off", "off|fps|full", LIVE},
     {"ANISOTROPY", "0", "0|1|2|4|8|16", RESTART}, {"MATERIAL_LOD_BIAS", "0", "-2..2", RESTART},
-    {"OUTPUT_RES", "1280x720", NULL, RESTART}, {"RENDER_SCALE", "game", "game|50|67|75|100", RESTART},
+    {"OUTPUT_RES", "1280x720", NULL, RESTART}, {"RENDER_SCALE", "game", "game|50|67|75|100|125|150|200", RESTART},
     {"HUD_CENTER", "1", "0|1", RESTART},
     {"GAME_TAA", "1", "0|1", RESTART}, {"NO_GAME_SHARPEN", "0", "0|1", RESTART},
     {"HALF_SHADOWS", "0", "0|1", RESTART}, {"AA", "off", "off|fxaa|smaa", LIVE},
@@ -132,6 +135,7 @@ static const CfgMeta metas[] = {
     {"OPERATION_MODE", "docked", "docked|handheld", RESTART},
     // Sound, Controls
     {"VOLUME", "100", "0..100", LIVE},
+    {"AUDIO_CHANNELS", "stereo", "auto|stereo|5.1", RESTART},
     {"AUDIO_DEVICE", "default", NULL, LIVE},
     {"MOTION", "1", "0|1", LIVE}, {"RUMBLE_STRENGTH", "130", "0..300", LIVE}, {"RUMBLE_CURVE", "0.6", "0.2..1.5", LIVE},
     {"GAMEPAD_ONLY", "0", "0|1", LIVE},
@@ -155,18 +159,20 @@ static const CfgMeta metas[] = {
     {"PIPE_WAIT", "default", "default|draw", RESTART}, {"PIPE_SKIP", "fullscreen", "strict|any|fullscreen", RESTART},
     {"LIB_PREBUILD", "1", "0|1", RESTART}, {"LIB_PREBUILD_THREADS", "", "1..64", RESTART},
     {"PIPE_PREBUILD", "1", "0|1", RESTART}, {"PREWARM_XLATE", "", "1..64", RESTART}, {"GPL", "", "0|1", RESTART},
+    {"PIPE_SAVE_QUIET", "0", "0|1", RESTART},
     // textures and memory
     {"ASTC", "auto", "auto|gpu|native|cpu", RESTART}, {"ASTC_BAND", "0", "0|1", RESTART},
     {"MEMORY", "auto", "auto|import|mirror|verify", RESTART},
     {"STG_LAZY", "1", "0|1", RESTART},
     {"TEX_RELEASED_MIB", "0", "0..65536", RESTART}, {"TEX_VRAM_PRESSURE", "0", "0..100", RESTART},
     {"TEX_ALIAS", "1", "0|1", RESTART}, {"LOW_TEXTURE_CACHE", "0", "0|1", RESTART}, {"ZSTD_NATIVE", "1", "0|1", RESTART}, {"ZSTD_CHECK", "0", "0|1", RESTART},
+    {"HEAP_LAZY", "0", "0|1", RESTART},
     {"ZLIB_NATIVE", "1", "0|1", RESTART}, {"ZLIB_CHECK", "0", "0|1", RESTART},
     {"INFLATE_CACHE", "0", "0|1", RESTART}, {"INFLATE_STATS", "0", "0|1", RESTART},
     // render fixes. FEEDBACK_SNAP has no fixed default: unset it is 0 on NVIDIA GPUs and 1 elsewhere (vk_exec_draw.c
     // snap_setting), so its consumer reads cfg_get, not cfg_int.
     {"LOD_GUARD", "1", "0|1", RESTART}, {"FEEDBACK_SNAP", "", "0|1|2", RESTART}, {"SUBMIT_WAIT", "0", "0|1", RESTART}, {"FRAME_GUARD", "auto", "auto|0|1", RESTART}, {"FIX_C0", "1", "0|1", RESTART}, {"FIX_ZERO", "1", "0|1", RESTART},
-    {"BIND_SKIP", "1", "0|1", RESTART}, {"SHADER_MEMO", "1", "0|1", RESTART}, {"PIPE_MEMO", "1", "0|1", RESTART}, {"TEX_MEMO", "1", "0|1", RESTART},
+    {"BIND_SKIP", "1", "0|1", RESTART}, {"SHADER_MEMO", "1", "0|1", RESTART}, {"PIPE_KEYGEN", "0", "0|1|check|ab", RESTART}, {"PIPE_MEMO", "1", "0|1", RESTART}, {"PIPE_VI", "0", "0|1|check|ab", RESTART}, {"TEX_MEMO", "1", "0|1", RESTART},
     {"DESC_TEMPLATE", "1", "0|1", RESTART},
     {"OQ_GPU", "1", "0|1", RESTART},   // samples-passed reports also written by the GPU in command order (vk_exec_xfer.c)
     {"STOP_FRAME", "0", "0..1000000000", RESTART},   // diagnostic: a run ends at this frame
@@ -188,6 +194,7 @@ static const CfgMeta metas[] = {
     // diagnostics
     {"TRACE", "", NULL, RESTART}, {"FLIGHT", "0", "0|1", RESTART}, {"FLIGHT_SPIKE_MS", "100", "0..60000", RESTART},
     {"HID_TRACE", "0", "0|1", RESTART},
+    {"PERF_CENSUS", "1", "0|1", RESTART},
     {"INPUT_RECORD", "", NULL, RESTART},
     {"DEBUG_CONSOLE", "", NULL, RESTART},   // dbgcon.c: the folder of its cmd.txt and out.txt
 };

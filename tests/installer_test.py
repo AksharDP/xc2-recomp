@@ -17,7 +17,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from installer import ini, runner, state, steps  # noqa: E402
+from installer import cli, ini, runner, state, steps  # noqa: E402
 from installer import layout as layouts  # noqa: E402
 from installer.events import LauncherReporter, Reporter  # noqa: E402
 from installer.layout import Layout  # noqa: E402
@@ -231,6 +231,25 @@ class CleanupLanguageTest(unittest.TestCase):
                         self.assertEqual(after, before.replace('game_langs = en-US\n', 'game_langs = en-US ko\n'))
                         if name == 'xcx.ini':
                             self.assertFalse((dest / name).exists())
+
+    def test_launcher_languages_survive_update(self):
+        manifest = json.loads((ROOT / 'recomplauncher.json').read_text(encoding='utf-8'))
+        settings = {s['id']: s for s in manifest['settings']}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.cleanup(root, mode='install')
+            config = root / 'game' / 'xc2.ini'
+            for game in settings['lang']['choices']:
+                for menu in settings['menu_lang']['choices']:
+                    lang = game['set']['language/lang']
+                    overlay = menu['set']['language/menu_lang']
+                    with self.subTest(lang=lang, overlay=overlay):
+                        config.write_text(f'[language]\nlang = {lang}\nmenu_lang = {overlay}\ngame_langs = ja\n',
+                                          encoding='utf-8')
+                        after = self.cleanup(root)
+                        self.assertEqual(ini.get_language(after), lang)
+                        self.assertEqual(ini.get_value(after, 'menu_lang'), overlay)
+                        self.assertEqual(ini.get_value(after, 'game_langs'), 'en-US ko')
 
     def test_explicit_language_choice_still_wins(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -588,6 +607,46 @@ class EventsTest(unittest.TestCase):
         self.assertEqual(out.getvalue(), '')
         self.assertIn('40 GB needed, 3 GB free', err.getvalue())
 
+    def test_launcher_identifies_one_bad_file(self):
+        out, err = io.StringIO(), io.StringIO()
+        rep = LauncherReporter(out=out, err=err, inputs={'base': Path('a'), 'update': Path('b'),
+                                                       'dlc2': Path('same'), 'torna': Path('same')})
+        rep.error('check.keys_wrong', {'input': 'base'})
+        rep.error('check.base_not_game', {'detail': 'bad\r\nwrong-input keys injected'})
+        rep.error('check.update_is_base', {})
+        rep.error('check.input_damaged', {'input': 'base', 'path': 'b', 'detail': 'short'})
+        rep.error('check.dlc_not_game', {'path': 'same'})
+        rep.error('check.dlc_not_game', {'path': 'unnamed'})
+        rep.error('check.exefs_failed', {'input': 'base', 'log': 'extract.log'})
+        messages = err.getvalue().splitlines()
+        self.assertEqual(len(messages), 7)
+        self.assertEqual(out.getvalue().splitlines(), [
+            f'wrong-input {name} {text}' for name, text in zip(('keys', 'base', 'update', 'update'), messages)])
+
+    def test_launcher_sparse_addons_and_legacy_arguments(self):
+        manifest = json.loads((ROOT / 'recomplauncher.json').read_text(encoding='utf-8'))
+        def fail(steps, ctx):
+            self.assertEqual(ctx.options.dlc, [Path(p) for p in files])
+            ctx.reporter.error('check.input_missing', {'input': 'dlc', 'path': str(ctx.options.dlc[-1])})
+            return 'failed'
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(cli.signal, 'signal'), \
+                mock.patch.object(cli, 'run_steps', side_effect=fail):
+            for slot in ('dlc3', 'torna', None):
+                files = ['older.nsp', 'group.nsp', 'again.nsp']
+                args = ['--dlc', *files[:2], '--dlc=' + files[2], '--temp', tmp]
+                for arg in manifest['prepare']['args'][2:]:
+                    if '{input:' not in arg:
+                        args.append(arg.replace('{install}', tmp))
+                    elif slot and '{input:' + slot + '}' in arg:
+                        files.append('extra pack.nsp')
+                        args.append(arg.replace('{input:' + slot + '}', files[-1]))
+                out, err = io.StringIO(), io.StringIO()
+                with mock.patch('sys.stdout', out), mock.patch('sys.stderr', err):
+                    self.assertEqual(cli.main(args), 1)
+                self.assertIn(files[-1], err.getvalue())
+                self.assertEqual(out.getvalue(), f'wrong-input {slot} {err.getvalue()}' if slot else '')
+
     def test_catalog_has_every_id_the_code_uses(self):
         catalog = json.loads((ROOT / 'installer' / 'text' / 'en.json').read_text(encoding='utf-8'))
         used = set()
@@ -690,6 +749,38 @@ class NupTest(unittest.TestCase):
                                           'romfs': BASE_ROMFS}),
                              (XC2 + 0x800, 0x110000, 1, {'exefs': UPDATE_EXEFS, 'romfs': UPDATE_ROMFS}),
                              (XC2 + 0x1001, 0, 2, {'romfs': {'aoc.bin': b'dlc'}})])
+
+    def test_launcher_matches_selected_update_source(self):
+        other = self.tmp / 'other.nup'
+        for version, field in ((0x100000, 'base'), (0x120000, 'update')):
+            make_nup(other, [(XC2 + 0x800, version, 1, {'exefs': UPDATE_EXEFS})])
+            ctx = SimpleNamespace(options=SimpleNamespace(base=self.path, update=other), state={}, temp=self.tmp)
+            with mock.patch.object(steps, 'known_versions', return_value=['3.0.1']), \
+                    mock.patch.object(steps, 'expected_of', return_value={}), \
+                    mock.patch.object(steps.extract, 'exefs_problems', return_value=[]), \
+                    mock.patch.object(steps.extract, 'identify_update', side_effect=ValueError), \
+                    self.assertRaises(runner.InstallError) as cm:
+                steps.Check().versions(ctx)
+            self.assertEqual(cm.exception.id, 'check.update_wrong_version')
+            rep = LauncherReporter(inputs={'base': self.path, 'update': other})
+            self.assertEqual(rep.wrong_input(cm.exception.id, cm.exception.params), field)
+
+    def test_launcher_addon_errors(self):
+        rep = LauncherReporter(inputs={'base': self.path, 'dlc4': self.tmp / 'extra.nsp'})
+        with mock.patch.object(steps, 'nup_packages', return_value=[
+                (self.nup.Nup(self.path), SimpleNamespace(title='0000000000000000'))]), \
+                self.assertRaises(runner.InstallError) as cm:
+            steps.nup_aoc([], steps.xc2_titles.DEFAULT)
+        self.assertEqual(cm.exception.params['title'], '0000000000000000')
+        self.assertEqual(rep.wrong_input(cm.exception.id, cm.exception.params), 'base')
+        path = self.tmp / 'extra.nsp'
+        path.touch()
+        for detail, field in [('Expected NCA3', 'keys'), ('unknown format', 'dlc4')]:
+            with mock.patch.object(steps, 'container_entries', return_value=(None, [])), \
+                    mock.patch.object(steps, 'nca_inventory', side_effect=ValueError(detail)), \
+                    self.assertRaises(runner.InstallError) as cm:
+                steps.dlc_record(None, path, {}, steps.xc2_titles.DEFAULT)
+            self.assertEqual(rep.wrong_input(cm.exception.id, cm.exception.params), field)
 
     def test_packages_and_layered_romfs(self):
         n = self.nup.Nup(self.path)

@@ -146,8 +146,9 @@ RUNTIME_SOURCES = sorted(build_game.INSTALL_SIDE | {n for names in mod_abi.SOURC
 
 VERSION_TAG = 'v301'   # installer/layout.py version_tag: the generated/ and build/extracted/ name of 3.0.1
 EXPECTED = 'expected-xc2-3.0.1.json'
-# The last update of each release (tools/xc2_titles.py REGIONS): the setup checks a .nup against its romfs.files_sha256
-NUP_EXPECTED = [EXPECTED, 'expected-xc2-jp-3.0.0.json']
+# The updates of each release (tools/xc2_titles.py REGIONS) a .nup can hold: the setup checks it against its
+# romfs.files_sha256
+NUP_EXPECTED = [EXPECTED, 'expected-xc2-jp-3.0.0.json', 'expected-xc2-jp-3.0.1.json']
 PROBES = ['--probe-kernel', '--probe-vkexec', '--probe-nvn-tex', '--probe-shader']
 
 

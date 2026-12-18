@@ -158,6 +158,7 @@ static int import_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
     r->import_lo = addr & ~(al - 1);
     r->import_hi = (addr + size + al - 1) & ~(al - 1);
     uint64_t n = r->import_hi - r->import_lo;
+    mem_heap_prepare(r->import_lo, n);
     VkMemoryHostPointerPropertiesEXT hp = {.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
     VkResult res = p_host_props ? p_host_props(c->device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
                                                (void *)(uintptr_t)r->import_lo, &hp)
@@ -551,6 +552,7 @@ static void flag_names(uint32_t f, char *buf, size_t n) {
 // One line per (kind, flags) group of the live pools, then the bytes the replay bound or copied per frame by pool
 // class since the previous census (the first one: since frame 1200). Logged at frame 1800 (in the world from the
 // run-game saves), at frame 600, and with XC2_TRACE=perf every 1800 frames.
+int vk_mem_census_on;
 static void dirty_frame(uint64_t frame);
 
 static void mirror_log(uint64_t frame);
@@ -562,7 +564,7 @@ static void vram_log(uint64_t frame);
 void vk_mem_census(uint64_t frame) {
     static uint64_t window_start;
     if ((rt_trace & RT_TRACE_PERF) && frame % 600 == 0) vram_log(frame);
-    if ((rt_trace & RT_TRACE_PERF) && !vk_mirror_on) dirty_frame(frame);
+    if (vk_mem_census_on) dirty_frame(frame);
     if ((rt_trace & RT_TRACE_PERF) ? frame % 60 == 0 : frame == 600 || frame == 1800)
         mirror_log(frame), shadow_log(frame);   // mirror_log also logs the write-watch line
     if (frame == 1200) {   // loading is over: the first window starts here
@@ -1501,7 +1503,7 @@ void vk_mem_dirty_submit(void) {
     // The mirror's own line replaces the census, and so does the shadow line with captures: the census's write-watch
     // queries at every submit were a fifth of the replay thread on the Steam Deck, under XC2_TRACE=perf only, so the
     // benchmark ran slower than play.
-    if (!(rt_trace & RT_TRACE_PERF) || vk_mirror_on || shadow_cap) return;
+    if (!vk_mem_census_on) return;
     uint64_t t0 = kern_now_ns();
     uint32_t prev = dirty_sub;   // the submit whose replay noted the bindings
     dirty_sub = prev + 1 ? prev + 1 : 1;
@@ -1878,6 +1880,11 @@ static void mirror_mode(int discrete, int host_import, uint32_t vendor, int gpu_
         rt_log("mem: XC2_SHADOW_CAPTURE is off with VRAM mirrors (%s): the shadows keep their per-part sync", why);
         shadow_cap = 0;
     }
+    // A mirror or a shadow capture already reports its own transfers. The optional
+    // census scans every bound pool even on frames that need no uploads.
+    vk_mem_census_on = (rt_trace & RT_TRACE_PERF) && !vk_mirror_on && !shadow_cap && cfg_bool("XC2_PERF_CENSUS");
+    if ((rt_trace & RT_TRACE_PERF) && !vk_mirror_on && !shadow_cap && !vk_mem_census_on)
+        rt_log("mem: XC2_PERF_CENSUS=0 skips the diagnostic write-watch scans");
     if (shadow_is_on()) rt_log("mem: shadow storage: CPU-visible pools are host-visible copies of guest memory, not imports%s; "
                           "%s", !host_import ? " (no VK_EXT_external_memory_host)" : sh && *sh ? " (XC2_SHADOW)" : "",
                           shadow_cap ? "the CPU's writes are captured in the submit call (XC2_SHADOW_CAPTURE)"
@@ -3267,6 +3274,7 @@ static void mirror_log(uint64_t frame) {
     ww_last = frame;
     uint64_t fz, ff, ft, fo;
     mem_freeze_stats(&fz, &ff, &ft, &fo);
+    mem_heap_report();
     if (rt_trace & RT_TRACE_PERF)
         rt_log("mem: write-watch frame %llu: per frame, every consumer: %.1f queries over %.1f MiB, %.3f ms (%.1f found "
                "%.0f written pages, %.3f ms); frozen %.0f MiB; since the last line: freezes %llu, thaws by a write %llu, by a file read "

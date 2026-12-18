@@ -24,3 +24,7 @@ jobs:
         env:
           CC: clang
         run: python tests/draw_instances_test.py
+      - name: Check the supersampling frame sizes
+        run: |
+          clang -std=c11 tests/xc2_frame.c -o "$RUNNER_TEMP/xc2-frame"
+          "$RUNNER_TEMP/xc2-frame"

@@ -46,7 +46,20 @@ static unsigned pad_layout_seen;
 static volatile int32_t pad_layout_shown = -1;   // pad_layout for the menu (any thread), -1 without a gamepad
 static SDL_JoystickID sensor_pad;    // the gamepad whose sensors the motion thread set up, 0 none
 static uint64_t sensor_key;
-static unsigned sensor_reports;
+// SDL can deliver events on a different thread. Keep the device and both freshness bits
+// in one word so a report from a disconnected device cannot mark the next pad fresh.
+static uint64_t sensor_reports;
+static bool SDLCALL sensor_filter(void *unused, SDL_Event *event) {
+    (void)unused;
+    if (event->type != SDL_EVENT_GAMEPAD_SENSOR_UPDATE) return true;
+    const SDL_GamepadSensorEvent *s = &event->gsensor;
+    uint64_t bit = s->sensor == SDL_SENSOR_GYRO ? 1 : s->sensor == SDL_SENSOR_ACCEL ? 2 : 0;
+    uint64_t old = __atomic_load_n(&sensor_reports, __ATOMIC_RELAXED);
+    while (bit && (old >> 2) == s->which && !(old & bit)) {
+        if (__atomic_compare_exchange_n(&sensor_reports, &old, old | bit, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) break;
+    }
+    return false;   // Don't wake the SDL window thread for each motion sample.
+}
 static int tracking_reports;
 static GyroMeasure measurement;
 static int gyro_status;   // protected by lock, as are measurement and sensor_key
@@ -493,6 +506,7 @@ static void start(void) {
 #endif
     if (!SDL_Init(SDL_INIT_GAMEPAD)) { state = -1; rt_log("input: SDL gamepad init failed (%s), keyboard only", SDL_GetError()); }
     else state = 1;
+    if (state == 1) SDL_SetEventFilter(sensor_filter, NULL);
     if (state == 1) test_pad_attach();
     if (state == 1) {
         scan_pads();
@@ -829,9 +843,9 @@ static int sensors_ready(void) {
         sensor_key *= UINT64_C(1099511628211);
     }
     tracking_reports = 0;
-    sensor_reports = 0;
+    __atomic_store_n(&sensor_reports, 0, __ATOMIC_RELAXED);
     SDL_SetEventEnabled(SDL_EVENT_GAMEPAD_SENSOR_UPDATE, false);
-    sensor_ok =SDL_GamepadHasSensor(pad, SDL_SENSOR_GYRO) && SDL_GamepadHasSensor(pad, SDL_SENSOR_ACCEL) &&
+    sensor_ok = SDL_GamepadHasSensor(pad, SDL_SENSOR_GYRO) && SDL_GamepadHasSensor(pad, SDL_SENSOR_ACCEL) &&
                 SDL_SetGamepadSensorEnabled(pad, SDL_SENSOR_GYRO, true) &&
                 SDL_SetGamepadSensorEnabled(pad, SDL_SENSOR_ACCEL, true);
     if (sensor_ok) rt_log("input: motion sensors on (gyro %.0f Hz, accelerometer %.0f Hz)",
@@ -860,8 +874,7 @@ void input_gyro_calibrate(void) {
     else if (motion_thread != 1 || !pad || !SDL_GamepadConnected(pad) || !input_motion_enabled() ||
              !cfg_bool("XC2_GYRO_CALIBRATION") || !sensors_ready()) gyro_status = GYRO_MISSING;
     else {
-        sensor_reports = 0;
-        SDL_FlushEvent(SDL_EVENT_GAMEPAD_SENSOR_UPDATE);
+        __atomic_store_n(&sensor_reports, (uint64_t)sensor_pad << 2, __ATOMIC_RELAXED);
         uint64_t now = kern_now_ns();
         measurement = (GyroMeasure){.start = now, .last = now};
         gyro_status = GYRO_MEASURING;
@@ -879,28 +892,15 @@ int input_gyro_status(void) {
 // SDL_GetGamepadSensorData can succeed for cached samples during radio silence.
 // Only collect sensor events while learning. Leave all other event types alone.
 static int fresh_pair(SDL_JoystickID id, int track) {
+    uint64_t device = (uint64_t)id << 2;
     if (track != tracking_reports) {
+        __atomic_store_n(&sensor_reports, track ? device : 0, __ATOMIC_RELAXED);
         SDL_SetEventEnabled(SDL_EVENT_GAMEPAD_SENSOR_UPDATE, track != 0);
         tracking_reports = track;
-        sensor_reports = 0;
     }
-    if (!track) return 0;
-    SDL_Event events[16];
-    for (int batch = 0; batch < 8; ++batch) {
-        int n = SDL_PeepEvents(events, 16, SDL_GETEVENT, SDL_EVENT_GAMEPAD_SENSOR_UPDATE,
-                               SDL_EVENT_GAMEPAD_SENSOR_UPDATE);
-        for (int i = 0; i < n; ++i) {
-            const SDL_GamepadSensorEvent *s = &events[i].gsensor;
-            if (s->which != id) continue;
-            if (s->sensor == SDL_SENSOR_GYRO) sensor_reports |= 1;
-            if (s->sensor == SDL_SENSOR_ACCEL) sensor_reports |= 2;
-        }
-        if (n < 16) break;
-        if (batch == 7) SDL_FlushEvent(SDL_EVENT_GAMEPAD_SENSOR_UPDATE);
-    }
-    if (sensor_reports != 3) return 0;
-    sensor_reports = 0;
-    return 1;
+    uint64_t pair = device | 3;
+    return track && __atomic_compare_exchange_n(&sensor_reports, &pair, device, 0,
+                                                 __ATOMIC_RELAXED, __ATOMIC_RELAXED);
 }
 
 // 250 Hz: the gamepads update (reports read, rumble expiry) and the newest gyro and accelerometer sample goes into the

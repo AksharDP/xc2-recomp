@@ -332,7 +332,7 @@ def nup_aoc(nups, region):
             other = xc2_titles.of_aoc(p.title)
             if other:
                 raise InstallError('check.dlc_other_region', path=str(n.path), dlc=other[0].name, game=region.name)
-            raise InstallError('check.dlc_not_game', path=f'{n.path} ({p.title})')
+            raise InstallError('check.dlc_not_game', path=str(n.path), title=p.title)
         found.append((n, p, index))
     # one package per index: the newest, and of equal versions the later .nup's (the update .nup), as the NSP path
     # extracts each index once
@@ -694,9 +694,11 @@ class Check(Step):
         logs.mkdir(parents=True, exist_ok=True)
         region = game_region(ctx)
         versions = {v: expected_of(ctx, v) for v in known_versions(ctx)}
+        sources = {'base': o.base, 'update': o.update}
         if uses_nup(ctx):
             # the ExeFS of the base game and of the newest update, from the .nup as they are
             for name, (nup, package) in zip(('base', 'update'), nup_parts(nup_game(ctx))):
+                sources[name] = nup.path
                 remove(work / name)
                 nup_write_tree(ctx, nup, package.exefs, work / name / 'exefs', name)
         else:
@@ -712,13 +714,14 @@ class Check(Step):
                         from None
         problems = extract.exefs_problems(work / 'base' / 'exefs', expected_of(ctx, BASE))
         if problems:
-            raise InstallError('check.base_wrong_version', modules=', '.join(problems))
+            raise InstallError('check.base_wrong_version', modules=', '.join(problems), path=str(sources['base']))
         try:
             found = extract.identify_update(work / 'update' / 'exefs', versions)['version']
         except ValueError:
             found = 'unknown'
         if found not in versions:
-            raise InstallError('check.update_wrong_version', found=found, wanted=' / '.join(versions))
+            raise InstallError('check.update_wrong_version', found=found, wanted=' / '.join(versions),
+                               path=str(sources['update']))
         if uses_nup(ctx):
             # The RomFS a .nup gives is checked by its files (tools/xc2_nup.py files_digest), from the hashes in its
             # table now and against the data as the extraction writes it. tools/romfs_files_digest.py records the value
@@ -1053,8 +1056,10 @@ def dlc_record(f, path, keys, region):
         kind, entries = container_entries(f, path.stat().st_size)
         records = nca_inventory(f, entries, keys)
     except ValueError as e:
+        if 'NCA3' in str(e):
+            raise InstallError('check.keys_wrong', input='dlc') from None
         raise_if_damaged(e, 'dlc', path)
-        raise InstallError('check.file_unreadable', input='dlc', detail=str(e)) from None
+        raise InstallError('check.file_unreadable', input='dlc', path=str(path), detail=str(e)) from None
     for record, _ in records:
         if record['content_type'] == AOC_DATA and region.aoc_index(record['title_id']) is not None:
             return record['title_id'], record
