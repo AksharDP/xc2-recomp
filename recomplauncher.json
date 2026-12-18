@@ -154,12 +154,13 @@
     {
       "id": "device_profile",
       "label": "Device profile",
-      "help": "Automatic detects Steam Deck. Compact reduces memory use and shader workers on memory-constrained PCs. This can increase loading stutter. Explicit game settings take priority.",
+      "help": "Automatic detects Steam Deck. Compact reduces memory use and shader workers, which can increase loading stutter. Integrated graphics adds 720p output, 67% scene scale and a 30 FPS target to Compact. It leaves GPU selection unchanged. Explicit settings take priority.",
       "choices": [
         { "label": "Automatic", "set": { "display/device_profile": "auto" } },
         { "label": "Desktop", "set": { "display/device_profile": "desktop" } },
         { "label": "Steam Deck", "set": { "display/device_profile": "deck" } },
-        { "label": "Compact", "set": { "display/device_profile": "compact" } }
+        { "label": "Compact", "set": { "display/device_profile": "compact" } },
+        { "label": "Integrated graphics", "set": { "display/device_profile": "igpu" } }
       ],
       "defaults": { "display/device_profile": "auto" }
     },

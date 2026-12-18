@@ -78,7 +78,8 @@ int probe_cfg(void) {
     static const char compact[] = "[display]\ndevice_profile = compact\n[performance]\nprewarm_xlate = 3\n";
     // Clearing only XC2_ would expose inherited legacy XCX_ overrides.
     static const char *const profile_keys[] = {
-        "DEVICE_PROFILE", "XLATE_PROCS", "PREWARM_XLATE", "VRAM_HEADROOM", "LOW_TEXTURE_CACHE", "FPS_LIMIT", "ASTC_BAND"
+        "DEVICE_PROFILE", "XLATE_PROCS", "PREWARM_XLATE", "VRAM_HEADROOM", "LOW_TEXTURE_CACHE", "FPS_LIMIT", "ASTC_BAND",
+        "FPS60", "WINDOW_SIZE", "OUTPUT_RES", "RENDER_SCALE", "GPU_NAME", "GPU_INDEX"
     };
     for (size_t i = 0; i < sizeof profile_keys / sizeof *profile_keys; ++i) {
         char var[64];
@@ -108,6 +109,19 @@ int probe_cfg(void) {
     CHECK(cfg_load(path) && !cfg_compact() && !cfg_get("XC2_XLATE_PROCS"), "desktop keeps normal shader workers");
     CHECK(!cfg_bool("XC2_ASTC_BAND"), "desktop retains the default ASTC decoder");
     plat_setenv("XC2_DEVICE_PROFILE", NULL);
+    static const char igpu[] = "[display]\ndevice_profile = igpu\n";
+    CHECK(plat_file_write(path, igpu, sizeof igpu - 1) && cfg_load(path), "load igpu profile");
+    CHECK(cfg_compact() && EQ(cfg_device_profile(), "igpu") && cfg_bool("XC2_ASTC_BAND") &&
+          !cfg_bool("XC2_VRAM_HEADROOM"), "igpu inherits compact settings");
+    CHECK(EQ(cfg_get("XC2_RENDER_SCALE"), "67") && EQ(cfg_get("XC2_OUTPUT_RES"), "1280x720") &&
+          EQ(cfg_get("XC2_WINDOW_SIZE"), "1280x720"), "igpu keeps 720p output");
+    CHECK(EQ(cfg_get("XC2_FPS_LIMIT"), "30") && !cfg_bool("XC2_FPS60"), "igpu frame rate");
+    CHECK(!cfg_get("XC2_GPU_NAME") && !cfg_get("XC2_GPU_INDEX"), "igpu leaves adapter selection alone");
+    cfg_set("XC2_RENDER_SCALE", "75");
+    CHECK(EQ(cfg_get("XC2_RENDER_SCALE"), "75"), "scale overrides igpu default");
+    plat_setenv("XC2_RENDER_SCALE", "100");
+    CHECK(EQ(cfg_get("XC2_RENDER_SCALE"), "100"), "environment wins over scale override");
+    plat_setenv("XC2_RENDER_SCALE", NULL);
     plat_file_delete(path);
     CHECK(!cfg_load(path), "clear test profile");
 
