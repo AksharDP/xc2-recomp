@@ -154,12 +154,13 @@
     {
       "id": "device_profile",
       "label": "Device profile",
-      "help": "Automatic detects Steam Deck. Compact reduces memory use and shader workers on memory-constrained PCs. This can increase loading stutter. Explicit game settings take priority.",
+      "help": "Automatic detects Steam Deck. Compact reduces memory use and shader workers, which can increase loading stutter. Integrated graphics adds 720p output, 67% scene scale and a 30 FPS target to Compact. It leaves GPU selection unchanged. Explicit settings take priority.",
       "choices": [
         { "label": "Automatic", "set": { "display/device_profile": "auto" } },
         { "label": "Desktop", "set": { "display/device_profile": "desktop" } },
         { "label": "Steam Deck", "set": { "display/device_profile": "deck" } },
-        { "label": "Compact", "set": { "display/device_profile": "compact" } }
+        { "label": "Compact", "set": { "display/device_profile": "compact" } },
+        { "label": "Integrated graphics", "set": { "display/device_profile": "igpu" } }
       ],
       "defaults": { "display/device_profile": "auto" }
     },
@@ -168,6 +169,7 @@
       "label": "Frame rate limit",
       "help": "The game runs at the same speed at any rate. 30 is the console's own. Display matches your screen's refresh rate.",
       "choices": [
+        { "label": "Use device profile", "set": { "frame rate/fps_limit": "" } },
         { "label": "30", "set": { "frame rate/fps_limit": "30" } },
         { "label": "40", "set": { "frame rate/fps_limit": "40" } },
         { "label": "45", "set": { "frame rate/fps_limit": "45" } },
@@ -217,6 +219,7 @@
       "label": "3D render scale",
       "help": "Game's own uses dynamic resolution. Above 100% enlarges the entire frame within XC2's memory limit. A smaller window downsamples it. High GPU and memory cost. Restart required.",
       "choices": [
+        { "label": "Use device profile", "set": { "display/render_scale": "" } },
         { "label": "Game's own", "set": { "display/render_scale": "game" } },
         { "label": "200%", "set": { "display/render_scale": "200" } },
         { "label": "150%", "set": { "display/render_scale": "150" } },
