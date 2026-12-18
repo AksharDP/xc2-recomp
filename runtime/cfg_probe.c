@@ -79,7 +79,8 @@ int probe_cfg(void) {
     // Clearing only XC2_ would expose inherited legacy XCX_ overrides.
     static const char *const profile_keys[] = {
         "DEVICE_PROFILE", "XLATE_PROCS", "PREWARM_XLATE", "VRAM_HEADROOM", "LOW_TEXTURE_CACHE", "FPS_LIMIT", "ASTC_BAND",
-        "FPS60", "WINDOW_SIZE", "OUTPUT_RES", "RENDER_SCALE", "GPU_NAME", "GPU_INDEX"
+        "FPS60", "WINDOW_SIZE", "OUTPUT_RES", "RENDER_SCALE", "GPU_NAME", "GPU_INDEX",
+        "SPLIT_ALT", "SPLIT_ALT_DRAWS", "SPLIT_ALT_US", "SPLIT_DRAWS", "SPLIT_US"
     };
     for (size_t i = 0; i < sizeof profile_keys / sizeof *profile_keys; ++i) {
         char var[64];
@@ -88,6 +89,13 @@ int probe_cfg(void) {
         snprintf(var, sizeof var, "XCX_%s", profile_keys[i]);
         plat_setenv(var, NULL);
     }
+    CHECK(!cfg_bool("XC2_SPLIT_ALT") && !cfg_int("XC2_SPLIT_ALT_DRAWS") && !cfg_int("XC2_SPLIT_ALT_US"),
+          "alternate replay is off and defaults to one part");
+    static const char split[] = "[performance]\nsplit_alt = ab\nsplit_alt_draws = 16\nsplit_alt_us = 250\n";
+    CHECK(plat_file_write(path, split, sizeof split - 1) && cfg_load(path), "load alternate replay schedule");
+    CHECK(EQ(cfg_get("XC2_SPLIT_ALT"), "ab") && cfg_int("XC2_SPLIT_ALT_DRAWS") == 16 &&
+          cfg_int("XC2_SPLIT_ALT_US") == 250 && !cfg_is_set("XC2_SPLIT_DRAWS") && !cfg_is_set("XC2_SPLIT_US"),
+          "alternate thresholds leave the normal replay schedule unset");
     CHECK(plat_file_write(path, compact, sizeof compact - 1) && cfg_load(path), "load compact profile");
     CHECK(cfg_compact() && EQ(cfg_device_profile(), "compact"), "compact selected");
     CHECK(cfg_bool("XC2_PERF_CENSUS"), "dirty census defaults on");

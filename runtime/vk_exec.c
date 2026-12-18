@@ -898,25 +898,41 @@ static void set_rt(VkExec *ex, const p_set_rt *r) {
 // A part also spans at least XC2_SPLIT_US (1000) of replay time: a split costs about 40 us of the render thread
 // (vkQueueSubmit2, a command buffer, the mirror prologue), and a fight frame of 2,000 draws made 15 parts on the 7900X;
 // a millisecond of recording is a fraction of a millisecond of GPU work, so the GPU still starts early.
-static int split_n = -1, split_draws, part_start;
-static uint64_t split_ns, part_t0;
+typedef struct { int draws; uint64_t ns; } SplitPolicy;
+static SplitPolicy split;
+static int split_draws, part_start;
+static uint64_t part_t0;
 static uint64_t n_parts, n_subs;
 
-static void maybe_split(VkExec *ex) {
-    if (split_n < 0) {
-        split_n = cfg_int("XC2_SPLIT_DRAWS");
+// Pick once per submission. Even a long replay crossing an A/B boundary uses one pair of thresholds.
+static void split_begin(void) {
+    static int mode = -1;
+    static SplitPolicy normal, alternate;
+    if (mode < 0) {
+        int split_n = cfg_int("XC2_SPLIT_DRAWS");
         // With shadow-storage captures the replay has a thread of its own, and each part is a submit ioctl on its
         // time: on the Steam Deck (RADV) a quarter of the replay thread was in ioctl, and one part per submission gave
         // 57.5 fps against 55.5 over a moving camera in town, with no worse frames. Set XC2_SPLIT_DRAWS to split anyway.
         if (!cfg_is_set("XC2_SPLIT_DRAWS") && vk_mem_shadow_captures()) split_n = 0;
         if (split_n < 0) split_n = 0;
         int us = cfg_int("XC2_SPLIT_US");
-        split_ns = us > 0 ? (uint64_t)us * 1000 : 0;
+        normal = (SplitPolicy){split_n, us > 0 ? (uint64_t)us * 1000 : 0};
         rt_log("vk: replay command buffer split every %d draws between passes, parts of at least %d us%s", split_n,
                us > 0 ? us : 0, split_n ? "" : " (off)");
+        mode = rt_knob("SPLIT_ALT", "0");
+        if (mode) {
+            int draws = cfg_int("XC2_SPLIT_ALT_DRAWS"), delay = cfg_int("XC2_SPLIT_ALT_US");
+            alternate = (SplitPolicy){draws > 0 ? draws : 0, delay > 0 ? (uint64_t)delay * 1000 : 0};
+            rt_log("vk: alternate replay split (%s): %d draws, minimum %d us%s", mode == 2 ? "ab" : "always",
+                   alternate.draws, delay > 0 ? delay : 0, alternate.draws ? "" : " (off)");
+        }
     }
-    if (!split_n || ex->in_pass || split_draws < split_n) return;
-    if (split_ns && kern_now_ns() - part_t0 < split_ns) return;   // split_draws stays: the next draw asks again
+    split = RT_KNOB_ON(mode) ? alternate : normal;
+}
+
+static void maybe_split(VkExec *ex) {
+    if (ex->in_pass) return;
+    if (split.ns && kern_now_ns() - part_t0 < split.ns) return;   // split_draws stays: the next draw asks again
     split_draws = 0;
     if (ex->recorded == part_start) return;
     ex->cb = vk_sync_split();
@@ -1021,7 +1037,7 @@ static void walk(VkExec *ex, const op_hdr *h, int depth) {
             break;
         default: rt_fatal("vk: op %s has no replay handler", nvn_op_name(h->op));
         }
-        if (split_draws >= split_n) maybe_split(ex);
+        if (split.draws && split_draws >= split.draws) maybe_split(ex);
         h = nvn_op_next(h);
     }
 }
@@ -1054,6 +1070,7 @@ int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t 
     ex->barrier_at = -1;
     ex->nfbl = 0;   // the previous command buffer ended with a full barrier: every image is in GENERAL
     vk_exec_frame.submits++;
+    split_begin();
     split_draws = part_start = 0;
     part_t0 = kern_now_ns();
     x_here = 1;
