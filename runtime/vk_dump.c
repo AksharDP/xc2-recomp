@@ -95,14 +95,15 @@ int vk_skip_shader(const GfxShader *shader) {
     ShaderFilter *f = &filters[stage];
     if (!f->count) return 0;
     uint64_t tag = input_tag(shader);
+    int matched = 0;
     for (int i = 0; i < f->count; i++) {
         ShaderPrefix *id = &f->ids[i];
         if ((tag & id->mask) != id->value) continue;
         if (!id->reported) rt_log("vk: %s matched %016llx", f->key, (unsigned long long)tag);
         id->reported = 1;
-        return 1;
+        matched = 1;  // Longer prefixes can match the same tag.
     }
-    return 0;
+    return matched;
 }
 
 static uint64_t dump_frame, log_from;   // log_from: XC2_DUMP_LOG, first frame logged to passes.txt without images
