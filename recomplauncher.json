@@ -169,6 +169,7 @@
       "label": "Frame rate limit",
       "help": "The game runs at the same speed at any rate. 30 is the console's own. Display matches your screen's refresh rate.",
       "choices": [
+        { "label": "Use device profile", "set": { "frame rate/fps_limit": "" } },
         { "label": "30", "set": { "frame rate/fps_limit": "30" } },
         { "label": "40", "set": { "frame rate/fps_limit": "40" } },
         { "label": "45", "set": { "frame rate/fps_limit": "45" } },
@@ -218,6 +219,7 @@
       "label": "3D render scale",
       "help": "Game's own uses dynamic resolution. Above 100% enlarges the entire frame within XC2's memory limit. A smaller window downsamples it. High GPU and memory cost. Restart required.",
       "choices": [
+        { "label": "Use device profile", "set": { "display/render_scale": "" } },
         { "label": "Game's own", "set": { "display/render_scale": "game" } },
         { "label": "200%", "set": { "display/render_scale": "200" } },
         { "label": "150%", "set": { "display/render_scale": "150" } },

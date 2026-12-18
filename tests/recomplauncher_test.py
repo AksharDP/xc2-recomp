@@ -55,8 +55,10 @@ class LauncherSettingsTest(unittest.TestCase):
                     # An empty INI value lets the device profile choose FIFO or Mailbox.
                     choices.append('')
                     default = ''
-                elif control == 'fps':
-                    default = '60'  # retain the existing launcher preset
+                elif control in ('fps', 'render_scale'):
+                    choices.append('')  # Let the device profile set this value.
+                    if control == 'fps':
+                        default = '60'  # retain the existing launcher preset
                 self.assertEqual(settings[control]['defaults'], {path: default})
                 self.assertCountEqual([c['set'] for c in settings[control]['choices']],
                                       [{path: value} for value in choices])

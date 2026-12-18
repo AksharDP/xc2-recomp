@@ -109,7 +109,7 @@ int probe_cfg(void) {
     CHECK(cfg_load(path) && !cfg_compact() && !cfg_get("XC2_XLATE_PROCS"), "desktop keeps normal shader workers");
     CHECK(!cfg_bool("XC2_ASTC_BAND"), "desktop retains the default ASTC decoder");
     plat_setenv("XC2_DEVICE_PROFILE", NULL);
-    static const char igpu[] = "[display]\ndevice_profile = igpu\n";
+    static const char igpu[] = "[display]\ndevice_profile = igpu\nrender_scale =\n[frame rate]\nfps_limit =\n";
     CHECK(plat_file_write(path, igpu, sizeof igpu - 1) && cfg_load(path), "load igpu profile");
     CHECK(cfg_compact() && EQ(cfg_device_profile(), "igpu") && cfg_bool("XC2_ASTC_BAND") &&
           !cfg_bool("XC2_VRAM_HEADROOM"), "igpu inherits compact settings");
@@ -122,6 +122,12 @@ int probe_cfg(void) {
     plat_setenv("XC2_RENDER_SCALE", "100");
     CHECK(EQ(cfg_get("XC2_RENDER_SCALE"), "100"), "environment wins over scale override");
     plat_setenv("XC2_RENDER_SCALE", NULL);
+    cfg_set("XC2_FPS_LIMIT", "60");
+    CHECK(EQ(cfg_get("XC2_FPS_LIMIT"), "60"), "frame limit overrides igpu default");
+    const char *const profile_overrides[] = {"XC2_RENDER_SCALE", "XC2_FPS_LIMIT"};
+    cfg_reset(profile_overrides, 2);
+    CHECK(EQ(cfg_get("XC2_RENDER_SCALE"), "67") && EQ(cfg_get("XC2_FPS_LIMIT"), "30"),
+          "reset restores igpu scale and limit");
     plat_file_delete(path);
     CHECK(!cfg_load(path), "clear test profile");
 
