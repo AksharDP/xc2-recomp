@@ -55,7 +55,7 @@ static const char *const known[] = {
     "SWKBD_TEST", "TEST_PAD", "TEST_PREPARE_SHADERS", "TEX_ALIAS", "TEX_ASYNC", "TEX_MEMO", "TEX_RELEASED_MIB", "TEX_VRAM_PRESSURE", "TIMER_1MS", "TRACE", "UBO_SNAPSHOT", "UPSCALER", "VARYING_REPAIR", "VK_DYN_A2C", "VK_DYN_VERTEX", "VK_NO_FLOAT64",
     "VK_HIDE_EXT", "VK_PRESENT", "VK_RECORDER", "VK_SSBO_ALIGN", "VK_SUBGROUP", "VK_SUBGROUP_PIN", "VK_VALIDATION", "VOLUME", "VRAM_HEADROOM", "VRAM_LIMIT", "VS_OUTS",
     "WAIT_SPIN_US", "WALK_KEY", "WALK_SCALE", "WINDOW_SIZE", "XLATE", "XLATE_ID", "XLATE_PROCS", "ZLIB_CHECK", "ZLIB_NATIVE", "ZSTD_CHECK", "ZSTD_NATIVE",
-    "TEX_BLOCK_MIB",
+    "TEX_BLOCK_MIB", "SPLIT_ALT", "SPLIT_ALT_DRAWS", "SPLIT_ALT_US",
 };
 
 // The xc2.ini section a key cfg_set may write goes to when the file lacks it (xc2.ini.example's sections).
@@ -96,6 +96,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"HEAP_LAZY", "performance"},
     {"BIND_SKIP", "performance"}, {"SHADER_MEMO", "performance"}, {"PIPE_KEYGEN", "performance"}, {"PIPE_MEMO", "performance"}, {"PIPE_VI", "performance"}, {"TEX_MEMO", "performance"}, {"DESC_TEMPLATE", "performance"},
     {"PUSH_SKIP", "performance"}, {"SPLIT_DRAWS", "performance"}, {"SPLIT_US", "performance"}, {"VK_VALIDATION", "performance"},
+    {"SPLIT_ALT", "performance"}, {"SPLIT_ALT_DRAWS", "performance"}, {"SPLIT_ALT_US", "performance"},
     {"VK_DYN_VERTEX", "performance"}, {"VK_DYN_A2C", "performance"}, {"VK_SUBGROUP_PIN", "performance"},
     {"VARYING_REPAIR", "performance"},
     {"TRACE", "diagnostics"}, {"FLIGHT", "diagnostics"}, {"FLIGHT_SPIKE_MS", "diagnostics"}, {"DEBUG_CONSOLE", "diagnostics"},
@@ -181,6 +182,8 @@ static const CfgMeta metas[] = {
     {"CAPTURE", "0", "0..1000000000", RESTART},      // diagnostic: measures the guest memory one frame reads (vk_capture.c)
     {"PUSH_SKIP", "1", "0|1", RESTART}, {"SPLIT_DRAWS", "64", "0..1000", RESTART},
     {"SPLIT_US", "1000", "0..20000", RESTART},
+    {"SPLIT_ALT", "0", "0|1|ab", RESTART}, {"SPLIT_ALT_DRAWS", "0", "0..1000", RESTART},
+    {"SPLIT_ALT_US", "0", "0..20000", RESTART},
     // Vulkan
     {"VK_VALIDATION", "0", "0|1", RESTART}, {"VK_DYN_VERTEX", "", "0|1", RESTART},
     {"VK_DYN_A2C", "", "0|1", RESTART},

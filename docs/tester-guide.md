@@ -88,6 +88,18 @@ limit. These are starting points, not measurements. What helps most:
 `device_profile = desktop` in `xc2.ini` turns the profile off; `deck` turns it on elsewhere, to try the Deck's
 settings on a PC.
 
+## Compare command buffer sizes
+
+For a repeatable gameplay route, warm the shader cache and set `XC2_TRACE=perf`, `XC2_AB=5` and
+`XC2_SPLIT_ALT=ab`. The renderer chooses a schedule at the start of each submission. Five seconds of
+game time per block gives A, B, B, A and repeats. A uses the usual settings. B keeps a submission in
+one command buffer by default. To test smaller batches in B instead, set `XC2_SPLIT_ALT_DRAWS=32`
+and `XC2_SPLIT_ALT_US=500`. Both thresholds must be met between passes. Zero draws disables splitting.
+
+Compare frame intervals and replay times in the performance log. For example, `ab 0/60` and `ab 60/60`
+are all-A and all-B samples when this is the only A/B switch. Leave out mixed samples and loading screens.
+Use `XC2_SPLIT_ALT=1` to run just the alternate schedule, or unset it to restore the standard behavior.
+
 ## Switches for the developer's questions
 
 Only set these when asked; each forces a fallback the build picks by itself on GPUs that need it.
