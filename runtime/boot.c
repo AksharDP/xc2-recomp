@@ -154,11 +154,7 @@ void rt_write_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h)
     free(png);
 }
 
-static void save_shot(const tex_t *t, const char *path) {
-    int fmt = t->d.format;
-    int bgra = fmt == NVN_FORMAT_BGRA8 || fmt == NVN_FORMAT_BGRA8_SRGB;
-    if (!bgra && fmt != NVN_FORMAT_RGBA8 && fmt != NVN_FORMAT_RGBA8_SRGB)
-        rt_fatal("boot: --shot supports 8-bit RGBA and BGRA targets, the presented texture has NVN format %#x", fmt);
+static uint8_t *shot_pixels(const tex_t *t) {
     uint32_t w = t->d.width, h = t->d.height;
     uint8_t *px = malloc(4ull * w * h);
     if (!px) rt_fatal("boot: out of memory for the shot");
@@ -167,15 +163,33 @@ static void save_shot(const tex_t *t, const char *path) {
     NVNcopyRegion r = {.width = (int)w, .height = (int)h, .depth = 1};
     if (gfx_replay_async()) gfx_backend()->finish();   // the presented frame may still be queued for the replay
     gfx_backend()->read_texels(t, &view, &r, px, 4ull * w, 4ull * w * h);
-    if (bgra)
+    return px;
+}
+
+// Convert in place. Series shots are opaque, while --shot preserves the target's alpha.
+static void full_shot(const tex_t *t, const char *path, int bgra, int opaque) {
+    uint32_t w = t->d.width, h = t->d.height;
+    uint8_t *px = shot_pixels(t);
+    if (bgra || opaque) {
         for (uint64_t i = 0; i < 4ull * w * h; i += 4) {
+            if (opaque) px[i + 3] = 255;
+            if (!bgra) continue;
             uint8_t x = px[i];
             px[i] = px[i + 2];
             px[i + 2] = x;
         }
+    }
     rt_write_png(path, px, w, h);
     free(px);
-    rt_logf("boot: shot %s (%ux%u)\n", path, w, h);
+}
+
+static void save_shot(const tex_t *t, const char *path) {
+    int fmt = t->d.format;
+    int bgra = fmt == NVN_FORMAT_BGRA8 || fmt == NVN_FORMAT_BGRA8_SRGB;
+    if (!bgra && fmt != NVN_FORMAT_RGBA8 && fmt != NVN_FORMAT_RGBA8_SRGB)
+        rt_fatal("boot: --shot supports 8-bit RGBA and BGRA targets, the presented texture has NVN format %#x", fmt);
+    full_shot(t, path, bgra, 0);
+    rt_logf("boot: shot %s (%ux%u)\n", path, (unsigned)t->d.width, (unsigned)t->d.height);
 }
 
 // XC2_SHOTS=lo-hi:step [XC2_SHOTS_DIR=dir]: every step-th present in [lo, hi] saved as <dir>/f<n>.png (n the
@@ -212,14 +226,15 @@ static void series_shot(const tex_t *t, uint64_t n) {
     int fmt = t->d.format;
     int bgra = fmt == NVN_FORMAT_BGRA8 || fmt == NVN_FORMAT_BGRA8_SRGB;
     if (!bgra && fmt != NVN_FORMAT_RGBA8 && fmt != NVN_FORMAT_RGBA8_SRGB) return;
-    uint32_t w = t->d.width, h = t->d.height, ow = full ? w : 480, oh = full ? h : 270;
-    uint8_t *px = malloc(4ull * w * h), *out = malloc(4ull * ow * oh);
-    if (!px || !out) rt_fatal("boot: out of memory for a XC2_SHOTS frame");
-    view_t view;
-    memset(&view, 0, sizeof view);
-    NVNcopyRegion r = {.width = (int)w, .height = (int)h, .depth = 1};
-    if (gfx_replay_async()) gfx_backend()->finish();   // the presented frame may still be queued for the replay
-    gfx_backend()->read_texels(t, &view, &r, px, 4ull * w, 4ull * w * h);
+    char path[PLAT_PATH_MAX];
+    snprintf(path, sizeof path, "%s/f%05llu.png", dir, (unsigned long long)n);
+    if (full) {
+        full_shot(t, path, bgra, 1);
+        return;
+    }
+    uint32_t w = t->d.width, h = t->d.height, ow = 480, oh = 270;
+    uint8_t *px = shot_pixels(t), *out = malloc(4ull * ow * oh);
+    if (!out) rt_fatal("boot: out of memory for a XC2_SHOTS frame");
     for (uint32_t y = 0; y < oh; y++)
         for (uint32_t x = 0; x < ow; x++) {
             uint32_t x0 = x * w / ow, x1 = (x + 1) * w / ow, y0 = y * h / oh, y1 = (y + 1) * h / oh;
@@ -233,8 +248,6 @@ static void series_shot(const tex_t *t, uint64_t n) {
             for (int c = 0; c < 4; c++) o[c] = (uint8_t)(sum[bgra && c != 3 ? 2 - c : c] / k);
             o[3] = 255;
         }
-    char path[PLAT_PATH_MAX];
-    snprintf(path, sizeof path, "%s/f%05llu.png", dir, (unsigned long long)n);
     rt_write_png(path, out, ow, oh);
     free(out);
     free(px);
