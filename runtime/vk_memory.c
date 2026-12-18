@@ -800,6 +800,25 @@ void vk_guest_written(uint64_t addr, uint64_t size) {
     plat_mutex_unlock(&gen_lock);
 }
 
+// gen_lock held. Both direct queries and snapshots stamp pages through stamp_page.
+// Skip a clean 2 MiB region in one read. A newer neighbour outside the query
+// only triggers a scan of the pages inside the requested interval.
+static int pages_changed(uint64_t lo, uint64_t hi, uint32_t since) {
+    if (hi > RT_ADDRESS_LIMIT) hi = RT_ADDRESS_LIMIT;   // gen_slot is NULL beyond this point
+    while (lo < hi) {
+        uint64_t r = lo >> REG_SHIFT, end = (r + 1) << REG_SHIFT;
+        if (end > hi) end = hi;
+        if (reg_max[r] > since) {
+            for (uint64_t a = lo; a < end; a += 1ull << GEN_PAGE_SHIFT) {
+                const uint32_t *s = gen_slot(a, 0);
+                if (s && *s > since) return 1;
+            }
+        }
+        lo = end;
+    }
+    return 0;
+}
+
 int vk_mem_changed(uint64_t addr, uint64_t size, uint32_t since, uint32_t *now) {
     if (!size) { *now = since; return 0; }
     uint64_t lo = addr & ~0xfffull, hi = (addr + size + 0xfff) & ~0xfffull;
@@ -808,11 +827,7 @@ int vk_mem_changed(uint64_t addr, uint64_t size, uint32_t since, uint32_t *now) 
     int tracked = 1, frozen = 1;
     for (uint64_t a = lo & ~((1ull << REG_SHIFT) - 1); a < hi && frozen; a += 1ull << REG_SHIFT) frozen = mem_frozen(a);
     if (!frozen) tracked = query_stamp(lo, hi, g);
-    int changed = 0;
-    for (uint64_t a = lo; tracked && a < hi && !changed; a += 1ull << GEN_PAGE_SHIFT) {
-        uint32_t *s = gen_slot(a, 0);
-        if (s && *s > since) changed = 1;
-    }
+    int changed = tracked && pages_changed(lo, hi, since);
     plat_mutex_unlock(&gen_lock);
     *now = g;
     return tracked ? changed : -1;
@@ -952,18 +967,9 @@ int vk_mem_changed_snap(uint64_t addr, uint64_t size, uint32_t since, uint32_t e
         plat_mutex_lock(&gen_lock);
         n_snap_calls += snap_regions(r0, r1, epoch);
     }
-    int untracked = 0, changed = 0;
+    int untracked = 0;
     for (uint64_t r = r0; r <= r1; r++) untracked |= snap_untracked[r];
-    // Pages only in regions stamped after since (reg_max; REG_SHIFT is SNAP_SHIFT): an unchanged texture of 4 MiB was
-    // 1,024 page reads, at about 1,100 texture checks a frame.
-    for (uint64_t r = r0; !untracked && r <= r1 && !changed; r++) {
-        if (reg_max[r] <= since) continue;
-        uint64_t a = r << REG_SHIFT > lo ? r << REG_SHIFT : lo, b = (r + 1) << REG_SHIFT < hi ? (r + 1) << REG_SHIFT : hi;
-        for (; a < b && !changed; a += 1ull << GEN_PAGE_SHIFT) {
-            uint32_t *s = gen_slot(a, 0);
-            if (s && *s > since) changed = 1;
-        }
-    }
+    int changed = !untracked && pages_changed(lo, hi, since);
     *now = gen_now;   // every observation so far is in the table
     __atomic_add_fetch(&n_snap_checks, 1, __ATOMIC_RELAXED);
     if (untracked) __atomic_add_fetch(&n_snap_untracked, 1, __ATOMIC_RELAXED);
