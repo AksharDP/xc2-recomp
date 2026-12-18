@@ -191,7 +191,9 @@ static void series_shot(const tex_t *t, uint64_t n) {
         full = cfg_get("XC2_SHOTS_FULL") != NULL;
         const char *e = cfg_get("XC2_SHOTS");
         double wl, wh, ws;
-        if (e && e[0] == 'w' && sscanf(e + 1, "%lf-%lf:%lf", &wl, &wh, &ws) == 3 && ws > 0)   // world-clock seconds
+        // The clock is signed microseconds. Reject unordered or unrepresentable times and steps that truncate to zero.
+        if (e && e[0] == 'w' && sscanf(e + 1, "%lf-%lf:%lf", &wl, &wh, &ws) == 3 &&
+            wl >= 0 && wh >= wl && wh * 1e6 < 0x1p63 && ws * 1e6 >= 1 && ws * 1e6 < 0x1p63)
             world = 1, lo = (unsigned long long)(wl * 1e6), hi = (unsigned long long)(wh * 1e6),
             step = (unsigned long long)(ws * 1e6), next = lo;
         else if (!e || sscanf(e, "%llu-%llu:%llu", &lo, &hi, &step) != 3 || !step) hi = 0;
@@ -202,8 +204,9 @@ static void series_shot(const tex_t *t, uint64_t n) {
     if (world) {   // the first present at or after each step of the world clock
         int64_t w = frame_step_world_us();
         if (w < 0 || (unsigned long long)w < next || next > hi) return;
-        while (next <= (unsigned long long)w) next += step;
-    } else if (n < lo || n > hi || (n - lo) % step) {
+        // Advance to the next grid point in one jump. Both w and step fit in signed 64 bits, so this sum fits unsigned.
+        next = (unsigned long long)w + (step - ((unsigned long long)w - next) % step);
+    } else if (!step || n < lo || n > hi || (n - lo) % step) {
         return;
     }
     int fmt = t->d.format;
