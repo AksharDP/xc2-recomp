@@ -600,6 +600,17 @@ static int test_gpu(void) {
     uint64_t heap = 0;
     GCHECK(mem_set_heap_size(16ull << 20, &heap) == 0 && heap, "SetHeapSize 16 MiB");
     uint8_t *h = (uint8_t *)(uintptr_t)heap;
+    // Cross a clean 2 MiB region with newer writes just outside both ends.
+    uint64_t lo = heap + 0xa01000, hi = heap + 0xe01000;
+    uint32_t base, next;
+    GCHECK(vk_mem_changed(lo, hi - lo, 0, &base) >= 0, "multi-region range untracked");
+    vk_guest_written(lo - 1, 1);
+    vk_guest_written(hi, 1);
+    GCHECK(vk_mem_changed(lo, hi - lo, base, &next) == 0, "neighbouring pages reported as changes");
+    vk_guest_written(hi - 1, 1);
+    GCHECK(vk_mem_changed(lo, hi - lo, next, &base) == 1, "last page after a clean region missed");
+    GCHECK(vk_mem_changed(lo, hi - lo, base, &next) == 0, "unchanged multi-region range reported dirty");
+    g_gpu_checks += 4;
     pool_t pool = {.magic = NVN_POOL_MAGIC, .flags = 0x24, .mem = h + 0x100000, .size = 0x40000, .game_mem = h + 0x100000};
     pool_t tpool = {.magic = NVN_POOL_MAGIC, .flags = 0x22, .mem = h + 0x400000, .size = 0x100000, .game_mem = h + 0x400000};
     pool_t phys = {.magic = NVN_POOL_MAGIC, .flags = 0x189, .mem = (uint8_t *)(uintptr_t)(RT_GPU_VA_BASE + 0x100000000ull),
