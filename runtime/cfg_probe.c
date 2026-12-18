@@ -128,6 +128,15 @@ int probe_cfg(void) {
     cfg_reset(profile_overrides, 2);
     CHECK(EQ(cfg_get("XC2_RENDER_SCALE"), "67") && EQ(cfg_get("XC2_FPS_LIMIT"), "30"),
           "reset restores igpu scale and limit");
+    static const char legacy[] = "[display]\ndevice_profile = igpu\n[frame rate]\nfps60 = 1\n";
+    CHECK(plat_file_write(path, legacy, sizeof legacy - 1) && cfg_load(path), "load legacy frame setting");
+    CHECK(!cfg_get("XC2_FPS_LIMIT") && cfg_bool("XC2_FPS60"), "legacy fps60 keeps the 120 fps fallback");
+    cfg_set("XC2_FPS_LIMIT", "45");
+    CHECK(EQ(cfg_get("XC2_FPS_LIMIT"), "45"), "explicit limit wins over legacy fps60");
+    cfg_reset(profile_overrides, 2);
+    plat_setenv("XC2_FPS60", "0");
+    CHECK(!cfg_get("XC2_FPS_LIMIT") && !cfg_bool("XC2_FPS60"), "legacy environment setting selects 30 fps");
+    plat_setenv("XC2_FPS60", NULL);
     plat_file_delete(path);
     CHECK(!cfg_load(path), "clear test profile");
 

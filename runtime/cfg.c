@@ -377,6 +377,8 @@ const char *cfg_get(const char *name) {
     int p = profile_of();
     if (p == PROFILE_DESKTOP) return NULL;
     if (p == PROFILE_IGPU) {
+        // Let frame_rate.c limit_parse interpret an explicit legacy setting when no limit was supplied.
+        if (!strcasecmp(key, "FPS_LIMIT") && raw_get("XC2_FPS60")) return NULL;
         for (size_t i = 0; i < sizeof IGPU / sizeof *IGPU; i++)
             if (!strcasecmp(IGPU[i].key, key)) return IGPU[i].value;
         // Inherit the compact allocation and cache policy.
