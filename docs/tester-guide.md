@@ -113,6 +113,11 @@ With the repair on, the block pattern should disappear while the rain stays visi
 Use a disposable profile. These diagnostics deliberately omit work and can leave later draws or
 dispatches reading incomplete results. Do not save during a test or use the resulting FPS as a benchmark.
 
+For first-run flicker, record a control with no filters before narrowing the search. Use
+`XC2_SHOTS=w23-52:0.05` for a sequence between 23 and 52 seconds of game time. Omit `--shot`
+because it makes pipeline creation synchronous and can hide missing draws. Repeat with the same
+cache and compare the log's skipped draw counts. These captures precede final window scaling.
+
 1. Capture the affected frame with `XC2_DUMP`. In `passes.txt`, find the draw or dispatch and read its
    `input` line. The numbers on this line identify the shader inputs across translator builds. The hashes
    on the preceding line identify the translated SPIR-V.
