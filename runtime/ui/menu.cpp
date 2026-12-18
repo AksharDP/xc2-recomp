@@ -727,6 +727,16 @@ static void tab_controls(float scale) {
                                        UI_MENU_PROMPTS_PLAYSTATION, UI_MENU_PROMPTS_KEYBOARD};
     opt_choice("XC2_PROMPTS", UI_MENU_PROMPTS, prompts, 5, UI_MENU_PROMPTS_DESC);
     opt_toggle("XC2_MOTION", UI_MENU_MOTION, UI_MENU_MOTION_DESC);
+    opt_toggle("XC2_GYRO_CALIBRATION", UI_MENU_GYRO_CALIBRATION, UI_MENU_GYRO_CALIBRATION_DESC);
+    if (cfg_bool("XC2_GYRO_CALIBRATION") && input_motion_enabled()) {
+        static const UiTextId labels[] = {UI_MENU_GYRO_MEASURING, UI_MENU_GYRO_READY, UI_MENU_GYRO_MOVED,
+                                          UI_MENU_GYRO_MISSING, UI_MENU_GYRO_UNSAVED, UI_MENU_GYRO_OVERRIDE};
+        int status = input_gyro_status();
+        const char *note = status == GYRO_IDLE ? "" : menu_text(labels[status - 1]);
+        if (opt_button("##gyro_calibrate", UI_MENU_GYRO_CALIBRATE, UI_MENU_GYRO_CALIBRATE_DESC, note))
+            input_gyro_calibrate();
+    }
+    opt_toggle("XC2_GYRO_AUTO_BIAS", UI_MENU_GYRO_AUTO_BIAS, UI_MENU_GYRO_AUTO_BIAS_DESC);
     opt_slider("XC2_RUMBLE_STRENGTH", UI_MENU_RUMBLE_STRENGTH, 0, 300, UI_MENU_RUMBLE_STRENGTH_DESC, 10, "%.0f %%");
     opt_slider("XC2_RUMBLE_CURVE", UI_MENU_RUMBLE_CURVE, 0.2f, 1.5f, UI_MENU_RUMBLE_CURVE_DESC, 0.05f, "%.2f");
     opt_toggle("XC2_RUMBLE_TRIGGERS", UI_MENU_RUMBLE_TRIGGERS, UI_MENU_RUMBLE_TRIGGERS_DESC);

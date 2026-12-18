@@ -16,6 +16,8 @@
 
 #include "cfg.h"
 #include "dbgcon.h"
+#include "gyro_drift.h"
+#include "gyro_calibration.h"
 #include "host.h"
 #include "input.h"
 #include "input_map.h"
@@ -43,6 +45,24 @@ static int pad_layout = -1;          // PAD_LAYOUT_* in effect for the open game
 static unsigned pad_layout_seen;
 static volatile int32_t pad_layout_shown = -1;   // pad_layout for the menu (any thread), -1 without a gamepad
 static SDL_JoystickID sensor_pad;    // the gamepad whose sensors the motion thread set up, 0 none
+static uint64_t sensor_key;
+// SDL can deliver events on a different thread. Keep the device and both freshness bits
+// in one word so a report from a disconnected device cannot mark the next pad fresh.
+static uint64_t sensor_reports;
+static bool SDLCALL sensor_filter(void *unused, SDL_Event *event) {
+    (void)unused;
+    if (event->type != SDL_EVENT_GAMEPAD_SENSOR_UPDATE) return true;
+    const SDL_GamepadSensorEvent *s = &event->gsensor;
+    uint64_t bit = s->sensor == SDL_SENSOR_GYRO ? 1 : s->sensor == SDL_SENSOR_ACCEL ? 2 : 0;
+    uint64_t old = __atomic_load_n(&sensor_reports, __ATOMIC_RELAXED);
+    while (bit && (old >> 2) == s->which && !(old & bit)) {
+        if (__atomic_compare_exchange_n(&sensor_reports, &old, old | bit, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) break;
+    }
+    return false;   // Don't wake the SDL window thread for each motion sample.
+}
+static int tracking_reports;
+static GyroMeasure measurement;
+static int gyro_status;   // protected by lock, as are measurement and sensor_key
 static int sensor_ok;                // ... and it has both sensors, enabled
 static int motion_thread;            // 0 not started, 1 running, -1 off (XC2_MOTION=0, no SDL)
 
@@ -377,6 +397,7 @@ static void scan_pads(void) {
     if (pad && SDL_GamepadConnected(pad)) return;
     if (pad) {
         SDL_CloseGamepad(pad); pad = NULL; sensor_pad = 0; sensor_ok = 0;
+        gyro_status = GYRO_IDLE;
         plat_xchg32(&pad_layout_shown, -1);
         for (int i = 0; i < 4; i++) plat_xchg32(&pad_labels[i], PAD_LABEL_NONE);
         rt_log("input: gamepad disconnected");
@@ -485,6 +506,7 @@ static void start(void) {
 #endif
     if (!SDL_Init(SDL_INIT_GAMEPAD)) { state = -1; rt_log("input: SDL gamepad init failed (%s), keyboard only", SDL_GetError()); }
     else state = 1;
+    if (state == 1) SDL_SetEventFilter(sensor_filter, NULL);
     if (state == 1) test_pad_attach();
     if (state == 1) {
         scan_pads();
@@ -808,9 +830,22 @@ static int sensors_ready(void) {
     SDL_JoystickID id = SDL_GetGamepadID(pad);
     if (id == sensor_pad) return sensor_ok;
     sensor_pad = id;
-    // Nothing drains the SDL event queue: no event per sample (the data still updates, SDL_SendJoystickSensor)
+    gyro_status = GYRO_IDLE;
+    // Keep raw serials out of the ini. Identical models without serials can share a key.
+    char guid[33];
+    SDL_GUIDToString(SDL_GetGamepadGUIDForID(id), guid, sizeof guid);
+    const char *parts[] = {guid, SDL_GetGamepadName(pad), SDL_GetGamepadSerial(pad),
+                           SDL_GetGamepadSteamHandle(pad) ? "steam" : "direct"};
+    sensor_key = UINT64_C(14695981039346656037);
+    for (unsigned i = 0; i < sizeof parts / sizeof *parts; ++i) {
+        for (const char *s = parts[i]; s && *s; ++s)
+            sensor_key = (sensor_key ^ (uint8_t)*s) * UINT64_C(1099511628211);
+        sensor_key *= UINT64_C(1099511628211);
+    }
+    tracking_reports = 0;
+    __atomic_store_n(&sensor_reports, 0, __ATOMIC_RELAXED);
     SDL_SetEventEnabled(SDL_EVENT_GAMEPAD_SENSOR_UPDATE, false);
-    sensor_ok =SDL_GamepadHasSensor(pad, SDL_SENSOR_GYRO) && SDL_GamepadHasSensor(pad, SDL_SENSOR_ACCEL) &&
+    sensor_ok = SDL_GamepadHasSensor(pad, SDL_SENSOR_GYRO) && SDL_GamepadHasSensor(pad, SDL_SENSOR_ACCEL) &&
                 SDL_SetGamepadSensorEnabled(pad, SDL_SENSOR_GYRO, true) &&
                 SDL_SetGamepadSensorEnabled(pad, SDL_SENSOR_ACCEL, true);
     if (sensor_ok) rt_log("input: motion sensors on (gyro %.0f Hz, accelerometer %.0f Hz)",
@@ -822,8 +857,8 @@ static int sensors_ready(void) {
 }
 
 int input_motion_enabled(void) {
-    static int on = -1;
-    static unsigned seen;
+    static _Thread_local int on = -1;
+    static _Thread_local unsigned seen;
     unsigned v = cfg_version();
     if (on < 0 || v != seen) {
         seen = v;
@@ -832,11 +867,52 @@ int input_motion_enabled(void) {
     return on;
 }
 
+void input_gyro_calibrate(void) {
+    input_motion_start();
+    plat_mutex_lock(&lock);
+    if (cfg_from_env("XC2_GYRO_BIAS")) gyro_status = GYRO_OVERRIDE;
+    else if (motion_thread != 1 || !pad || !SDL_GamepadConnected(pad) || !input_motion_enabled() ||
+             !cfg_bool("XC2_GYRO_CALIBRATION") || !sensors_ready()) gyro_status = GYRO_MISSING;
+    else {
+        __atomic_store_n(&sensor_reports, (uint64_t)sensor_pad << 2, __ATOMIC_RELAXED);
+        uint64_t now = kern_now_ns();
+        measurement = (GyroMeasure){.start = now, .last = now};
+        gyro_status = GYRO_MEASURING;
+    }
+    plat_mutex_unlock(&lock);
+}
+
+int input_gyro_status(void) {
+    plat_mutex_lock(&lock);
+    int status = gyro_status;
+    plat_mutex_unlock(&lock);
+    return status;
+}
+
+// SDL_GetGamepadSensorData can succeed for cached samples during radio silence.
+// Only collect sensor events while learning. Leave all other event types alone.
+static int fresh_pair(SDL_JoystickID id, int track) {
+    uint64_t device = (uint64_t)id << 2;
+    if (track != tracking_reports) {
+        __atomic_store_n(&sensor_reports, track ? device : 0, __ATOMIC_RELAXED);
+        SDL_SetEventEnabled(SDL_EVENT_GAMEPAD_SENSOR_UPDATE, track != 0);
+        tracking_reports = track;
+    }
+    uint64_t pair = device | 3;
+    return track && __atomic_compare_exchange_n(&sensor_reports, &pair, device, 0,
+                                                 __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+}
+
 // 250 Hz: the gamepads update (reports read, rumble expiry) and the newest gyro and accelerometer sample goes into the
 // fusion. Without a gamepad with sensors, or with motion off (XC2_MOTION=0, live), nothing is fed and the six-axis
 // sensor reads at rest.
 static void motion_main(void *arg) {
     (void)arg;
+    GyroDrift drift = {0};
+    SDL_JoystickID previous = 0;
+    double bias[3] = {0};
+    unsigned seen = 0;
+    int auto_bias = -1;
     for (;;) {
         plat_wait_ns(4000000);
         float a[3], g[3];
@@ -847,11 +923,73 @@ static void motion_main(void *arg) {
             have = sensors_ready() && SDL_GetGamepadSensorData(pad, SDL_SENSOR_ACCEL, a, 3) &&
                    SDL_GetGamepadSensorData(pad, SDL_SENSOR_GYRO, g, 3);
         }
-        plat_mutex_unlock(&lock);
-        if (!have || !input_motion_enabled()) continue;
+        SDL_JoystickID device = sensor_pad;
+        uint64_t key = sensor_key;
+        if (!have || !input_motion_enabled()) {
+            fresh_pair(device, 0);
+            if (gyro_status == GYRO_MEASURING) gyro_status = GYRO_MISSING;
+            plat_mutex_unlock(&lock);
+            if (drift.device) memset(&drift, 0, sizeof drift);
+            continue;
+        }
+        unsigned version = cfg_version();
+        if (auto_bias < 0 || version != seen || previous != device) {
+            seen = version;
+            auto_bias = cfg_bool("XC2_GYRO_AUTO_BIAS");
+            int manual = cfg_bool("XC2_GYRO_CALIBRATION");
+            double saved[3] = {0};
+            int loaded = manual && gyro_decode(cfg_get("XC2_GYRO_BIAS"), key, saved);
+            if (!auto_bias || previous != device || memcmp(saved, bias, sizeof bias))
+                memset(&drift, 0, sizeof drift);
+            memcpy(bias, saved, sizeof bias);
+            previous = device;
+            if (!manual) gyro_status = GYRO_IDLE;
+            else if (gyro_status == GYRO_IDLE || gyro_status == GYRO_READY)
+                gyro_status = loaded ? GYRO_READY : GYRO_IDLE;
+        }
         double acc[3], gyro[3];
         input_motion_axes(a, g, acc, gyro);
-        motion_feed(motion_global(), acc, gyro, kern_now_ns());
+        if (!isfinite(acc[0]) || !isfinite(acc[1]) || !isfinite(acc[2]) ||
+            !isfinite(gyro[0]) || !isfinite(gyro[1]) || !isfinite(gyro[2])) {
+            if (gyro_status == GYRO_MEASURING) gyro_status = GYRO_MOVED;
+            plat_mutex_unlock(&lock);
+            continue;
+        }
+        uint64_t now = kern_now_ns();
+        int fresh = fresh_pair(device, auto_bias || gyro_status == GYRO_MEASURING);
+        if (!fresh && gyro_status == GYRO_MEASURING && now - measurement.last > 200000000ull)
+            gyro_status = GYRO_MISSING;
+        int save = 0;
+        if (fresh && gyro_status == GYRO_MEASURING) {
+            int ok = gyro_measure(&measurement, acc, gyro, now, bias);
+            if (ok < 0) gyro_status = GYRO_MOVED;
+            if (ok > 0) {
+                gyro_status = GYRO_READY;
+                save = 1;
+                memset(&drift, 0, sizeof drift);
+            }
+        }
+        plat_mutex_unlock(&lock);
+        if (save) {
+            char record[64];
+            gyro_encode(record, key, bias);
+            cfg_set("XC2_GYRO_BIAS", record);
+            if (!cfg_save()) {
+                plat_mutex_lock(&lock);
+                if (sensor_pad == device && gyro_status == GYRO_READY) gyro_status = GYRO_UNSAVED;
+                plat_mutex_unlock(&lock);
+            }
+        }
+        for (int i = 0; i < 3; ++i) gyro[i] -= bias[i];
+        if (auto_bias) {
+            if (fresh) {
+                if (!gyro_correct(&drift, device, now, acc, gyro)) continue;
+            } else {
+                if (drift.device && now - drift.last > 200000000ull) memset(&drift, 0, sizeof drift);
+                for (int i = 0; i < 3; ++i) gyro[i] -= drift.bias[i];
+            }
+        }
+        motion_feed(motion_global(), acc, gyro, now);
     }
 }
 
