@@ -842,6 +842,15 @@ class NupTest(unittest.TestCase):
         # whose size and SHA-256 are not the merged RomFS's
         self.assertTrue(steps.romfs_from_nup(out))
         self.assertFalse(steps.merged_romfs_verified(out, expected))
+        ctx = SimpleNamespace(options=SimpleNamespace(base=None, update=None), dest=self.tmp, state={'inputs': {}})
+        st = (out / 'romfs.bin').stat()
+        record = dict(romfs_size=st.st_size, romfs_mtime_ns=st.st_mtime_ns)
+        with (mock.patch.object(steps, 'expected_update', return_value=expected),
+              mock.patch.object(steps.extract, 'exefs_problems', return_value=[])):
+            self.assertTrue(steps.Extract().current(ctx, record))
+            self.assertFalse(steps.Extract().current(ctx, dict(record, romfs_size=0)))
+            ctx.options.base = self.tmp / 'base.nsp'
+            self.assertFalse(steps.Extract().current(ctx, record))
         self.assertFalse(steps.romfs_from_nup(self.tmp / 'nowhere'))
         merged = self.tmp / 'merged'
         merged.mkdir()

@@ -225,6 +225,15 @@ class FormTest(unittest.TestCase):
         cmd = form.command('py.exe')
         self.assertEqual(cmd, ['py.exe', '-m', 'installer', '--dest', str(out)])
 
+    def test_deleted_saved_inputs_do_not_block_update(self):
+        out = self._mkdir(self.dir / 'out')
+        statefile.save(out, statefile.empty('r0'))
+        saved = dict(dest=str(out), base=str(self.dir / 'gone.nsp'), update=str(self.dir / 'gone-update.nsp'),
+                     keys=str(self.dir / 'gone.keys'), dlc=[str(self.dir / 'gone-dlc.nsp')])
+        form = Form(**guilogic.available_sources(saved))
+        self.assertEqual(form.problems(), [])
+        self.assertEqual(form.command('py.exe'), ['py.exe', '-m', 'installer', '--dest', str(out)])
+
     def test_installed_folder_still_checks_given_files(self):
         out = self.dir / 'out'
         statefile.save(self._mkdir(out), statefile.empty('r0'))

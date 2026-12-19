@@ -885,7 +885,9 @@ class Extract(Step):
                 return False
         expected = expected_update(ctx)
         romfs = ctx.dest / 'romfs'
-        verified = extract.romfs_verified if uses_nup(ctx) else merged_romfs_verified
+        # A destination-only resume can reuse either verified layout. An explicit NSP/XCI still requires a merge.
+        resume = not getattr(ctx.options, 'base', None) and not update
+        verified = extract.romfs_verified if resume or uses_nup(ctx) else merged_romfs_verified
         if extract.exefs_problems(ctx.dest / 'exefs', expected) or not verified(romfs, expected):
             return False
         st = (romfs / 'romfs.bin').stat()

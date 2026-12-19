@@ -37,7 +37,7 @@ from . import layout as layouts
 from . import preferences
 from . import selfupdate
 from .guilogic import (DONE, FAILED, PENDING, RUNNING, SKIPPED, UI_LANGUAGES, Catalog, Form, LanguageProbe, Model,
-                       Process, amount, default_game_language, describe_event, parse_line, probe_inputs,
+                       Process, amount, available_sources, default_game_language, describe_event, parse_line, probe_inputs,
                        system_ui_language)
 
 POLL_MS = 100
@@ -81,7 +81,7 @@ class App:
         self.bound = []                  # (widget, option, id, params) retranslated on a language switch
         self.form_problems = []          # current form validation error ids, retranslated on switch
         self.preferences_path = preferences.config_path() if remember else None
-        saved = preferences.load(self.preferences_path) if remember else preferences.defaults()
+        saved = available_sources(preferences.load(self.preferences_path)) if remember else preferences.defaults()
         self.preference_save_after = None
         self.check_updates = saved['check_updates']
         self.update_check = None         # the selfupdate.Check running, or None
