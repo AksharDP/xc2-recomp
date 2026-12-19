@@ -4,6 +4,8 @@
 // Keep headroom reservations in step with the VMA allocator on large heaps.
 #define VK_COMPACT_BLOCK_BYTES (16ull << 20)
 #include <vulkan/vulkan.h>
+#include "vk_dispatch.h"
+#define vkQueueSubmit2 vk_api.QueueSubmit2
 #include <stdint.h>
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wnullability-completeness"
