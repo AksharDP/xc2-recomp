@@ -1,6 +1,6 @@
 """Run a build of the game headless on a copy of the user's profile with a backed-up save and scripted input.
 
-The user's profile (build/profile) is never written: each run copies it to <exe dir>/prof-<tag>, swaps in the save
+The user's profile (build/profile) is never written: each run copies it to <exe dir>/prof-<tag>-<random>, swaps in the save
 backup, and deletes the copy afterwards. The log records how many other xc2.exe and ninja.exe processes ran, because
 timings taken next to them are not comparable.
 
@@ -17,6 +17,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from ctypes import wintypes
@@ -37,6 +38,15 @@ MAX_RUNS = int(os.environ.get('XC2_MAX_RUNS', '3'))   # more parallel runs exhau
 
 
 def count(image):
+    if os.name != 'nt':
+        name = image.removesuffix('.exe').encode()
+        total = 0
+        for comm in Path('/proc').glob('[0-9]*/comm'):
+            try:
+                total += comm.read_bytes().rstrip() == name
+            except OSError:   # process exited or cannot be inspected
+                continue
+        return total
     out = subprocess.run(['tasklist', '/FI', f'IMAGENAME eq {image}', '/NH'], capture_output=True, text=True).stdout
     return sum(line.lower().startswith(image) for line in out.splitlines())
 
@@ -76,19 +86,17 @@ def take_slot():
     while True:
         for i in range(MAX_RUNS):
             f = open(SLOTS / f'slot{i}.lock', 'a+b')
-            try:
-                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            if try_lock(f, offset=0):
                 return f
-            except OSError:
-                f.close()
+            f.close()
         time.sleep(5)
 
 
-def try_lock(f):
+def try_lock(f, offset=LOCK_OFFSET):
     """Take an exclusive OS lock on the open file without blocking; False if another process holds it."""
     try:
         if os.name == 'nt':
-            f.seek(LOCK_OFFSET)
+            f.seek(offset)
             msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
         else:
             fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -138,9 +146,7 @@ def release_gpu_lock(f):
 
 
 def profile_copy(dest, save):
-    if dest.exists():
-        shutil.rmtree(dest)
-    shutil.copytree(PROFILE, dest)
+    shutil.copytree(PROFILE, dest, dirs_exist_ok=True)
     if save:
         users = [d for d in (dest / 'save').iterdir() if d.is_dir()]
         if len(users) != 1:
@@ -151,7 +157,7 @@ def profile_copy(dest, save):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument('exe_dir', type=Path, help='build directory holding xc2.exe')
+    ap.add_argument('exe_dir', type=Path, help='build directory holding xc2 or xc2.exe')
     ap.add_argument('--save', help='directory name under build/save-backup; default: the profile as it is')
     ap.add_argument('--script', type=Path, default=ROOT / 'tools' / 'input' / 'load_save.txt', help='XC2_INPUT_SCRIPT')
     ap.add_argument('--seconds', type=float, required=True,
@@ -164,17 +170,20 @@ def main():
     ap.add_argument('--quiet', action='store_true', help='wait until no other xc2.exe or ninja.exe runs (benchmarks)')
     ap.add_argument('--show', action='store_true', help='open the window on top; by default it opens behind other windows')
     a = ap.parse_args()
+    if Path(a.tag).name != a.tag or a.tag in ('', '.', '..'):
+        ap.error('--tag must be a file name')
 
     exe_dir = a.exe_dir.resolve()
     log = (a.log or exe_dir / 'logs' / f'{a.tag}.log').resolve()
     log.parent.mkdir(parents=True, exist_ok=True)
     gpu = take_gpu_lock(exe_dir) if a.quiet else None
+    slot = prof = None
     try:
         slot = take_slot()
         if a.quiet:
             while busy():
                 time.sleep(10)
-        prof = exe_dir / f'prof-{a.tag}'
+        prof = Path(tempfile.mkdtemp(dir=exe_dir, prefix=f'prof-{a.tag}-'))
         profile_copy(prof, a.save)
 
         env = dict(os.environ, XC2_ASSUME_FOCUS='1', XC2_INPUT='none', XC2_INPUT_SCRIPT=str(a.script.resolve()))
@@ -183,23 +192,25 @@ def main():
         for kv in a.env:
             k, _, v = kv.partition('=')
             env[k] = v
-        args = [str(exe_dir / 'xc2.exe'), '--profile', str(prof), '--seconds', str(a.seconds)]
+        executable = 'xc2.exe' if os.name == 'nt' else 'xc2'
+        args = [str(exe_dir / executable), '--profile', str(prof), '--seconds', str(a.seconds)]
         if a.shot:
             args += ['--shot', str(a.shot.resolve())]
-        try:
-            with open(log, 'w', encoding='utf-8', errors='replace') as f:
-                f.write(f'run_game: others running before: xc2.exe {count("xc2.exe")}, ninja.exe {count("ninja.exe")}\n')
-                f.flush()
-                start = time.time()
-                proc = subprocess.Popen(args, cwd=exe_dir, env=env, stdout=f, stderr=subprocess.STDOUT)
-                if not a.show:
-                    threading.Thread(target=keep_in_background, args=(proc,), daemon=True).start()
-                rc = proc.wait()
-                f.write(f'run_game: rc={rc} wall={time.time() - start:.0f}s; others running after: '
-                        f'xc2.exe {count("xc2.exe")}, ninja.exe {count("ninja.exe")}\n')
-        finally:
-            shutil.rmtree(prof, ignore_errors=True)
+        with open(log, 'w', encoding='utf-8', errors='replace') as f:
+            f.write(f'run_game: others running before: xc2.exe {count("xc2.exe")}, ninja.exe {count("ninja.exe")}\n')
+            f.flush()
+            start = time.time()
+            proc = subprocess.Popen(args, cwd=exe_dir, env=env, stdout=f, stderr=subprocess.STDOUT)
+            if os.name == 'nt' and not a.show:
+                threading.Thread(target=keep_in_background, args=(proc,), daemon=True).start()
+            rc = proc.wait()
+            f.write(f'run_game: rc={rc} wall={time.time() - start:.0f}s; others running after: '
+                    f'xc2.exe {count("xc2.exe")}, ninja.exe {count("ninja.exe")}\n')
     finally:
+        if prof is not None:
+            shutil.rmtree(prof, ignore_errors=True)
+        if slot is not None:
+            slot.close()
         release_gpu_lock(gpu)
     print(f'{log}: rc={rc}')
     sys.exit(rc)
