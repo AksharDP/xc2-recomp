@@ -187,6 +187,12 @@ int frame_menu_kind(int *title_up) {
 void frame_step_init(void) {
     xc2_rate = rt_patch_set("xcx60");
     if (xc2_rate < 0 && (xc2_rate = rt_patch_set("xc2fps")) >= 0) xc2_game = 1;
+    if (xc2_game) {
+        // +0x54, the step in 30 fps frames, starts at the console's 1: xc2effspd divides the effect speed by it
+        // (patches-v301.txt, main+0x8478cc), also when xc2fps is off and nothing else writes it.
+        const float one = 1.0f;
+        memcpy((uint8_t *)rt_patch_page() + 0x54, &one, sizeof one);
+    }
     if (rt_patch_enabled(xc2_rate)) {
         xc2_words = (_Atomic uint32_t *)((uint8_t *)rt_patch_page() + 0x40);
         xc2_rate_store(60, 60);

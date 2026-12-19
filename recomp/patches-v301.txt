@@ -656,6 +656,21 @@ site xc2pulse main 670b04 sha:7c6b8017f90c7b39 a901ffff 2d4006a0 1e212802 4b0b03
 # register the following store (main+0x177950) takes, so the float moves into it last.
 set xc2effspd XC2_EFFSPD_FIX 1
 site xc2effspd main 17794c sha:ad620a8e151ef3d2 bd400680 1e27d009 1e290800 1e260008
+# That word is the speed of every emitter: main+0x84089c hands it to main+0x84cab4, which stores it at +0x158 of each,
+# and the game's per-effect speeds (main+0x4b0900, the effect's rate times the same step) replace it for theirs. Only
+# part of the library reads it every frame (main+0x83df3c, the tracks above, called on the calculation's steps and on its
+# in-between calls alike). The rest runs on the steps alone, which xc2fps's accumulator (main+0x858750) already holds to
+# 30 a second: an emitter's frame (+0x18c, advanced by main+0x847858 by the speed) and the motion of its particles
+# (main+0x8481d8, the speed times the group's scale). There the step counted twice, so at 120 fps sword-slash trails,
+# hit sparks and flashes ran at a quarter speed and stayed on screen four times as long (measured at 60 fps: an emitter's
+# frame went at 15 a second instead of 30). These sites divide the speed by the page's +0x54, the
+# step in 30 fps frames, where those two read it, which gives back the console's 1 per step; at 30 fps, or with xc2fps
+# off (frame_rate.c starts the word at 1), they divide by 1. The divisor is at least 1/128 (fmaxnm), which no frame
+# rate reaches. The first site is where the frame's two paths meet (the speed in s0, from a range-checked load or the
+# fallback load after the assertion); x8, x9, s1 and s2 are written before they are read again. In the particle update
+# x9, x10, s2 and s3 are.
+site xc2effspd main 8478cc sha:8b3c97b53b55bd93 bd028268 @page:x8 bd405501 52a78009 1e270122 1e226821 1e211800
+site xc2effspd main 848208 sha:028b9897da0fc076 bd415a80 @page:x9 bd405522 52a7800a 1e270143 1e236842 1e221800
 # xc2jit (XC2_FSR_JITTER, on): the camera jitter FSR needs. The renderer (main+0x7e3808) moves the projection by one
 # entry of a Halton(2,3) table in its object each frame (+0x9c0, 16 entries of 16 bytes; the next entry's index at
 # +0x9b4), modulo the count in its settings (+0x14c of the pass settings, 8). Those 8 positions are made for the game's
