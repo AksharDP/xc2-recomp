@@ -48,7 +48,7 @@
  "check.windows_old": "此系統為 Windows {version}；遊戲需要 Windows 10 或 11。",
  "check.vulkan_missing": "未安裝 Vulkan 驅動程式。請為您的顯示卡安裝最新驅動程式。",
  "check.vulkan_no_device": "Vulkan 找不到可用的顯示卡裝置。請安裝最新顯示卡驅動程式。",
- "check.vulkan_too_old": "遊戲需要支援 Vulkan 1.3 的顯示卡；目前偵測到：{devices}。請更新顯示卡驅動程式。",
+ "check.vulkan_too_old": "遊戲需要支援 Vulkan 1.2 或更新版本及所需擴充功能的顯示卡；目前偵測到：{devices}。請更新顯示卡驅動程式。",
  "check.vulkan_unusable": "沒有任何顯示卡符合遊戲的全部需求。各顯示卡缺少的功能：{devices}。更新顯示卡驅動程式或許可以解決。",
  "check.inputs_needed": "需要遊戲檔案：請選擇遊戲本體、更新檔以及 prod.keys。",
  "check.input_missing": "找不到檔案（{input}）：{path}",

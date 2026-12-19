@@ -56,6 +56,7 @@
 #include "platform/platform.h"
 #include "tex.h"
 #include "vk_varying.h"
+#include "vk_subgroup.h"
 
 #define LOG_ONCE(...) do { static volatile int32_t once_; if (!plat_xchg32(&once_, 1)) rt_log(__VA_ARGS__); } while (0)
 
@@ -269,20 +270,27 @@ static int ensure_init(void) {
     VkPhysicalDeviceExtendedDynamicState3FeaturesEXT e3 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT};
     VkPhysicalDeviceProvokingVertexFeaturesEXT pvf = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT,
                                                       .pNext = c->has_eds3 ? &e3 : NULL};
+    void *optional = c->has_provoking_vertex ? (void *)&pvf : (c->has_eds3 ? (void *)&e3 : NULL);
+    int core13 = c->api_version >= VK_API_VERSION_1_3;
     VkPhysicalDeviceVulkan13Features v13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
-                                            .pNext = c->has_provoking_vertex ? (void *)&pvf : (c->has_eds3 ? (void *)&e3 : NULL)};
-    VkPhysicalDeviceFeatures2 f2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &v13};
+                                            .pNext = optional};
+    VkPhysicalDeviceFeatures2 f2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+                                    .pNext = core13 ? (void *)&v13 : optional};
     vkGetPhysicalDeviceFeatures2(c->phys, &f2);
     P.pv_last = c->has_provoking_vertex && pvf.provokingVertexLast;
     if (!P.pv_last) rt_log("vk_pipeline: provokingVertexLast unavailable: flat outputs come from the first vertex (NVN: last)");
-    // Maxwell warps have 32 lanes; the translator assumes it (maxwell.md 3.4). Pin 32 where the driver allows it.
-    if (v13.subgroupSizeControl) {
+    // Pin Maxwell's 32-lane size where enabled. On the 1.2 path the translator
+    // receives the device's natural size from vk_caps_init instead.
+    P.sg32_stages = 0;
+    if (core13 && v13.subgroupSizeControl) {
         VkPhysicalDeviceVulkan13Properties p13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES};
         VkPhysicalDeviceProperties2 q2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &p13};
         vkGetPhysicalDeviceProperties2(c->phys, &q2);
         P.sg32_stages = vk_caps.sg_pin_stages;   // vk_caps.c: 32 unless XC2_VK_SUBGROUP; 0 without the pin
         rt_log("vk_pipeline: subgroup size %u-%u, requiredSubgroupSizeStages %#x, pinning %u on %#x", p13.minSubgroupSize,
                p13.maxSubgroupSize, (unsigned)p13.requiredSubgroupSizeStages, vk_caps.sg_size, (unsigned)P.sg32_stages);
+    } else if (!core13) {
+        rt_log("vk_pipeline: subgroup size pinning disabled on the Vulkan 1.2 path");
     }
     P.f_logic_op = f2.features.logicOp;
     P.f_depth_clamp = f2.features.depthClamp;
@@ -1005,10 +1013,15 @@ static void pin_subgroup32(VkPipelineShaderStageCreateInfo *st, VkPipelineShader
     st->pNext = rq;
 }
 
-static VkShaderModule make_module(const uint32_t *w, uint64_t words) {
+static VkShaderModule make_module(VkShaderStageFlagBits stage, const uint32_t *w, uint64_t words) {
     uint64_t fixed_n = 0;
     uint32_t *fixed = spirv_fixup(w, words, &fixed_n);
     if (fixed) w = fixed, words = fixed_n;
+    if (!vk_subgroup_stage_ok(vk_caps.sg_supported_stages, stage, w, words)) {
+        rt_log("vk_pipeline: refusing shader for stage %#x without subgroup support", (unsigned)stage);
+        free(fixed);
+        return VK_NULL_HANDLE;
+    }
     VkShaderModuleCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = (size_t)words * 4, .pCode = w};
     VkShaderModule m = VK_NULL_HANDLE;
     VkResult r = vkCreateShaderModule(P.device, &ci, NULL, &m);
@@ -1525,7 +1538,7 @@ static VkShaderModule gs_module(const VkPipeState *s, const uint32_t **vcode, ui
         free(gpatched);
         gcode = gpatched = r;
     }
-    VkShaderModule gm = gcode ? make_module(gcode, gw) : VK_NULL_HANDLE;
+    VkShaderModule gm = gcode ? make_module(VK_SHADER_STAGE_GEOMETRY_BIT, gcode, gw) : VK_NULL_HANDLE;
     free(gpatched);
     return gm;
 }
@@ -1602,7 +1615,7 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
     if (s->gs) {
         gm = gs_module(s, &vcode, &vw, &vpatched);   // checked with the other modules below
     } else if (paired && paired->g) {
-        gm = make_module(paired->g, paired->gn);
+        gm = make_module(VK_SHADER_STAGE_GEOMETRY_BIT, paired->g, paired->gn);
     } else if (l->set1 && !repaired) {   // independent layouts: outputs from the vertex shader's union, not from this fragment shader;
                                          // repaired shaders are paired, and their spare output is not part of the union
         GfxShaderIo fin[32];
@@ -1637,9 +1650,9 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
             fcode = fpatched = r;
         }
         // A bound colour target outside the shader's output map gets write mask 0 (target_wmask)
-        if (fcode) fm = make_module(fcode, fw);
+        if (fcode) fm = make_module(VK_SHADER_STAGE_FRAGMENT_BIT, fcode, fw);
     }
-    vm = make_module(vcode, vw);
+    vm = make_module(VK_SHADER_STAGE_VERTEX_BIT, vcode, vw);
     free(vpatched), free(fpatched);
     VkPipeline pipe = VK_NULL_HANDLE;
     if (!vm || (s->fs && !fm) || (has_gs && !gm)) goto out;
@@ -1830,7 +1843,7 @@ static VkPipeline lib_create(int kind, const VkPipeState *s, const GKey *k, VkPi
         sw = vw;
         if (pk->missing && (patched = spirv_add_outputs(vcode, vw, pk->missing, pk->fin, &n2))) vcode = patched, vw = n2;
         else if (pk->missing) LOG_ONCE("vk_pipeline: cannot add missing vertex outputs (mask %#x)", pk->missing);
-        if (!(m = make_module(vcode, vw))) goto out;
+        if (!(m = make_module(VK_SHADER_STAGE_VERTEX_BIT, vcode, vw))) goto out;
         st.stage = VK_SHADER_STAGE_VERTEX_BIT, st.module = m;
         pin_subgroup32(&st, &rq, scode, sw);
         pi.stageCount = 1, pi.pStages = &st, pi.pViewportState = &vp, pi.pRasterizationState = &rs;
@@ -1847,7 +1860,7 @@ static VkPipeline lib_create(int kind, const VkPipeState *s, const GKey *k, VkPi
             }
             patched = fcode ? spirv_set(fcode, fw, 1) : NULL;
             free(d);
-            if (!patched || !(m = make_module(patched, fw))) goto out;
+            if (!patched || !(m = make_module(VK_SHADER_STAGE_FRAGMENT_BIT, patched, fw))) goto out;
             st.stage = VK_SHADER_STAGE_FRAGMENT_BIT, st.module = m;
             pin_subgroup32(&st, &rq, scode, sw);
             pi.stageCount = 1, pi.pStages = &st;
@@ -2847,7 +2860,7 @@ static void prebuild_start(void) {
 static VkPipeline compute_create(const GfxShader *cs, const Layout *l) {
     uint64_t words;
     const uint32_t *code = gfx_shader_spirv(cs, &words);
-    VkShaderModule m = make_module(code, words);
+    VkShaderModule m = make_module(VK_SHADER_STAGE_COMPUTE_BIT, code, words);
     if (!m) return VK_NULL_HANDLE;
     VkPipelineShaderStageRequiredSubgroupSizeCreateInfo rqc;
     VkComputePipelineCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
