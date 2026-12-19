@@ -55,7 +55,7 @@ typedef struct PoolRec {
     uint8_t bufbound;                  // ever bound as a vertex, index, uniform, storage or indirect buffer
     uint8_t untracked;                 // the last dirty scan found no write watch over it
     // VRAM mirror (POOL_IMPORT, "VRAM mirror" below). mstate and mbuf change on the replay thread only.
-    uint8_t mstate;                    // MS_NONE until the first buffer use, then MS_ON or MS_REFUSED
+    _Atomic uint8_t mstate;                    // MS_NONE until the first buffer use, then MS_ON or MS_REFUSED
     uint8_t mhost;                     // MS_ON: the mirror is in host memory (it did not fit the VRAM budget)
     VkBuffer mbuf;                     // MS_ON: copy of [import_lo, import_hi), same offsets as buf
     VmaAllocation malloc_;
@@ -64,12 +64,13 @@ typedef struct PoolRec {
     uint32_t wb_sub;                   // replay: the last submission that wrote mirror bytes back to guest memory
     uint32_t mgen;                     // gen_lock: every page write stamped up to this generation is in the mirror
                                        // or in a capture queued for it (vk_mem_capture)
-    uint64_t fl_lo, fl_hi;             // flush_lock: nvnMemoryPoolFlushMappedRange bytes not copied yet (fl_hi 0: none)
+    uint64_t fl_lo;
+    _Atomic uint64_t fl_hi;             // flush_lock: nvnMemoryPoolFlushMappedRange bytes not copied yet (fl_hi 0: none)
     // Shadow storage (POOL_IMPORT in shadow mode, "shadow storage" below): buf is a host-visible copy of the guest pages.
     VmaAllocation salloc;
     uint8_t *smap;                     // its mapping; offsets as in buf (from import_lo)
     uint32_t sgen;                     // gen_lock: every page write stamped up to this generation is in the shadow
-    volatile uint8_t stouched;         // on the touched list: the GPU may use it in the submission being recorded
+    _Atomic uint8_t stouched;         // on the touched list: the GPU may use it in the submission being recorded
 } PoolRec;
 
 static void mirror_forget(PoolRec *r);   // pool_lock exclusive: off the mirrored list
@@ -420,7 +421,9 @@ static int rec_class(const PoolRec *r) {
 // vk_mem_resolve callers read guest memory on the CPU), and the mirror's own copies out of the shadow refresh the bytes
 // they read first (shadow_fresh). Syncing whole mirrored pools each part was most of the shadow cost on a discrete GPU.
 static int shadow_wants_touch(const PoolRec *r) {
-    return !r->stouched && __atomic_load_n(&r->mstate, __ATOMIC_ACQUIRE) != MS_ON;
+    // Shadow fallback can coexist with earlier direct imports. Only shadow pools
+    // call shadow_forget at finalization, so a direct import must never be queued.
+    return r->smap && !r->stouched && r->mstate != MS_ON;
 }
 
 typedef struct { uint64_t gen, lo, hi, base, end; VkBuffer buf; VmaAllocation alloc; int cls; void *pool; } ResolveHit;
@@ -430,7 +433,7 @@ static _Thread_local ResolveHit rhit[RHIT_SLOTS];
 static ResolveHit *rhit_slot(uint64_t addr) { return &rhit[(addr >> 12 ^ addr >> 21) & (RHIT_SLOTS - 1)]; }
 
 static int resolve_check_on(void) {
-    static int on = -1;
+    static _Thread_local int on = -1;
     if (on < 0) {
         const char *e = cfg_get("XC2_RESOLVE_CHECK");
         on = e && *e && strcmp(e, "0");
@@ -442,9 +445,11 @@ static int resolve_locked(uint64_t addr, uint64_t size, VkMemSpan *out);
 
 int vk_mem_resolve(uint64_t addr, uint64_t size, VkMemSpan *out) {
     memset(out, 0, sizeof *out);
+    // A generation check alone cannot pin h->pool against concurrent finalization.
+    plat_mutex_lock_shared(&pool_lock);
     uint64_t g = pool_chunk_of(addr), end = addr + size;
     const ResolveHit *h = rhit_slot(addr);
-    if (end >= addr && h->gen == g && addr >= h->lo && end <= h->hi) {
+    if (end >= addr && h->gen == g && addr >= h->lo && addr < h->hi && end <= h->hi) {
         out->buffer = h->buf;
         out->offset = addr - h->base;
         out->avail = h->end - addr;
@@ -458,10 +463,12 @@ int vk_mem_resolve(uint64_t addr, uint64_t size, VkMemSpan *out) {
             if (!resolve_locked(addr, size, &s) || memcmp(&s, out, sizeof s))
                 rt_fatal("vk: resolve cache of 0x%llx differs from the pool index", (unsigned long long)addr);
         }
+        plat_mutex_unlock_shared(&pool_lock);
         if (vk_capture_on) vk_capture_note(addr, size);   // XC2_CAPTURE: every resolved range the measured frame reads
         return 1;
     }
     int ok = resolve_locked(addr, size, out);
+    plat_mutex_unlock_shared(&pool_lock);
     if (ok && vk_capture_on) vk_capture_note(addr, size);   // XC2_CAPTURE: as above, on the locked lookup path
     return ok;
 }
@@ -469,7 +476,6 @@ int vk_mem_resolve(uint64_t addr, uint64_t size, VkMemSpan *out) {
 // The pool index lookup under the lock; a non-overlapped import or physical pool goes into the address's cache slot.
 static int resolve_locked(uint64_t addr, uint64_t size, VkMemSpan *out) {
     memset(out, 0, sizeof *out);
-    plat_mutex_lock_shared(&pool_lock);
     const pidx_ent *e = pidx_find(&pool_index, (uintptr_t)addr, size);
     PoolRec *r = e ? e->buf : NULL;
     int ok = 0;
@@ -478,7 +484,12 @@ static int resolve_locked(uint64_t addr, uint64_t size, VkMemSpan *out) {
         if ((i == 0 || pool_index.maxhi[i - 1] <= e->lo) && (i + 1 == pool_index.n || pool_index.e[i + 1].lo >= e->hi)) {
             ResolveHit *h = rhit_slot(addr);
             h->gen = pool_chunk_of(addr);   // stable: chunk gens change only under the exclusive lock
-            h->lo = e->lo, h->hi = e->hi, h->buf = r->buf, h->cls = rec_class(r);
+            // Only this chunk's generation was checked. A cross-chunk request must use the index.
+            uint64_t chunk = pool_chunk_index(addr), lo = chunk << POOL_CHUNK_SHIFT;
+            uint64_t hi = chunk + 1 == POOL_CHUNKS ? UINT64_MAX : (chunk + 1) << POOL_CHUNK_SHIFT;
+            h->lo = e->lo > lo ? e->lo : lo;
+            h->hi = e->hi < hi ? e->hi : hi;
+            h->buf = r->buf, h->cls = rec_class(r);
             if (r->kind == POOL_IMPORT) h->base = r->import_lo, h->end = r->import_hi, h->alloc = NULL, h->pool = r;
             else h->base = r->lo, h->end = r->lo + r->size, h->alloc = r->alloc, h->pool = NULL;
         }
@@ -489,7 +500,7 @@ static int resolve_locked(uint64_t addr, uint64_t size, VkMemSpan *out) {
         out->buffer = r->buf;
         out->offset = addr - r->import_lo;
         out->avail = r->import_hi - addr;
-        if (r->smap && shadow_wants_touch(r)) shadow_touch(r);
+        if (shadow_wants_touch(r)) shadow_touch(r);
         ok = 1;
     } else if (r && r->kind == POOL_PHYS) {
         out->buffer = r->buf;
@@ -510,11 +521,10 @@ static int resolve_locked(uint64_t addr, uint64_t size, VkMemSpan *out) {
             out->alloc = ph->alloc;
             out->cls = VK_MCLS_DEVICE;
             ok = out->avail >= size;
-            if (ok && !ph->used) plat_xchg32(&ph->used, 1);   // read first: the flag is only ever set
+            if (ok && !__atomic_load_n(&ph->used, __ATOMIC_RELAXED)) plat_xchg32(&ph->used, 1);   // read first: the flag is only ever set
         }
     }
-    if (ok && !r->used) plat_xchg32(&r->used, 1);
-    plat_mutex_unlock_shared(&pool_lock);
+    if (ok && !__atomic_load_n(&r->used, __ATOMIC_RELAXED)) plat_xchg32(&r->used, 1);
     if (!ok) memset(out, 0, sizeof *out);
     return ok;
 }
@@ -1755,7 +1765,7 @@ typedef struct { PoolRec *r; uint64_t lo, hi, fence; } WbFlight;
 static int mirror_stage = 1;
 static int mirror_wb_diff = 1;         // XC2_MIRROR_WB: only the bytes the GPU changed go back (diff write-back, below)
 typedef struct { uint64_t lo, hi, fence; } WbRedo;
-static int nwredo;                     // redo_lock (read without it as a hint): pages the diff write-back has the
+static _Atomic int nwredo;                     // redo_lock (read without it as a hint): pages the diff write-back has the
 static void wb_redo_take(void);        // first capture after their fence copy again
 static StageArena *stage_free;         // stage_lock: arenas the GPU is done with
 static int stage_nfree;                // stage_lock: arenas on stage_free
@@ -1994,9 +2004,11 @@ static void refuse(PoolRec *r, int why, const char *what) {
 static void mirror_create(PoolRec *r) {
     VkCtx *c = vk_ctx();
     uint64_t n = r->import_hi - r->import_lo;
-    r->mstate = MS_REFUSED;
     __atomic_add_fetch(&mirror_gen, 1, __ATOMIC_RELEASE);
-    if (r->kind != POOL_IMPORT || !r->buf || !n) return;
+    if (r->kind != POOL_IMPORT || !r->buf || !n) {
+        r->mstate = MS_REFUSED;
+        return;
+    }
     plat_mutex_lock_shared(&pool_lock);
     int i = pidx_upper(&pool_index, r->lo) - 1;
     while (i >= 0 && pool_index.e[i].buf != r) i--;
@@ -2058,7 +2070,7 @@ static void mirror_create(PoolRec *r) {
     mlist[at] = r;
     nm++;
     plat_mutex_unlock(&pool_lock);
-    __atomic_store_n(&r->mstate, MS_ON, __ATOMIC_RELEASE);
+    r->mstate = MS_ON;
     mrep.first_n++;
     if (!r->gsub) range_add(&pend, &npend, &cpend, r, 0, n), mrep.first_bytes += n;   // lazy: each granule on its first use
     if (host) {
@@ -2162,7 +2174,7 @@ static int capture_pool(PoolRec *r) {
         }
     }
     r->mgen = gen_now;
-    if (__atomic_load_n(&r->fl_hi, __ATOMIC_ACQUIRE)) {
+    if (r->fl_hi) {
         plat_mutex_lock(&flush_lock);
         uint64_t a = r->fl_lo, b = r->fl_hi;
         r->fl_hi = 0;
@@ -2247,7 +2259,7 @@ void *vk_mem_capture(void) {
             uint64_t a = 0, b = 0;
             if (r) {
                 if (r->kind != POOL_IMPORT || !r->buf || r->import_hi <= r->import_lo) continue;
-                if (__atomic_load_n(&r->mstate, __ATOMIC_ACQUIRE) == MS_REFUSED) continue;
+                if (r->mstate == MS_REFUSED) continue;
                 a = r->import_lo >> SNAP_SHIFT, b = (r->import_hi - 1) >> SNAP_SHIFT;
                 if (b >= SNAP_REGIONS) continue;
                 if (have && a >= run0 && a <= run1 + 1 + (uint64_t)mirror_gap) {   // the index is sorted by address
@@ -2280,7 +2292,7 @@ void *vk_mem_capture(void) {
         }
         for (int i = 0; i < nm; i++) pools += (uint64_t)capture_pool(mlist[i]);
         for (int i = 0; i < nm; i++) dirty_clear(mlist[i]->import_lo, mlist[i]->import_hi, gen_dirty_m);
-        if (__atomic_load_n(&nwredo, __ATOMIC_RELAXED)) wb_redo_take();
+        if (nwredo) wb_redo_take();
         // A generation of its own, also when nothing was queried: a region stamped by an earlier capture and not covered
         // by this one (its pool refused since) must not pass the replay's snap_capgen test for this submission.
         cap->gen = gen_next();
@@ -3074,7 +3086,7 @@ static void apply_shadow(VkCommandBuffer cb, MCap *c, uint64_t fence) {
         }
         if (k) {
             // Captures include pools no binding resolved. Finalize must wait for these copies too.
-            if (!r->used) plat_xchg32(&r->used, 1);
+            if (!__atomic_load_n(&r->used, __ATOMIC_RELAXED)) plat_xchg32(&r->used, 1);
             vkCmdCopyBuffer(cb, c->st->buf, r->buf, (uint32_t)k, sregions);
         }
     }
