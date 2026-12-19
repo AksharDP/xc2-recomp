@@ -6,7 +6,6 @@
 a device-local mirror of buffer-bound pools would upload per frame and per submit, FlushMappedRange use, mirror size.
 """
 import re
-import statistics
 import sys
 
 PERF = re.compile(r'perf: frame (\d+): interval avg ([\d.]+) ms max ([\d.]+) ms \(([\d.]+) fps\); render thread blocked: '
@@ -14,6 +13,7 @@ PERF = re.compile(r'perf: frame (\d+): interval avg ([\d.]+) ms max ([\d.]+) ms 
 GPU = re.compile(r'perf: frame (\d+): gpu avg (?:([\d.]+) ms|n/a).*?fence wait per frame: render thread ([\d.]+) ms, '
                  r'other threads ([\d.]+) ms; vram (?:([\d.]+) of ([\d.]+) MiB|n/a).*?ram working set ([\d.]+) MiB, '
                  r'private ([\d.]+) MiB; bound: (\w+)')
+COUNTS = re.compile(r'; ab \d+/(\d+);')
 SCHED = re.compile(r'sched: frame (\d+): (.*)')
 THREAD = re.compile(r'sched: (render )?(0x[0-9a-f]+) (p\d+ m\d+) run (\d+)% core (\d+)% host (\d+)% sleep (\d+)% '
                     r'sync (\d+)% cv (\d+)% lock (\d+)% addr (\d+)% cpu (\d+)% blocks (\d+) preempted (\d+)')
@@ -70,6 +70,9 @@ def main():
     hi = int(sys.argv[3]) if len(sys.argv) > 3 else 10**9
     fr, fps, mx, gpu, vram, ram, bound = None, [], [], [], [], [], {}
     dirty, dframes, dlast = [], [], None
+    last_interval = None
+    frame_ms = 0.0
+    frame_count = 0
     for line in open(sys.argv[1], encoding='utf-8', errors='replace'):
         if line.startswith('run_game:'):
             print(line.rstrip())
@@ -85,6 +88,13 @@ def main():
         elif m := PERF.search(line):
             f = int(m[1])
             if lo < f <= hi:
+                # runtime/perf.c prints the number of timed intervals as the
+                # denominator of ab. Older logs only have the 60-frame cadence.
+                count = COUNTS.search(line)
+                n = int(count[1]) if count else 60
+                last_interval = f, n
+                frame_count += n
+                frame_ms += n * float(m[2])
                 fps.append(float(m[4]))
                 mx.append(float(m[3]))
                 print(f'perf {f}: {m[4]} fps max {m[3]} pacing {m[5]}% pipe {m[6]}% tex {m[7]}%')
@@ -92,7 +102,8 @@ def main():
             f = int(m[1])
             if lo < f <= hi:
                 if m[2]:
-                    gpu.append(float(m[2]))
+                    weight = last_interval[1] if last_interval and last_interval[0] == f else 60
+                    gpu.append((weight, float(m[2])))
                 if m[5]:
                     vram.append((float(m[5]), float(m[6])))
                 ram.append((float(m[7]), float(m[8])))
@@ -108,12 +119,18 @@ def main():
                   f'lock {m[10]} addr {m[11]} cpu {m[12]} blk {m[13]} pre {m[14]}')
         elif (m := RWAIT.search(line)) and fr and lo < fr <= hi:
             print(f'    rw{m[1]}: {m[2]}')
-    if fps:
-        print(f'SUMMARY frames {lo}-{hi}: mean fps {statistics.mean(fps):.1f}, min window fps {min(fps):.1f}, '
+    if fps and frame_ms > 0:
+        print(f'SUMMARY frames {lo}-{hi}: mean fps {1000 * frame_count / frame_ms:.1f}, min window fps {min(fps):.1f}, '
               f'max frame {max(mx):.1f} ms')
     if ram:
-        g = f'gpu mean {statistics.mean(gpu):.2f} ms' if gpu else 'gpu n/a'
-        v = f'vram max {max(u for u, _ in vram):.0f} of {vram[-1][1]:.0f} MiB' if vram else 'vram n/a'
+        # perf_gpu_line uses the same denominator. Some windows lack GPU timing.
+        timed = sum(n for n, _ in gpu)
+        total_ms = sum(ms * n for n, ms in gpu)
+        g = f'gpu mean {total_ms / timed:.2f} ms' if timed else 'gpu n/a'
+        v = 'vram n/a'
+        if vram:
+            peak, budget = max(vram, key=lambda pair: pair[0])
+            v = f'vram max {peak:.0f} of {budget:.0f} MiB'
         b = ', '.join(f'{k} {n}' for k, n in sorted(bound.items()))
         print(f'SUMMARY gpu: {g}, {v}, ram ws max {max(w for w, _ in ram):.0f} MiB, '
               f'private max {max(p for _, p in ram):.0f} MiB; bound windows: {b}')
