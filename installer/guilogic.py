@@ -148,6 +148,8 @@ def amount(cat, done, total, unit):
 def available_sources(saved):
     """Restore only usable source sets. Users can remove the dumps after installation."""
     saved = saved.copy()
+    for field in ('base', 'update', 'keys'):
+        saved[field] = saved[field].strip()
     if not saved['keys'] or not Path(saved['keys']).is_file():
         saved['keys'] = ''
         saved['dlc'] = []

@@ -81,7 +81,10 @@ class App:
         self.bound = []                  # (widget, option, id, params) retranslated on a language switch
         self.form_problems = []          # current form validation error ids, retranslated on switch
         self.preferences_path = preferences.config_path() if remember else None
-        saved = available_sources(preferences.load(self.preferences_path)) if remember else preferences.defaults()
+        original = preferences.load(self.preferences_path) if remember else preferences.defaults()
+        saved = available_sources(original)
+        # An unplugged drive should only affect the prefill. A write to a field supersedes its saved path.
+        self.omitted = {k: original[k] for k in ('base', 'update', 'keys', 'dlc') if saved[k] != original[k]}
         self.preference_save_after = None
         self.check_updates = saved['check_updates']
         self.update_check = None         # the selfupdate.Check running, or None
@@ -147,7 +150,7 @@ class App:
         self.vars['lang'].set(self.lang_label(self.lang_code))
         if remember:
             for name in ('base', 'update', 'dlc', 'keys', 'dest'):
-                self.vars[name].trace_add('write', self.queue_preferences_save)
+                self.vars[name].trace_add('write', lambda *_, field=name: self.queue_preferences_save(field))
         self.vars['dest'].trace_add('write', lambda *_: self.refresh_form())
         for name in ('base', 'update', 'keys', 'dest'):   # dest: an install folder's recorded languages
             self.vars[name].trace_add('write', self.queue_probe)
@@ -472,10 +475,11 @@ class App:
         self.fill_languages()
         self.fit()
 
-    def queue_preferences_save(self, *_):
+    def queue_preferences_save(self, field):
         """Debounce writes so editing a path does not sync the file on every keystroke."""
         if self.preference_save_after is not None:
             self.root.after_cancel(self.preference_save_after)
+        self.omitted.pop(field, None)
         self.preference_save_after = self.root.after(400, self.flush_preferences)
 
     def save_preferences(self):
@@ -503,6 +507,7 @@ class App:
             'keys': self.vars['keys'].get(),
             'dest': self.vars['dest'].get(),
             'check_updates': self.check_updates,
+            **self.omitted,
         }, self.preferences_path)
 
     def refresh_form(self):

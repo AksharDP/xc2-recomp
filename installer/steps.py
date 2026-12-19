@@ -29,6 +29,7 @@ from pathlib import Path
 
 from . import ini
 from . import layout as layouts
+from . import state as statefile
 from .layout import BASE, EXE, GAME_EXE, LEGACY_EXE, SUPPORTED, version_tag
 from .runner import InstallError, Step
 
@@ -438,7 +439,7 @@ class Check(Step):
             raise InstallError('check.release_incomplete', paths=missing[:5])
         if dest.exists() and not dest.is_dir():
             raise InstallError('check.dest_not_folder', path=str(dest))
-        own = (ctx.temp, *ctx.temp.parents)   # a temp folder inside the install folder (installer/cli.py) is ours
+        own = (dest / statefile.LOCK_NAME, ctx.temp, *ctx.temp.parents)   # a temp folder inside the install folder (installer/cli.py) is ours
         if ctx.mode == 'install' and dest.is_dir() and any(p not in own for p in dest.iterdir()):
             raise InstallError('check.dest_not_empty', path=str(dest))
         # The language: the one asked for, else the recorded one as this release names it (an earlier install's nl,

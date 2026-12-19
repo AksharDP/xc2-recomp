@@ -572,6 +572,20 @@ class LiftTest(unittest.TestCase):
         self.assertFalse((self.temp / 'gen' / steps.STAMP).exists())
 
 
+class DestinationLockTest(unittest.TestCase):
+    def test_busy_destination_blocks_before_state_load(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(cli.signal, 'signal'):
+            dest = Path(tmp) / 'install'
+            with state.lock_destination(dest), mock.patch.object(state, 'load') as read, mock.patch('sys.stdout', io.StringIO()) as out:
+                self.assertEqual(cli.main(['--dest', str(dest), '--temp', tmp]), 1)
+                self.assertIn('check.dest_locked', out.getvalue())
+                read.assert_not_called()
+                with state.lock_destination(Path(tmp) / 'other'):
+                    pass
+            with state.lock_destination(dest):
+                pass
+
+
 class EventsTest(unittest.TestCase):
     def test_lines_are_json_and_the_log_is_english(self):
         with tempfile.TemporaryDirectory() as d:

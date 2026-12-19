@@ -137,7 +137,7 @@ def run_steps(steps, ctx):
             if not s.always:
                 ctx.state['steps'][s.id] = {'key': ctx.keys[s.id], 'release': ctx.layout.release,
                                             'finished': now_utc(), 'seconds': seconds, **fields}
-            ctx.save()   # the first save, after the check, creates the install folder
+            ctx.save()   # the first save, after the check, records the installation
             rep.step(s.id, 'done', seconds=seconds)
             s.settle(ctx)
             current = None

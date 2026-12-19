@@ -69,6 +69,19 @@ def main(argv=None):
             signal.signal(getattr(signal, name), cancel)
     layout = layouts.find(args.root)
     dest = args.dest.resolve()
+    try:
+        lock = statefile.lock_destination(dest)
+    except statefile.StateError as e:
+        rep = LauncherReporter() if args.progress_lines else Reporter()
+        rep.error(e.id, {'path': str(e.path)})
+        rep.emit('end', result='failed', seconds=0)
+        rep.close()
+        return 1
+    with lock:
+        return install(args, addons, layout, dest)
+
+
+def install(args, addons, layout, dest):
     temp = layouts.temp_for(layout, dest, args.temp)
     adopted = adopt_old_temp(layout, dest, temp)
     log = temp / 'logs' / time.strftime('install-%Y%m%d-%H%M%S.log')
@@ -85,6 +98,7 @@ def main(argv=None):
     except statefile.StateError as e:
         rep.error(e.id, {'path': str(e.path)})
         rep.emit('end', result='failed', seconds=0)
+        rep.close()
         return 1
     # Without --lang a first install gets the default of the game's languages
     # (en-US, or Japanese on the Japanese release: installer/steps.py Check.language). Updates keep the existing
