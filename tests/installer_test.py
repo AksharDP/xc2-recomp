@@ -572,6 +572,20 @@ class LiftTest(unittest.TestCase):
         self.assertFalse((self.temp / 'gen' / steps.STAMP).exists())
 
 
+class DestinationLockTest(unittest.TestCase):
+    def test_busy_destination_blocks_before_state_load(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(cli.signal, 'signal'):
+            dest = Path(tmp) / 'install'
+            with state.lock_destination(dest), mock.patch.object(state, 'load') as read, mock.patch('sys.stdout', io.StringIO()) as out:
+                self.assertEqual(cli.main(['--dest', str(dest), '--temp', tmp]), 1)
+                self.assertIn('check.dest_locked', out.getvalue())
+                read.assert_not_called()
+                with state.lock_destination(Path(tmp) / 'other'):
+                    pass
+            with state.lock_destination(dest):
+                pass
+
+
 class EventsTest(unittest.TestCase):
     def test_lines_are_json_and_the_log_is_english(self):
         with tempfile.TemporaryDirectory() as d:
@@ -842,6 +856,15 @@ class NupTest(unittest.TestCase):
         # whose size and SHA-256 are not the merged RomFS's
         self.assertTrue(steps.romfs_from_nup(out))
         self.assertFalse(steps.merged_romfs_verified(out, expected))
+        ctx = SimpleNamespace(options=SimpleNamespace(base=None, update=None), dest=self.tmp, state={'inputs': {}})
+        st = (out / 'romfs.bin').stat()
+        record = dict(romfs_size=st.st_size, romfs_mtime_ns=st.st_mtime_ns)
+        with (mock.patch.object(steps, 'expected_update', return_value=expected),
+              mock.patch.object(steps.extract, 'exefs_problems', return_value=[])):
+            self.assertTrue(steps.Extract().current(ctx, record))
+            self.assertFalse(steps.Extract().current(ctx, dict(record, romfs_size=0)))
+            ctx.options.base = self.tmp / 'base.nsp'
+            self.assertFalse(steps.Extract().current(ctx, record))
         self.assertFalse(steps.romfs_from_nup(self.tmp / 'nowhere'))
         merged = self.tmp / 'merged'
         merged.mkdir()

@@ -34,6 +34,7 @@
  "state.newer_format": "{path} 由更新版本的安裝程式寫入。請使用該安裝程式或選擇其他資料夾。",
  "state.output_changed": "自建立以來，步驟「{step}」的已安裝檔案有所變動；該步驟將會重新執行。",
  "check.release_incomplete": "安裝程式資料夾不完整，缺少：{paths}。請重新解壓縮發佈檔。",
+ "check.dest_locked": "無法鎖定 {path}。請關閉正在使用此資料夾的其他安裝程式，然後重試。",
  "check.dest_not_folder": "安裝路徑 {path} 是一個檔案，而非資料夾。",
  "check.dest_not_empty": "安裝資料夾 {path} 不是空的，且沒有先前的安裝紀錄。請選擇空資料夾。",
  "check.lang_missing": "請選擇遊戲語言。",

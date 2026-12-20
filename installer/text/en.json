@@ -34,6 +34,7 @@
  "state.newer_format": "{path} was written by a newer installer. Use that installer or another folder.",
  "state.output_changed": "Installed files of step '{step}' changed since they were made; that step runs again.",
  "check.release_incomplete": "The installer folder is incomplete; missing: {paths}. Unpack the release again.",
+ "check.dest_locked": "Cannot lock {path}. Close any other installer using this folder and try again.",
  "check.dest_not_folder": "The install location {path} is a file, not a folder.",
  "check.dest_not_empty": "The install folder {path} is not empty and holds no earlier installation. Choose an empty folder.",
  "check.lang_missing": "Choose the game language.",
