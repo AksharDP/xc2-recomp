@@ -1,12 +1,12 @@
 // Linux, without other controllers. From the repository root:
 // clang -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections -Iruntime -I"$VMA_INCLUDE" tests/steam_motion_input.c
-//     runtime/{input_map,input_script,cfg,platform/linux,platform/common}.c -lSDL3 -lm -pthread -o /tmp/steam-input
+//     runtime/{input_sdl,input_map,input_script,cfg,platform/linux,platform/common}.c -lSDL3 -lm -pthread -o /tmp/steam-input
 #include "../runtime/input.c"
 #include <assert.h>
 
 void rt_log(const char *fmt, ...) {}
 void rt_fatal(const char *fmt, ...) { abort(); }
-int ikb_foreground(void) { return 1; }
+#include "input_sdl.h"
 
 #include "steam_motion_pad.h"
 
@@ -18,6 +18,8 @@ int main(int argc, char **argv) {
     int32_t x, y;
     assert(!input_pad_read(&initial, &x, &y));
     assert(state == 1);
+    SDL_Event focus = {.type = SDL_EVENT_WINDOW_FOCUS_GAINED};
+    input_sdl_event(&focus);
     if (argc > 1 && !strcmp(argv[1], "0")) {
         assert(!steam_motion.count);
         assert(!strcmp(SDL_GetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES), "0x1234/0x4321"));
