@@ -3,6 +3,8 @@
 #pragma once
 #include <SDL3/SDL.h>
 
+#define STEAM_VIRTUAL_VID_PID 0x28de11ffu
+
 typedef struct {
     Uint32 ids[64];
     int count;
@@ -44,7 +46,7 @@ static inline void motion_reveal(SteamMotion *s) {
             if (!digits || (!field && *p++ != '/')) return;
             pair = (pair << 16) | value;
         }
-        if (!pair || pair == 0x28de11ff) return;
+        if (!pair || pair == STEAM_VIRTUAL_VID_PID) return;
         s->ids[n++] = pair;
         while (*p == ' ') ++p;
         if (!*p) break;
@@ -69,12 +71,19 @@ static inline SDL_Gamepad *motion_pick(SteamMotion *s, SDL_Gamepad *buttons) {
     if (now < s->next_scan) return s->raw ? s->raw : buttons;
     s->next_scan = now + 1000;
     SDL_JoystickID main_id = SDL_GetGamepadID(buttons);
-    if (motion_vid_pid(main_id) != 0x28de11ff && !SDL_GetGamepadSteamHandle(buttons)) return buttons;
+    if (motion_vid_pid(main_id) != STEAM_VIRTUAL_VID_PID && !SDL_GetGamepadSteamHandle(buttons)) return buttons;
     int count = 0;
     SDL_JoystickID *ids = SDL_GetGamepads(&count);
     SDL_Gamepad *choice = NULL;
     for (int i = 0; ids && i < count; ++i) {
-        if (ids[i] == main_id || !motion_hidden(s, ids[i])) continue;
+        if (ids[i] == main_id) continue;
+        // SDL does not map a raw device to a particular Steam player.
+        if (motion_vid_pid(ids[i]) == STEAM_VIRTUAL_VID_PID) {
+            if (choice) SDL_CloseGamepad(choice);
+            choice = NULL;
+            break;
+        }
+        if (!motion_hidden(s, ids[i])) continue;
         SDL_Gamepad *g = SDL_OpenGamepad(ids[i]);
         if (!g) continue;
         if (SDL_GetGamepadSteamHandle(g) || !SDL_GamepadHasSensor(g, SDL_SENSOR_GYRO) ||

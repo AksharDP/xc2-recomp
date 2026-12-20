@@ -33,6 +33,12 @@ int main(int argc, char **argv) {
     assert(pad && SDL_GetGamepadID(pad) == virtual_id);
     assert(sensors_ready(motion_pick(&steam_motion, pad)) && sensor_pad == physical);
     uint64_t key = sensor_key;
+    float accel[3], gyro[3];
+    assert(!unsetenv("XC2_MOTION"));
+    cfg_set("XC2_MOTION", "0");
+    assert(!pad_sensor_read(accel, gyro) && !steam_motion.raw && !sensor_pad);
+    cfg_set("XC2_MOTION", "1");
+    assert(pad_sensor_read(accel, gyro) && sensor_pad == physical && sensor_key == key);
     gyro_status = GYRO_MEASURING;
     uint8_t buttons[PAD_COUNT] = {0};
     assert(SDL_SetJoystickVirtualButton(SDL_GetGamepadJoystick(pad), SDL_GAMEPAD_BUTTON_SOUTH, true));

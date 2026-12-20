@@ -302,6 +302,7 @@
 # motion = 1
 # With Steam Input, take motion from a single hidden controller with both sensors.
 # Buttons and rumble stay on the virtual controller. Requires motion at startup.
+# Multiple Steam pads or multiple eligible sensor sources keep Steam motion in use.
 # Only enable when Steam sets SDL_GAMECONTROLLER_IGNORE_DEVICES. Restart to apply.
 # steam_motion = 0
 # Correct gyro drift while the controller rests on a table. Leave it still for three seconds.

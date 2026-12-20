@@ -910,6 +910,24 @@ static int fresh_pair(SDL_JoystickID id, int track) {
                                                  __ATOMIC_RELAXED, __ATOMIC_RELAXED);
 }
 
+// Called under lock. Do not keep polling a separate physical controller
+// after the player turns motion off in the menu.
+static int pad_sensor_read(float accel[3], float gyro[3]) {
+    int connected = pad && SDL_GamepadConnected(pad);
+    if (connected) SDL_UpdateGamepads();
+    if (!connected || !input_motion_enabled()) {
+        if (steam_motion.raw) {
+            motion_release(&steam_motion);
+            sensor_pad = 0;
+            sensor_ok = 0;
+        }
+        return 0;
+    }
+    SDL_Gamepad *source = motion_pick(&steam_motion, pad);
+    return sensors_ready(source) && SDL_GetGamepadSensorData(source, SDL_SENSOR_ACCEL, accel, 3) &&
+           SDL_GetGamepadSensorData(source, SDL_SENSOR_GYRO, gyro, 3);
+}
+
 // 250 Hz: the gamepads update (reports read, rumble expiry) and the newest gyro and accelerometer sample goes into the
 // fusion. Without a gamepad with sensors, or with motion off (XC2_MOTION=0, live), nothing is fed and the six-axis
 // sensor reads at rest.
@@ -923,17 +941,11 @@ static void motion_main(void *arg) {
     for (;;) {
         plat_wait_ns(4000000);
         float a[3], g[3];
-        int have = 0;
         plat_mutex_lock(&lock);
-        if (pad && SDL_GamepadConnected(pad)) {
-            SDL_UpdateGamepads();
-            SDL_Gamepad *source = motion_pick(&steam_motion, pad);
-            have = sensors_ready(source) && SDL_GetGamepadSensorData(source, SDL_SENSOR_ACCEL, a, 3) &&
-                   SDL_GetGamepadSensorData(source, SDL_SENSOR_GYRO, g, 3);
-        }
+        int have = pad_sensor_read(a, g);
         SDL_JoystickID device = sensor_pad;
         uint64_t key = sensor_key;
-        if (!have || !input_motion_enabled()) {
+        if (!have) {
             fresh_pair(device, 0);
             if (gyro_status == GYRO_MEASURING) gyro_status = GYRO_MISSING;
             plat_mutex_unlock(&lock);

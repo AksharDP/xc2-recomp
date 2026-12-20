@@ -53,6 +53,13 @@ int main(void) {
     assert(!SDL_memcmp(sent, got, sizeof got));
     assert(SDL_GetGamepadButton(buttons, SDL_GAMEPAD_BUTTON_SOUTH));
     assert(!SDL_GetGamepadButton(raw, SDL_GAMEPAD_BUTTON_SOUTH));
+    // One raw controller can belong to either of two Steam gamepads.
+    SDL_JoystickID other = attach(0x28de, 0x11ff, 0);
+    s.next_scan = 0;
+    assert(motion_pick(&s, buttons) == buttons && !s.raw);
+    assert(SDL_DetachVirtualJoystick(other));
+    s.next_scan = 0;
+    assert(SDL_GetGamepadID(motion_pick(&s, buttons)) == first);
     SDL_JoystickID second = attach(0x1234, 0x4322, 2);
     s.next_scan = 0;
     assert(motion_pick(&s, buttons) == buttons && !s.raw);
