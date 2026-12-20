@@ -6,6 +6,13 @@
 // ---- what the back end provides
 int ikb_foreground(void);                     // the game window is in front: keys count
 int ikb_down(int key);                        // key id (input_map.h KEY_*) held, mouse buttons included
+#ifdef _WIN32
+static inline int ikb_take(int key) { return ikb_down(key); }
+static inline void ikb_clear_taps(void) {}
+#else
+int ikb_take(int key);                        // guest poll, including a released keyboard tap
+void ikb_clear_taps(void);                    // forget pending taps but preserve held keys
+#endif
 int ikb_escape(void);                         // Esc held (no key id: it belongs to the menu)
 int ikb_captured(void);                       // the cursor is captured for the mouse camera
 void ikb_mouse_take(int32_t *dx, int32_t *dy);   // raw mouse motion since the last call, in counts

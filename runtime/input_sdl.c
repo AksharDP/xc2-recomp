@@ -18,7 +18,10 @@
 #include "platform/platform.h"
 
 static SDL_Window *win;
-static volatile uint8_t key_held[KEY_COUNT];
+// The window thread changes HELD. Only a guest poll consumes TAP, so a
+// press released between polls survives a concurrent UI or cheat query.
+enum { HELD = 1, TAP = 2 };
+static uint8_t key_state[KEY_COUNT];
 static volatile int32_t esc_held, f8_held, focused;
 static volatile int32_t mouse_dx, mouse_dy;   // relative motion since the last ikb_mouse_take, whole counts
 static float rem_x, rem_y;                    // window thread: the fractions SDL reported beyond them
@@ -177,14 +180,18 @@ void input_sdl_event(const SDL_Event *e) {
         }
         if (e->key.scancode == SDL_SCANCODE_F8) plat_xchg32(&f8_held, down);
         int k = key_of_sc(e->key.scancode);
-        if (k) key_held[k] = (uint8_t)down;
+        if (k && focused) {
+            if (!down) __atomic_fetch_and(&key_state[k], TAP, __ATOMIC_RELAXED);
+            else if (e->key.repeat) __atomic_fetch_or(&key_state[k], HELD, __ATOMIC_RELAXED);
+            else __atomic_store_n(&key_state[k], HELD | TAP, __ATOMIC_RELAXED);
+        }
         break;
     }
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
     case SDL_EVENT_MOUSE_BUTTON_UP: {
         int down = e->type == SDL_EVENT_MOUSE_BUTTON_DOWN;
         int k = mouse_key(e->button.button);
-        if (k) key_held[k] = (uint8_t)down;
+        if (k) __atomic_store_n(&key_state[k], down ? HELD : 0, __ATOMIC_RELAXED);
         if (down && (cur_rel & CUR_REL)) plat_xchg32(&cur_rel, 0);   // a click in the window captures again
         break;
     }
@@ -204,7 +211,7 @@ void input_sdl_event(const SDL_Event *e) {
     case SDL_EVENT_WINDOW_FOCUS_LOST:
         plat_xchg32(&focused, 0);
         plat_xchg32(&cur_rel, 0);   // coming back (Alt+Tab) captures again
-        memset((void *)key_held, 0, sizeof key_held);   // the key-ups go elsewhere
+        for (int k = 1; k < KEY_COUNT; ++k) __atomic_store_n(&key_state[k], 0, __ATOMIC_RELAXED);
         plat_xchg32(&esc_held, 0);
         plat_xchg32(&f8_held, 0);
         break;
@@ -214,7 +221,22 @@ void input_sdl_event(const SDL_Event *e) {
 
 // ---- input_wsys.h
 int ikb_foreground(void) { return focused != 0; }
-int ikb_down(int key) { return key > 0 && key < KEY_COUNT && key_held[key]; }
+int ikb_down(int key) {
+    return key > 0 && key < KEY_COUNT && (__atomic_load_n(&key_state[key], __ATOMIC_RELAXED) & HELD);
+}
+
+int ikb_take(int key) {
+    if (key <= 0 || key >= KEY_COUNT) return 0;
+    unsigned state = __atomic_load_n(&key_state[key], __ATOMIC_RELAXED);
+    if (state & TAP) state = __atomic_fetch_and(&key_state[key], HELD, __ATOMIC_RELAXED);
+    return state != 0;
+}
+
+void ikb_clear_taps(void) {
+    for (int k = 1; k < KEY_COUNT; ++k)
+        if (__atomic_load_n(&key_state[k], __ATOMIC_RELAXED) & TAP)
+            __atomic_fetch_and(&key_state[k], HELD, __ATOMIC_RELAXED);
+}
 int ikb_escape(void) { return esc_held != 0; }
 int ikb_captured(void) { return captured != 0; }
 
