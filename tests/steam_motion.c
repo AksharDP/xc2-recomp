@@ -4,13 +4,26 @@
 #include <SDL3/SDL.h>
 
 static bool fail_accel;
+static SDL_JoystickID unavailable;
+static SDL_JoystickID steam_peer;
+static SDL_Gamepad *main_pad;
+static const char *main_serial, *raw_serial;
+static const char *test_serial(SDL_Gamepad *g) { return g == main_pad ? main_serial : raw_serial; }
+static SDL_Gamepad *open_pad(SDL_JoystickID id) { return id == unavailable ? NULL : SDL_OpenGamepad(id); }
+static Uint64 steam_handle(SDL_Gamepad *g) { return SDL_GetGamepadID(g) == steam_peer ? 1 : 0; }
 static bool enable(SDL_Gamepad *g, SDL_SensorType sensor, bool on) {
     if (fail_accel && on && sensor == SDL_SENSOR_ACCEL) return false;
     return SDL_SetGamepadSensorEnabled(g, sensor, on);
 }
+#define SDL_GetGamepadSerial test_serial
+#define SDL_OpenGamepad open_pad
+#define SDL_GetGamepadSteamHandle steam_handle
 #define SDL_SetGamepadSensorEnabled enable
 #include "../runtime/steam_motion.h"
 #undef SDL_SetGamepadSensorEnabled
+#undef SDL_GetGamepadSerial
+#undef SDL_OpenGamepad
+#undef SDL_GetGamepadSteamHandle
 
 #include "steam_motion_pad.h"
 
@@ -35,6 +48,36 @@ int main(void) {
     assert(buttons);
     SteamMotion off = {0};
     assert(motion_pick(&off, buttons) == buttons);
+    assert(motion_pick(&s, buttons) == buttons && !s.raw);
+    main_pad = buttons;
+    main_serial = "one";
+    raw_serial = "two";
+    s.next_scan = 0;
+    assert(motion_pick(&s, buttons) == buttons && !s.raw);
+    raw_serial = "one";
+    s.next_scan = 0;
+    assert(SDL_GetGamepadID(motion_pick(&s, buttons)) == first);
+    motion_release(&s);
+    main_serial = raw_serial = NULL;
+    SDL_strlcpy(s.source, "1234/4322", sizeof s.source);
+    s.next_scan = 0;
+    assert(motion_pick(&s, buttons) == buttons && !s.raw);
+    SDL_strlcpy(s.source, "1234/4321", sizeof s.source);
+    s.next_scan = 0;
+    main_serial = "one";
+    raw_serial = "two";
+    assert(motion_pick(&s, buttons) == buttons && !s.raw);
+    main_serial = raw_serial = NULL;
+    s.next_scan = 0;
+    unavailable = partial;
+    assert(motion_pick(&s, buttons) == buttons && !s.raw);
+    unavailable = 0;
+    steam_peer = attach(0x1234, 0x7890, 0);
+    s.next_scan = 0;
+    assert(motion_pick(&s, buttons) == buttons && !s.raw);
+    assert(SDL_DetachVirtualJoystick(steam_peer));
+    steam_peer = 0;
+    s.next_scan = 0;
     fail_accel = true;
     assert(motion_pick(&s, buttons) == buttons && !s.raw);
     fail_accel = false;

@@ -24,7 +24,7 @@
 #include "input_map.h"
 #ifdef __linux__
 #include "pad_background.h"
-static int pad_requires_focus;
+static _Atomic int pad_requires_focus;
 #endif
 #include "input_script.h"
 #include "input_wsys.h"
@@ -508,7 +508,13 @@ static void start(void) {
 #ifdef __linux__
     pad_requires_focus = pad_background_apply(cfg_value("XC2_PAD_BACKGROUND"));
 #endif
-    if (cfg_bool("XC2_STEAM_MOTION") && cfg_bool("XC2_MOTION")) motion_reveal(&steam_motion);
+    if (cfg_bool("XC2_STEAM_MOTION") && cfg_bool("XC2_MOTION")) {
+        const char *src = cfg_value("XC2_STEAM_MOTION_SOURCE");
+        if (SDL_strlen(src) < sizeof steam_motion.source) {
+            SDL_strlcpy(steam_motion.source, src, sizeof steam_motion.source);
+            motion_reveal(&steam_motion);
+        }
+    }
     if (!SDL_Init(SDL_INIT_GAMEPAD)) { state = -1; rt_log("input: SDL gamepad init failed (%s), keyboard only", SDL_GetError()); }
     else state = 1;
     if (state == 1) SDL_SetEventFilter(sensor_filter, NULL);
@@ -864,6 +870,10 @@ static int sensors_ready(SDL_Gamepad *source) {
 }
 
 int input_motion_enabled(void) {
+#ifdef __linux__
+    // Also gate six_fill, which can still see cached samples after focus loss.
+    if (pad_requires_focus && !ikb_foreground()) return 0;
+#endif
     static _Thread_local int on = -1;
     static _Thread_local unsigned seen;
     unsigned v = cfg_version();
@@ -946,6 +956,9 @@ static void motion_main(void *arg) {
         SDL_JoystickID device = sensor_pad;
         uint64_t key = sensor_key;
         if (!have) {
+            // A sensorless fallback can reset gyro_status without ever producing
+            // a sample. Reload calibration even if the same device comes back.
+            previous = 0;
             fresh_pair(device, 0);
             if (gyro_status == GYRO_MEASURING) gyro_status = GYRO_MISSING;
             plat_mutex_unlock(&lock);

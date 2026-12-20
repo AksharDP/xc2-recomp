@@ -8,6 +8,7 @@
 typedef struct {
     Uint32 ids[64];
     int count;
+    char source[10];
     SDL_Gamepad *raw;
     Uint64 next_scan;
 } SteamMotion;
@@ -62,8 +63,22 @@ static inline void motion_release(SteamMotion *s) {
     s->next_scan = 0;
 }
 
-// Never guess between two possible sensor sources. Recheck once per second
-// so hotplug cannot permanently bind another player's controller.
+// Steam's virtual VID/PID alone cannot identify the controller behind it.
+// Where SDL supplies no matching serial, require the player's explicit choice.
+static inline bool motion_paired(const SteamMotion *s, SDL_Gamepad *buttons, SDL_Gamepad *raw) {
+    const char *serial = SDL_GetGamepadSerial(buttons);
+    const char *other = SDL_GetGamepadSerial(raw);
+    int identified = serial && *serial && other && *other;
+    if (identified && SDL_strcmp(serial, other)) return false;
+    if (!*s->source) return identified;
+    Uint32 pair = motion_vid_pid(SDL_GetGamepadID(raw));
+    char id[10];
+    SDL_snprintf(id, sizeof id, "%04x/%04x", (unsigned)(pair >> 16), (unsigned)(pair & 65535));
+    return !SDL_strcasecmp(s->source, id);
+}
+
+// Recheck once per second for hotplug. An uninspectable pad could be a
+// second Steam player, so keep motion on the button pad in that case.
 static inline SDL_Gamepad *motion_pick(SteamMotion *s, SDL_Gamepad *buttons) {
     if (!s->count) return buttons;
     if (s->raw && !SDL_GamepadConnected(s->raw)) motion_release(s);
@@ -77,16 +92,14 @@ static inline SDL_Gamepad *motion_pick(SteamMotion *s, SDL_Gamepad *buttons) {
     SDL_Gamepad *choice = NULL;
     for (int i = 0; ids && i < count; ++i) {
         if (ids[i] == main_id) continue;
-        // SDL does not map a raw device to a particular Steam player.
-        if (motion_vid_pid(ids[i]) == STEAM_VIRTUAL_VID_PID) {
+        SDL_Gamepad *g = SDL_OpenGamepad(ids[i]);
+        if (!g || motion_vid_pid(ids[i]) == STEAM_VIRTUAL_VID_PID || SDL_GetGamepadSteamHandle(g)) {
+            if (g) SDL_CloseGamepad(g);
             if (choice) SDL_CloseGamepad(choice);
             choice = NULL;
             break;
         }
-        if (!motion_hidden(s, ids[i])) continue;
-        SDL_Gamepad *g = SDL_OpenGamepad(ids[i]);
-        if (!g) continue;
-        if (SDL_GetGamepadSteamHandle(g) || !SDL_GamepadHasSensor(g, SDL_SENSOR_GYRO) ||
+        if (!motion_hidden(s, ids[i]) || !SDL_GamepadHasSensor(g, SDL_SENSOR_GYRO) ||
             !SDL_GamepadHasSensor(g, SDL_SENSOR_ACCEL)) {
             SDL_CloseGamepad(g);
             continue;
@@ -100,6 +113,10 @@ static inline SDL_Gamepad *motion_pick(SteamMotion *s, SDL_Gamepad *buttons) {
         choice = g;
     }
     SDL_free(ids);
+    if (choice && !motion_paired(s, buttons, choice)) {
+        SDL_CloseGamepad(choice);
+        choice = NULL;
+    }
     // Some devices advertise both sensors but fail to start them. Keep the
     // virtual pad usable and retry the physical source at the next scan.
     if (choice && choice != s->raw) {

@@ -305,6 +305,10 @@
 # Multiple Steam pads or multiple eligible sensor sources keep Steam motion in use.
 # Only enable when Steam sets SDL_GAMECONTROLLER_IGNORE_DEVICES. Restart to apply.
 # steam_motion = 0
+# By default the two devices must report the same nonempty serial number.
+# If Steam omits it, explicitly select your physical controller by hexadecimal
+# USB vendor/product (e.g. 054c/0ce6). Use only with a single Steam player.
+# steam_motion_source =
 # Correct gyro drift while the controller rests on a table. Leave it still for three seconds.
 # Off by default. The estimated offset resets when motion is disabled or the pad disconnects.
 # gyro_auto_bias = 0
