@@ -207,7 +207,7 @@ static void window_main(void *arg) {
     if (!g_video_ok) return;
     for (;;) {
         SDL_Event e;
-        if (SDL_WaitEventTimeout(&e, 100)) handle(&e);
+        if (SDL_WaitEventTimeout(&e, input_sdl_timeout())) handle(&e);
         else input_sdl_idle();   // a cursor change requested from another thread meanwhile
     }
 }
