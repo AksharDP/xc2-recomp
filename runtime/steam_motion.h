@@ -91,6 +91,17 @@ static inline SDL_Gamepad *motion_pick(SteamMotion *s, SDL_Gamepad *buttons) {
         choice = g;
     }
     SDL_free(ids);
+    // Some devices advertise both sensors but fail to start them. Keep the
+    // virtual pad usable and retry the physical source at the next scan.
+    if (choice && choice != s->raw) {
+        bool had_gyro = SDL_GamepadSensorEnabled(choice, SDL_SENSOR_GYRO);
+        if (!SDL_SetGamepadSensorEnabled(choice, SDL_SENSOR_GYRO, true) ||
+            !SDL_SetGamepadSensorEnabled(choice, SDL_SENSOR_ACCEL, true)) {
+            if (!had_gyro) SDL_SetGamepadSensorEnabled(choice, SDL_SENSOR_GYRO, false);
+            SDL_CloseGamepad(choice);
+            choice = NULL;
+        }
+    }
     if (s->raw) SDL_CloseGamepad(s->raw);
     s->raw = choice;
     return choice ? choice : buttons;

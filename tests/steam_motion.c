@@ -1,23 +1,18 @@
 // clang tests/steam_motion.c -lSDL3 -o steam-motion
 #include <assert.h>
 #include <stdio.h>
-#include "../runtime/steam_motion.h"
+#include <SDL3/SDL.h>
 
-static SDL_JoystickID attach(Uint16 vendor, Uint16 product, int sensors) {
-    SDL_VirtualJoystickSensorDesc axes[] = {{SDL_SENSOR_GYRO, 250}, {SDL_SENSOR_ACCEL, 250}};
-    SDL_VirtualJoystickDesc d;
-    SDL_INIT_INTERFACE(&d);
-    d.type = SDL_JOYSTICK_TYPE_GAMEPAD;
-    d.vendor_id = vendor;
-    d.product_id = product;
-    d.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
-    d.naxes = SDL_GAMEPAD_AXIS_COUNT;
-    d.nsensors = sensors;
-    d.sensors = axes;
-    SDL_JoystickID id = SDL_AttachVirtualJoystick(&d);
-    assert(id && SDL_IsGamepad(id));
-    return id;
+static bool fail_accel;
+static bool enable(SDL_Gamepad *g, SDL_SensorType sensor, bool on) {
+    if (fail_accel && on && sensor == SDL_SENSOR_ACCEL) return false;
+    return SDL_SetGamepadSensorEnabled(g, sensor, on);
 }
+#define SDL_SetGamepadSensorEnabled enable
+#include "../runtime/steam_motion.h"
+#undef SDL_SetGamepadSensorEnabled
+
+#include "steam_motion_pad.h"
 
 int main(void) {
     SteamMotion s = {0};
@@ -40,9 +35,13 @@ int main(void) {
     assert(buttons);
     SteamMotion off = {0};
     assert(motion_pick(&off, buttons) == buttons);
+    fail_accel = true;
+    assert(motion_pick(&s, buttons) == buttons && !s.raw);
+    fail_accel = false;
+    s.next_scan = 0;
     SDL_Gamepad *raw = motion_pick(&s, buttons);
     assert(raw && SDL_GetGamepadID(raw) == first);
-    assert(SDL_SetGamepadSensorEnabled(raw, SDL_SENSOR_GYRO, true));
+    assert(SDL_GamepadSensorEnabled(raw, SDL_SENSOR_GYRO) && SDL_GamepadSensorEnabled(raw, SDL_SENSOR_ACCEL));
     s.next_scan = 0;
     assert(motion_pick(&s, buttons) == raw && SDL_GamepadSensorEnabled(raw, SDL_SENSOR_GYRO));
     const float sent[] = {0.1f, -0.2f, 0.3f};

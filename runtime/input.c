@@ -850,9 +850,11 @@ static int sensors_ready(SDL_Gamepad *source) {
     tracking_reports = 0;
     __atomic_store_n(&sensor_reports, 0, __ATOMIC_RELAXED);
     SDL_SetEventEnabled(SDL_EVENT_GAMEPAD_SENSOR_UPDATE, false);
-    sensor_ok = SDL_GamepadHasSensor(source, SDL_SENSOR_GYRO) && SDL_GamepadHasSensor(source, SDL_SENSOR_ACCEL) &&
-                SDL_SetGamepadSensorEnabled(source, SDL_SENSOR_GYRO, true) &&
-                SDL_SetGamepadSensorEnabled(source, SDL_SENSOR_ACCEL, true);
+    // motion_pick has already started both sensors for a separate controller.
+    sensor_ok = source == steam_motion.raw ||
+                (SDL_GamepadHasSensor(source, SDL_SENSOR_GYRO) && SDL_GamepadHasSensor(source, SDL_SENSOR_ACCEL) &&
+                 SDL_SetGamepadSensorEnabled(source, SDL_SENSOR_GYRO, true) &&
+                 SDL_SetGamepadSensorEnabled(source, SDL_SENSOR_ACCEL, true));
     if (sensor_ok) rt_log("input: motion sensors on (gyro %.0f Hz, accelerometer %.0f Hz)",
                           (double)SDL_GetGamepadSensorDataRate(source, SDL_SENSOR_GYRO),
                           (double)SDL_GetGamepadSensorDataRate(source, SDL_SENSOR_ACCEL));
