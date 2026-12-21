@@ -160,6 +160,7 @@ static PlatMutex ffx_lock = PLAT_MUTEX_INIT;
 enum { CHECK_NONE, CHECK_RUNS, CHECK_DONE };
 static int check_stage, check_up, check_four, check_fg;   // the results are written before CHECK_DONE
 static int check_up_runs, check_fg_runs;                  // what already ran when it started
+static int check_load;                                    // it makes contexts (check_done says when)
 static PlatThread *check_thread;
 
 static void off(void) {
@@ -1213,9 +1214,9 @@ int vk_fsr3_state(void) {
 }
 
 // What the menu goes by: whether FSR, FSR 4 and frame generation load here, found out by loading them. A file beside the
-// executable or a feature the device reports is not enough. The check makes each context at a small size and destroys
-// it, on a thread of its own as that can take a while, when the menu first asks: who never opens the menu does not load
-// a library they do not use.
+// executable or a feature the device reports is not enough, but on an integrated GPU (check_done). The check makes each
+// context at a small size and destroys it, on a thread of its own as that can take a while, when the menu first asks:
+// who never opens the menu does not load a library they do not use.
 
 // 1 when AMD's library gives a context of the major version (0: any); it is destroyed under the queue lock, as the library
 // may wait for the device then.
@@ -1237,31 +1238,38 @@ static int check_context(Lib *l, int major) {
     return !major || ver[0] == '0' + major;
 }
 
-// running: FSR upscales already, which shows that it loads
-static int check_upscaler(VkCtx *c, int running, int *four) {
+// running: FSR upscales already, which shows that it loads. load 0: what is there to load answers (check_done).
+static int check_upscaler(VkCtx *c, int running, int load, int *four) {
     Lib l = {0};
     *four = 0;
     if (!device_ok(c)) return 0;
+    const char *why;
+    if (!load) return running || vk_fsr3_libraries() || vk_ffx_usable(c, &why);
     plat_mutex_lock(&ffx_lock);
     int lib = vk_fsr3_libraries() && load_library(c, &l);
     plat_mutex_unlock(&ffx_lock);
     int ok = running || (lib && (check_context(&l, 0) || check_context(&l, 3)));
     if (lib) *four = check_context(&l, 4);
-    const char *why;
     return ok || (vk_ffx_usable(c, &why) && vk_ffx_up_check(c));
 }
 
 static void check_main(void *arg) {
     VkCtx *c = arg;
     uint64_t t0 = kern_now_ns();
-    check_up = check_upscaler(c, check_up_runs, &check_four);
-    check_fg = vk_fg_check(c, check_fg_runs);
-    rt_log("vk: FSR check: FSR %s, FSR 4 %s, frame generation %s (%.0f ms)", check_up ? "loads" : "does not load",
+    check_up = check_upscaler(c, check_up_runs, check_load, &check_four);
+    check_fg = vk_fg_check(c, check_fg_runs, check_load);
+    rt_log("vk: FSR check%s: FSR %s, FSR 4 %s, frame generation %s (%.0f ms)",
+           check_load ? "" : " (integrated GPU: what is there to load, nothing loaded)", check_up ? "loads" : "does not load",
            check_four ? "loads" : "does not load", check_fg & 1 ? "loads from AMD's library" : check_fg ? "loads, built in"
            : "does not load", (double)(kern_now_ns() - t0) / 1e6);
     __atomic_store_n(&check_stage, CHECK_DONE, __ATOMIC_RELEASE);
 }
 
+// On an integrated GPU the check makes no context, as FSR that is off makes none either. There a context made while the
+// game draws lost the device (#436, Iris Xe, driver 101.7092: both times as the FSR settings were first drawn, with FSR
+// off and the device budget of the shared memory nearly used up). The menu then offers FSR where a library or the
+// built-in FSR could run; one that fails once turned on goes off for the run (ensure_output, off) and its row with it.
+// FSR 4 is not offered as a choice there, which leaves the version to the library.
 static int check_done(void) {
     VkCtx *c = vk_ctx();
     if (__atomic_load_n(&check_stage, __ATOMIC_ACQUIRE) == CHECK_NONE && c) {
@@ -1269,6 +1277,7 @@ static int check_done(void) {
         __atomic_store_n(&check_stage, CHECK_RUNS, __ATOMIC_RELAXED);   // before its thread, which only moves it on
         check_up_runs = vk_fsr3_shown(ver, sizeof ver);
         check_fg_runs = vk_fg_active();
+        check_load = c->props.deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
         check_thread = plat_thread_new(check_main, c, "fsr_check");
     }
     return __atomic_load_n(&check_stage, __ATOMIC_ACQUIRE) == CHECK_DONE;
@@ -1328,7 +1337,8 @@ int probe_fsr(void) {
     VmaAllocation bmem = VK_NULL_HANDLE;
     VmaAllocationInfo binfo;
     int rc = 1;
-    check_main(c);   // what the menu goes by
+    check_load = 1;   // the menu's check with its contexts, on every device: nothing draws here
+    check_main(c);
     printf("probe-fsr: the menu's check: FSR %d, FSR 4 %d, frame generation %d (1 AMD's library, 2 built in)\n", check_up,
            check_four, check_fg);
     check_stage = CHECK_NONE;
