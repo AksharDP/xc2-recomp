@@ -88,6 +88,9 @@ limit. These are starting points, not measurements. What helps most:
 `device_profile = desktop` in `xc2.ini` turns the profile off; `deck` turns it on elsewhere, to try the Deck's
 settings on a PC.
 
+The game turns off the vkBasalt layer, which `ENABLE_VKBASALT=1` would otherwise load into it: with the layer the game
+stopped while it made its window's swapchain (issue 444). `XC2_VKBASALT=1` keeps the layer.
+
 ## Compare command buffer sizes
 
 For a repeatable gameplay route, warm the shader cache and set `XC2_TRACE=perf`, `XC2_AB=5` and
