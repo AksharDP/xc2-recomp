@@ -66,10 +66,10 @@ typedef struct Mixer {
 static _Atomic float device_volume = 1.0f;
 
 // XC2_VOLUME: the player's volume in percent (0..100) on top of the game's own; a live setting (the
-// menu), parsed again when cfg_version changes. Render thread only.
+// menu), parsed again when cfg_version changes. AudioOut and the renderer can run concurrently.
 static float host_volume(void) {
-    static float v = 1.0f;
-    static unsigned seen = ~0u;
+    static _Thread_local float v = 1.0f;
+    static _Thread_local unsigned seen = ~0u;
     unsigned ver = cfg_version();
     if (ver == seen) return v;
     seen = ver;
@@ -77,6 +77,10 @@ static float host_volume(void) {
     v = (float)((pct < 0 ? 0 : pct > 100 ? 100 : pct) / 100);
     return v;
 }
+float audio_output_gain(void) {
+    return host_volume() * atomic_load(&device_volume);
+}
+
 static unsigned audio_revision(const AudioRenderer *r) { unsigned byte = r->revision >> 24; return byte >= '0' ? byte - '0' : 0; }
 static void report_once(Mixer *m, unsigned bit, const char *msg, int value) {
     if (m->reported & (1u << bit)) return;
@@ -985,7 +989,7 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
     } else {m->sink_address[i]=0;m->sink_size[i]=m->sink_offset[i]=m->sink_old[i]=m->sink_written[i]=0;}
     float *lr=m->output_scratch;
     if (sink && sink->input_count >= 1 && sink->input_count <= 6) {
-        const float gain = host_volume() * atomic_load(&device_volume) * (r->mixes[0].in_use ? r->mixes[0].volume : 1.0f);
+        const float gain = audio_output_gain() * (r->mixes[0].in_use ? r->mixes[0].volume : 1.0f);
         const float *ch[6] = {0};
         for (uint32_t c = 0; c < sink->input_count; c++) if (sink->inputs[c] >= 0 && sink->inputs[c] < m->nbuf) ch[c] = mixbuf(m, sink->inputs[c]);
         mix_speakers(sink, ch, gain, lr, frames, m->channels);
