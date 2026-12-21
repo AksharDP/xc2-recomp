@@ -4,7 +4,8 @@ Each step has a key: a fingerprint of everything its output depends on, computed
 includes the keys of the steps it reads from, so a change upstream reaches every step below it). A step is skipped
 when xc2-install.json records it with the same key and its output still matches the record (Step.current, cheap).
 Otherwise it runs. A transient step (its output lives in the temp folder and only the next step reads it) runs only
-when the next step runs. `always` steps (check, cleanup) run every time.
+when the next step runs. `always` steps (check, cleanup) run every time. A step whose key formula changes names the
+keys earlier releases recorded for the same output (Step.earlier_key), so the change alone runs nothing again.
 
 Update mode is the same rule with a newer release: the extraction's key depends only on the expected hashes, so a
 release that changes the lifter or the runtime keeps romfs/ and exefs/ and rebuilds from lift on. Before keeping the
@@ -36,6 +37,11 @@ class Step:
     def key(self, ctx):
         """Fingerprint of the step's inputs; may read ctx.keys of earlier steps."""
         return ''
+
+    def earlier_key(self, ctx, key):
+        """True when key, recorded by an earlier release, names the same output as this release's key: a step whose
+        key formula changed keeps what the old formula recorded instead of making every install run it again."""
+        return False
 
     def current(self, ctx, record):
         """True when the recorded output is still in place (cheap checks only)."""
@@ -84,7 +90,10 @@ class Context:
             if s.always or s.id in forced:
                 self.runs[s.id] = True
             else:
-                self.runs[s.id] = not (rec and rec.get('key') == self.keys[s.id] and s.current(self, rec))
+                same = rec and (rec.get('key') == self.keys[s.id] or s.earlier_key(self, rec.get('key')))
+                self.runs[s.id] = not (same and s.current(self, rec))
+                if not self.runs[s.id]:
+                    rec['key'] = self.keys[s.id]   # kept under an earlier formula: record the key it has now
             self.reasons[s.id] = '' if self.runs[s.id] else 'current'
         for i in range(len(self.steps) - 2, -1, -1):
             s, after = self.steps[i], self.steps[i + 1]
