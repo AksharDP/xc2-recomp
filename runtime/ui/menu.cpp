@@ -577,7 +577,11 @@ static const char *present_note(void) {
 // not say (a loading screen has no scene to upscale).
 static void rows_fsr(void) {
     bool on = cfg_bool("XC2_FSR3") != 0;
-    int ready = vk_fsr3_ready();
+    int ready = vk_fsr3_ready(on);
+    if (ready == VK_FSR_REQUEST) {
+        if (opt_button("##fsr_check", UI_MENU_FSR_CHECK, UI_MENU_FSR_CHECK_DESC)) vk_fsr3_ready(1);
+        return;
+    }
     if (!ready) return;
     if (ready < 0 && !on) {
         opt_disable_next(UI_MENU_FSR_CHECKING);

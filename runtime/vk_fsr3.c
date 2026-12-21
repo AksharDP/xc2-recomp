@@ -1274,11 +1274,16 @@ static int check_done(void) {
     return __atomic_load_n(&check_stage, __ATOMIC_ACQUIRE) == CHECK_DONE;
 }
 
-int vk_fsr3_ready(void) {
-    if (vk_scene_aa_off()) return 0;
+int vk_fsr3_ready(int requested) {
+    if (vk_scene_aa_off() || vk_fsr3_state() != VK_FSR_OK) return 0;
+    // #436: both Iris Xe device losses overlapped the SDK 2.x probe. Avoid creating
+    // unused contexts just to draw the menu. Once started, keep polling normally.
+    VkCtx *c = vk_ctx();
+    if (!requested && c && c->props.vendorID == 0x8086 && c->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU &&
+        __atomic_load_n(&check_stage, __ATOMIC_ACQUIRE) == CHECK_NONE && (vk_fsr3_libraries() & 1))
+        return VK_FSR_REQUEST;
     char ver[64];
     int done = check_done();
-    if (vk_fsr3_state() != VK_FSR_OK) return 0;
     return vk_fsr3_shown(ver, sizeof ver) || (done && check_up) ? 1 : done || !check_thread ? 0 : -1;
 }
 
