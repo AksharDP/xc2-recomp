@@ -120,6 +120,11 @@ To check the opening clouds, compare the title screen at 1280×720 with the defa
 off. Look below the button prompt and along the edges of the moving clouds during the opening credits.
 With the repair on, the block pattern should disappear while the rain stays visible.
 
+On RADV with fragment shader barycentrics (the Steam Deck and other RDNA 2 or newer GPUs under Mesa), the opening
+cloud volumes stay unrepaired, because the repair broke them into separately mapped triangles there (issue 444);
+the log line ends in `cloud volume composite unrepaired`. `XC2_VARYING_REPAIR=geometry` repairs them through a
+geometry stage instead, which has been checked on an older RADV card only.
+
 ## Isolate a shader in a graphics report
 
 Use a disposable profile. These diagnostics deliberately omit work and can leave later draws or

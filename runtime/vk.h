@@ -66,10 +66,11 @@ typedef struct {
     int amd;                           // an AMD GPU (vendor 0x1002), any driver
     int amd_sc;                        // AMD's Windows driver branch for RDNA 1 and 2 ("AMD proprietary shader compiler")
     int nvidia;                        // an NVIDIA GPU (vendor 0x10de), any driver
-    int geometry;                      // geometryShader enabled; 0: draws with a geometry stage are skipped
+    int radv;                          // Mesa's RADV driver (VK_DRIVER_ID_MESA_RADV), any AMD GPU
+    int geometry;                     // geometryShader enabled; 0: draws with a geometry stage are skipped
 } VkCaps;
 extern VkCaps vk_caps;
-void vk_caps_driver(VkPhysicalDevice p);             // first, before vkCreateDevice: vk_caps.amd, amd_sc, nvidia
+void vk_caps_driver(VkPhysicalDevice p);             // first, before vkCreateDevice: vk_caps.amd, amd_sc, nvidia, radv
 void vk_caps_features(VkPhysicalDeviceFeatures *f);   // before vkCreateDevice (XC2_VK_NO_FLOAT64 clears shaderFloat64)
 // Before vkCreateDevice, with the driver's graphics pipeline library feature and properties: sets vk_caps.gpl,
 // 1 = enable the extensions (VK_KHR_pipeline_library, VK_EXT_graphics_pipeline_library) and the feature.
