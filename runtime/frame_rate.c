@@ -129,12 +129,15 @@ static int xc2_title_up(void) {
 // screen, the main menu, Options, the Events Theater lists) and 7 while the theater plays a scenario or Blade Quest
 // event (state object main+0xb40878), measured on 3.0.1. The theater's events keep the title up (xc2_title_up), so the
 // title test alone counted them as the title screen (issue 293).
-static int xc2_title_backdrop(void) {
+// The title's scene state, -1 while the title is not up or the state cannot be read.
+static int64_t xc2_title_state(void) {
     uint64_t title = 0;
     uint32_t state = 0;
     return xc2_title_up() && plat_mem_read(RT_MAIN_BASE + 0xc232e8, &title, sizeof title) &&
-           plat_mem_read(title + 0x2e8, &state, sizeof state) && state == 2;
+           plat_mem_read(title + 0x2e8, &state, sizeof state) ? (int64_t)state : -1;
 }
+
+static int xc2_title_backdrop(void) { return xc2_title_state() == 2; }
 
 // Cutscenes and pre-rendered movies run at 30 fps, as the console runs them: their text and animation advance per frame (a movie's subtitles ran
 // ahead of the picture at 120 fps). A movie is a live host decoder (ov_movie.c movie_playing). The game's event state, a 32-bit field at
@@ -153,14 +156,29 @@ static int xc2_cutscene(void) {
     if (xc2_game) {   // XC2: a byte at main+0xbd8f40, 1 while a cutscene plays (Xenoblade2DynFPS's 2.1.0 0xbd7f40, + 0x1000)
         uint8_t on = 0;
         plat_mem_read(RT_MAIN_BASE + 0xbd8f40, &on, 1);
+        // The title's scene states as they change, with the cutscene byte: which states the Events Theater's kinds of
+        // event use is measured for scenarios and Blade Quests only (7), and an event that leaves the byte down would
+        // otherwise log nothing here. Only the first changes are logged, as the title can cycle through its states.
+        static int64_t last_state = -1;
+        static unsigned state_logs;
+        int64_t state = xc2_title_state();
+        if (state != last_state && state_logs < 32) {
+            state_logs++;
+            rt_log("frame rate: title scene state %lld -> %lld, cutscene byte %u", (long long)last_state, (long long)state,
+                   on);
+        }
+        last_state = state;
         // The title screen is an event scene and sets the byte too, but it has no lip sync: its animation follows the
         // game's step (the idle loop repeats after the same game seconds at 30 and at 120 fps), so it runs at the limit.
         // An event the Events Theater plays is a cutscene, though the title stays up under it (xc2_title_backdrop).
         int title = on && xc2_title_backdrop();
         static uint8_t was;
         static int was_title;
+        // The title's scene state goes in the log: which states the theater's events use is measured, not known for all
         if (on != was || title != was_title)
-            rt_log("frame rate: %s", !on ? "cutscene ends" : title ? "title screen (event scene), at the limit" : "cutscene starts"),
+            rt_log("frame rate: %s (title scene state %lld)",
+                   !on ? "cutscene ends" : title ? "title screen (event scene), at the limit" : "cutscene starts",
+                   (long long)xc2_title_state()),
                 was = on, was_title = title;
         return on && !title;
     }

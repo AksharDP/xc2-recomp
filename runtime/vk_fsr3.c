@@ -120,6 +120,9 @@ static struct {
     uint32_t w, h;                 // size of the three input images
     uint32_t ow, oh;               // size of the output image, and with w and h the context's
     uint64_t last_frame, last_ns;  // the last frame FSR ran in
+    uint64_t used;                 // the last submission that recorded a use of the images or the context
+    uint32_t need_w, need_h;       // the resolve's target size, for ensure_input at its pass end
+    uint32_t need_ow, need_oh;     // the stretch's target size, for ensure_output at its pass end
     uint32_t warned;               // bits of warn_once
     int logged;
     // the frame being recorded
@@ -461,18 +464,35 @@ static int make_image(VkCtx *c, int i, int p, uint32_t w, uint32_t h) {
     return 1;
 }
 
-static void wait_idle(VkCtx *c) {   // earlier frames may still read the old images; as vk_fsr.c ensure_images
+// Before the images or the context are replaced, with ex the replay's state (NULL outside a replay). Earlier submissions
+// may still use them on the GPU, and the submission being recorded may have used them already: a Create Blade event of
+// the Events Theater draws at 1280x720 whatever the output size, and the submission in which it ends upscales its last
+// frame at that size and the theater's next one at the output size. Its commands are not submitted yet, so no wait
+// covers them, and destroying AMD's context under them broke the next upscale's recording inside the driver (issue 342). So the
+// part recorded so far goes to the queue first (vk_exec_split); earlier submissions are submitted before this one is
+// recorded. Then the device is waited for: vkDeviceWaitIdle needs every queue externally synchronized, so it holds the
+// queue lock (as vk_fsr.c ensure_images).
+static void settle(VkCtx *c, VkExec *ex) {
+    int split = ex && F.used && F.used == vk_exec_recording_fence();
+    if (split) vk_exec_split(ex);
     vk_queue_lock();
     vkDeviceWaitIdle(c->device);
     vk_queue_unlock();
+    static unsigned noted;
+    if (noted < 8) {
+        noted++;
+        rt_log("vk: FSR replaces its images and context (frame %llu%s)",
+               (unsigned long long)__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED),
+               split ? ", after an upscale earlier in the same submission" : "");
+    }
 }
 
 // The input images for targets of w x h. The game reallocates its targets at each step of its dynamic resolution, so the
 // images only grow: a smaller frame uses their top left corner (renderSize), and FSR keeps its history and context. A new
-// set waits for the GPU and makes a new context.
-static int ensure_input(VkCtx *c, uint32_t w, uint32_t h) {
+// set waits for the GPU (settle) and makes a new context. Called outside a pass, as settle may split the submission.
+static int ensure_input(VkCtx *c, VkExec *ex, uint32_t w, uint32_t h) {
     if (F.img[IMG_COLOUR][0] && w <= F.w && h <= F.h) return 1;
-    if (F.img[IMG_COLOUR][0]) wait_idle(c);
+    if (F.img[IMG_COLOUR][0]) settle(c, ex);
     if (w < F.w) w = F.w;
     if (h < F.h) h = F.h;
     free_all(c);
@@ -528,11 +548,11 @@ static int make_context(uint32_t w, uint32_t h, const char *want) {
 }
 
 // Both output images, the context, and the version the setting asks for. A changed setting (a new version, or auto
-// where a version was pinned) makes a new context.
-static int ensure_output(VkCtx *c, uint32_t w, uint32_t h) {
+// where a version was pinned) makes a new context. Called outside a pass, as ensure_input.
+static int ensure_output(VkCtx *c, VkExec *ex, uint32_t w, uint32_t h) {
     const char *want = cfg_value("XC2_FSR_VERSION");
     if (F.img[IMG_OUT][0] && F.img[IMG_OUT][1] && F.ow == w && F.oh == h && !strcmp(want, F.pinned)) return 1;
-    if (have_context() || F.img[IMG_OUT][0]) wait_idle(c);
+    if (have_context() || F.img[IMG_OUT][0]) settle(c, ex);
     free_context();
     forget_frames();   // frame generation must not read the images freed here
     for (int p = 0; p < 2; p++) free_image(c, IMG_OUT, p);
@@ -607,8 +627,10 @@ static void note_picture(VkExec *ex) {
     } else if (F.stage == STAGE_TONED && in->addr == F.tone_addr) {
         F.stage = STAGE_NONE;
         F.misses = 0;
-        if (ensure_output(vk_ctx(), ex->pass_w, ex->pass_h)) ex->fsr3_armed = VK_FSR3_UPSCALE;
-        else warn_once(2, "its output could not be created");
+        // The output images and the context are made for this size once the pass has ended (record_upscale)
+        F.need_ow = ex->pass_w;
+        F.need_oh = ex->pass_h;
+        ex->fsr3_armed = VK_FSR3_UPSCALE;
     }
 }
 
@@ -749,8 +771,15 @@ static int event_view(void) {
 // Events can draw a second view before presenting (e.g. a 23.9 degree camera followed
 // by a 40 degree camera). Only the first completed upscale owns the single FSR history.
 // Leave subsequent views on the game's resolve, including its original colour output.
+// Everything under the title screen counts too: the Events Theater keeps the title up while
+// it plays an event (frame_rate.c frame_menu_kind), which event_view leaves out, and which
+// of the title's scene states its Blade awakenings use is not measured. A second view of
+// another size would otherwise make FSR replace its context and images twice a frame
+// (issue 342). A frame with one view is not affected.
 static int secondary_event_view(uint64_t frame) {
-    if (!F.last_ns || F.last_frame != frame || !event_view()) return 0;
+    int title_up;
+    if (!F.last_ns || F.last_frame != frame) return 0;
+    if (frame_menu_kind(&title_up) != 2 && !title_up) return 0;
     cam.seen = 0;   // discard this camera without advancing the primary camera's cut detector
     return 1;
 }
@@ -836,10 +865,13 @@ static void note_resolve(VkExec *ex, int unfinished) {
     const float *c4 = block_of(&ex->ubo[1][1], 96), *c3 = block_of(&ex->ubo[0][0], 48);
     if (!c4 || c4[3 * 4] < 1.0f || c4[3 * 4 + 1] < 1.0f || c4[5 * 4 + 2] <= 0.0f)
         return warn_once(1, "the resolve's uniform block is not readable");
-    if (!ensure_input(c, ex->pass_w, ex->pass_h)) return warn_once(4, "its images could not be created");
+    // The input images grow to the pass's size once it has ended (record_resolve); they keep the larger of the two
+    F.need_w = ex->pass_w;
+    F.need_h = ex->pass_h;
+    uint32_t iw = F.w > F.need_w ? F.w : F.need_w, ih = F.h > F.need_h ? F.h : F.need_h;
     F.par ^= 1;   // this frame's depth, motion and output; the other pair stays readable for the present
-    F.rw = (uint32_t)c4[3 * 4] < F.w ? (uint32_t)c4[3 * 4] : F.w;
-    F.rh = (uint32_t)c4[3 * 4 + 1] < F.h ? (uint32_t)c4[3 * 4 + 1] : F.h;
+    F.rw = (uint32_t)c4[3 * 4] < iw ? (uint32_t)c4[3 * 4] : iw;
+    F.rh = (uint32_t)c4[3 * 4 + 1] < ih ? (uint32_t)c4[3 * 4 + 1] : ih;
     // The projection moves the picture by -2 * c4[2].x in x and -2 * c4[2].y in y, in device coordinates with y up. FSR
     // takes pixels, and its y runs down the picture. Checked in Goldmouth: of the four sign choices this is the sharpest.
     F.jitter[0] = -c4[2 * 4] * (float)F.rw;
@@ -902,6 +934,13 @@ static void record_resolve(VkExec *ex) {
         F.stage = STAGE_NONE;
         return;
     }
+    if (!ensure_input(vk_ctx(), ex, F.need_w, F.need_h)) {
+        F.stage = STAGE_NONE;
+        warn_once(4, "its images could not be created");
+        return;
+    }
+    cb = ex->cb;   // ensure_input may have split the submission
+    F.used = vk_exec_recording_fence();
     memory_barrier(cb);
     image_layout(cb, F.img[IMG_DEPTH][F.par], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
     image_layout(cb, F.img[IMG_MOTION][F.par], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
@@ -981,8 +1020,11 @@ static int dispatch_upscale(VkCommandBuffer cb, int reset, float ms) {
 // Step 3: the tone-mapped picture to the output size, over what the stretch drew
 static void record_upscale(VkExec *ex) {
     const VkExecTarget *out = &ex->color[0];
-    VkCommandBuffer cb = ex->cb;
-    if (!have_context() || !out->image || ex->fbl_mask & 1) return;
+    if (!out->image || ex->fbl_mask & 1) return;
+    // ensure_output turns FSR off when it fails: this frame keeps the stretch's picture
+    if (!ensure_output(vk_ctx(), ex, F.need_ow, F.need_oh) || !have_context()) return;
+    VkCommandBuffer cb = ex->cb;   // after ensure_output, which may have split the submission
+    F.used = vk_exec_recording_fence();
     uint64_t frame = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), now = kern_now_ns();
     // A gap means the setting was off or the game drew no scene for a while: the history would not match the picture
     int reset = !F.last_frame || frame > F.last_frame + 2;
@@ -1344,7 +1386,7 @@ int probe_fsr(void) {
         vk_shutdown();
         return bad != 0;
     }
-    if (!ensure_input(c, RW, RH) || !ensure_output(c, OW, OH)) {
+    if (!ensure_input(c, NULL, RW, RH) || !ensure_output(c, NULL, OW, OH)) {
         printf("probe-fsr: FAILED (no %ux%u -> %ux%u context)\n", RW, RH, OW, OH);
         goto out;
     }
