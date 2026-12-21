@@ -325,6 +325,7 @@ void vk_headroom_start(void);
 void vk_headroom_try_release(const VkCtx *c);   // after mem_request_trim, before retrying an allocation
 void vk_headroom_stop(void);   // before vmaDestroyAllocator
 int vk_mem_resolve(uint64_t addr, uint64_t size, VkMemSpan *out);   // 1 when all of [addr, addr+size) is backed
+int vk_mem_resolve_selftest(void);   // probe-vkmem: no stale resolve across a 32 MiB chunk boundary; 0 on success
 extern volatile int vk_capture_on;                       // XC2_CAPTURE: the measured frame is being replayed (vk_capture.c)
 void vk_capture_note(uint64_t addr, uint64_t size);       // notes a range the measured frame reads
 void vk_capture_frame(uint64_t presented);               // arms or reports the XC2_CAPTURE measurement at a present
