@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 static int focused;
+void ikb_clear_taps(void) {}
 int ikb_foreground(void) { return focused; }
 void rt_log(const char *fmt, ...) {}
 void rt_fatal(const char *fmt, ...) { abort(); }

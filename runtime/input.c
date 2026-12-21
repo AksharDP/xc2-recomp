@@ -462,6 +462,7 @@ static void binds_refresh(void) {
         len += (size_t)snprintf(now + len, len < sizeof now ? sizeof now - len : 0, "%s\n", s ? s : "");
     }
     if (!strcmp(now, binds_applied)) return;
+    if (*binds_applied) ikb_clear_taps();
     memcpy(binds_applied, now, sizeof now);
     input_map_configure();
 }
@@ -569,7 +570,7 @@ int input_pad_stick_percent(double pct[2]) {
     return ok;
 }
 
-static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
+static void poll_merged(int taps, uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
     uint64_t b = 0;
     int32_t sl[2] = {0, 0}, sr[2] = {0, 0};
     int capture = 0;   // the Capture button held: SDL's MISC1 (Switch Pro Controller and Joy-Con Capture, Xbox Series
@@ -587,6 +588,7 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
         int suppress = gamepad_only && connected;
         static int was_captured;
         if (suppress != atomic_load(&suppress_keyboard)) {
+            ikb_clear_taps();
             atomic_store(&suppress_keyboard, suppress);
             cursor_changed = 1;
             was_captured = 0;
@@ -608,7 +610,7 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
             if (walk_key > 0 && walk_key < KEY_COUNT) want[walk_key] = 1;
             for (int k = KEY_MOUSE_L; k <= KEY_MOUSE_X2; k++) want[k] = 1;
             for (int k = 1; k < KEY_COUNT; k++) {
-                down[k] = want[k] && ikb_down(k);
+                down[k] = want[k] && (taps ? ikb_take(k) : ikb_down(k));
                 if (k < KEY_MOUSE_L || k > KEY_MOUSE_X2) continue;
                 if (cap && !was_captured) mouse_ignore[k] = down[k];
                 if (!down[k]) mouse_ignore[k] = 0;
@@ -676,6 +678,7 @@ int input_cursor_allowed(void) {
 void input_block(int on) {
     if (!on) __atomic_store_n(&g_block_closed, plat_now_ns(), __ATOMIC_RELEASE);
     plat_xchg32(&g_block, on ? 1 : 2);
+    ikb_clear_taps();
     ikb_cursor_update();
 }
 
@@ -684,6 +687,7 @@ void input_block(int on) {
 void input_menu(int open) {
     if (!open) __atomic_store_n(&g_menu_closed, plat_now_ns(), __ATOMIC_RELEASE);
     plat_xchg32(&g_menu, open ? 1 : 2);
+    ikb_clear_taps();
     if (!open) ikb_menu_closed();   // the capture before Esc comes back
     ikb_cursor_update();
 }
@@ -706,8 +710,10 @@ static int blocked(volatile int32_t *flag, volatile uint64_t *closed, const char
     return 0;
 }
 
-void input_poll(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
-    poll_merged(buttons, lx, ly, rx, ry);
+static void poll_game(int guest, uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
+    int taps = guest && !g_block && !g_menu;
+    if (guest && !taps) ikb_clear_taps();
+    poll_merged(taps, buttons, lx, ly, rx, ry);
     const int32_t axes[4] = {*lx, *ly, *rx, *ry};
     int text = blocked(&g_block, &g_block_closed, "text entry", *buttons, axes),
         menu = blocked(&g_menu, &g_menu_closed, "menu", *buttons, axes);
@@ -715,8 +721,16 @@ void input_poll(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_
     *buttons = 0; *lx = *ly = *rx = *ry = 0;
 }
 
+void input_poll(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
+    poll_game(1, buttons, lx, ly, rx, ry);
+}
+
+void input_poll_held(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
+    poll_game(0, buttons, lx, ly, rx, ry);
+}
+
 void input_poll_ui(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
-    poll_merged(buttons, lx, ly, rx, ry);
+    poll_merged(0, buttons, lx, ly, rx, ry);
 }
 
 int input_pad_read(uint64_t *buttons, int32_t *lx, int32_t *ly) {
