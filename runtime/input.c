@@ -17,13 +17,14 @@
 #include "cfg.h"
 #include "dbgcon.h"
 #include "gyro_drift.h"
+#include "steam_motion.h"
 #include "gyro_calibration.h"
 #include "host.h"
 #include "input.h"
 #include "input_map.h"
 #ifdef __linux__
 #include "pad_background.h"
-static int pad_requires_focus;
+static _Atomic int pad_requires_focus;
 #endif
 #include "input_script.h"
 #include "input_wsys.h"
@@ -37,6 +38,7 @@ enum { STICK_MAX = 32767, STICK_DIR = 16384, TRIGGER_ON = 16384, RESCAN_MS = 100
 static PlatMutex lock = PLAT_MUTEX_INIT;
 static int state;                    // 0 not started, 1 running, -1 disabled or SDL failed
 static SDL_Gamepad *pad;
+static SteamMotion steam_motion;
 static uint64_t next_scan;
 static int pad_rumble;               // the open gamepad has rumble motors
 static volatile int32_t pad_labels[4];  // ... and the labels of its south, east, west, north buttons (PAD_LABEL_*), any thread
@@ -396,6 +398,7 @@ static void stick(SDL_GamepadAxis ax, SDL_GamepadAxis ay, float dead, int32_t ou
 static void scan_pads(void) {
     if (pad && SDL_GamepadConnected(pad)) return;
     if (pad) {
+        motion_release(&steam_motion);
         SDL_CloseGamepad(pad); pad = NULL; sensor_pad = 0; sensor_ok = 0;
         gyro_status = GYRO_IDLE;
         plat_xchg32(&pad_layout_shown, -1);
@@ -404,7 +407,8 @@ static void scan_pads(void) {
     }
     int n = 0;
     SDL_JoystickID *ids = SDL_GetGamepads(&n);
-    for (int i = 0; ids && i < n && !pad; i++) pad = SDL_OpenGamepad(ids[i]);
+    for (int i = 0; ids && i < n && !pad; i++)
+        if (!motion_hidden(&steam_motion, ids[i])) pad = SDL_OpenGamepad(ids[i]);
     SDL_free(ids);
     if (!pad) return;
     pad_rumble = SDL_GetBooleanProperty(SDL_GetGamepadProperties(pad), SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false);
@@ -505,6 +509,13 @@ static void start(void) {
 #ifdef __linux__
     pad_requires_focus = pad_background_apply(cfg_value("XC2_PAD_BACKGROUND"));
 #endif
+    if (cfg_bool("XC2_STEAM_MOTION") && cfg_bool("XC2_MOTION")) {
+        const char *src = cfg_value("XC2_STEAM_MOTION_SOURCE");
+        if (SDL_strlen(src) < sizeof steam_motion.source) {
+            SDL_strlcpy(steam_motion.source, src, sizeof steam_motion.source);
+            motion_reveal(&steam_motion);
+        }
+    }
     if (!SDL_Init(SDL_INIT_GAMEPAD)) { state = -1; rt_log("input: SDL gamepad init failed (%s), keyboard only", SDL_GetError()); }
     else state = 1;
     if (state == 1) SDL_SetEventFilter(sensor_filter, NULL);
@@ -840,16 +851,16 @@ void input_motion_axes(const float a[3], const float g[3], double acc[3], double
 }
 
 // Under lock: (re)enable the sensors when the open gamepad changed; 1 if it has both and they are on.
-static int sensors_ready(void) {
-    SDL_JoystickID id = SDL_GetGamepadID(pad);
+static int sensors_ready(SDL_Gamepad *source) {
+    SDL_JoystickID id = SDL_GetGamepadID(source);
     if (id == sensor_pad) return sensor_ok;
     sensor_pad = id;
     gyro_status = GYRO_IDLE;
     // Keep raw serials out of the ini. Identical models without serials can share a key.
     char guid[33];
     SDL_GUIDToString(SDL_GetGamepadGUIDForID(id), guid, sizeof guid);
-    const char *parts[] = {guid, SDL_GetGamepadName(pad), SDL_GetGamepadSerial(pad),
-                           SDL_GetGamepadSteamHandle(pad) ? "steam" : "direct"};
+    const char *parts[] = {guid, SDL_GetGamepadName(source), SDL_GetGamepadSerial(source),
+                           SDL_GetGamepadSteamHandle(source) ? "steam" : "direct"};
     sensor_key = UINT64_C(14695981039346656037);
     for (unsigned i = 0; i < sizeof parts / sizeof *parts; ++i) {
         for (const char *s = parts[i]; s && *s; ++s)
@@ -859,18 +870,24 @@ static int sensors_ready(void) {
     tracking_reports = 0;
     __atomic_store_n(&sensor_reports, 0, __ATOMIC_RELAXED);
     SDL_SetEventEnabled(SDL_EVENT_GAMEPAD_SENSOR_UPDATE, false);
-    sensor_ok = SDL_GamepadHasSensor(pad, SDL_SENSOR_GYRO) && SDL_GamepadHasSensor(pad, SDL_SENSOR_ACCEL) &&
-                SDL_SetGamepadSensorEnabled(pad, SDL_SENSOR_GYRO, true) &&
-                SDL_SetGamepadSensorEnabled(pad, SDL_SENSOR_ACCEL, true);
+    // motion_pick has already started both sensors for a separate controller.
+    sensor_ok = source == steam_motion.raw ||
+                (SDL_GamepadHasSensor(source, SDL_SENSOR_GYRO) && SDL_GamepadHasSensor(source, SDL_SENSOR_ACCEL) &&
+                 SDL_SetGamepadSensorEnabled(source, SDL_SENSOR_GYRO, true) &&
+                 SDL_SetGamepadSensorEnabled(source, SDL_SENSOR_ACCEL, true));
     if (sensor_ok) rt_log("input: motion sensors on (gyro %.0f Hz, accelerometer %.0f Hz)",
-                          (double)SDL_GetGamepadSensorDataRate(pad, SDL_SENSOR_GYRO),
-                          (double)SDL_GetGamepadSensorDataRate(pad, SDL_SENSOR_ACCEL));
+                          (double)SDL_GetGamepadSensorDataRate(source, SDL_SENSOR_GYRO),
+                          (double)SDL_GetGamepadSensorDataRate(source, SDL_SENSOR_ACCEL));
     else rt_log("input: \"%s\" has no gyro and accelerometer: the six-axis sensor reads a controller at rest",
-                SDL_GetGamepadName(pad));
+                SDL_GetGamepadName(source));
     return sensor_ok;
 }
 
 int input_motion_enabled(void) {
+#ifdef __linux__
+    // Also gate six_fill, which can still see cached samples after focus loss.
+    if (pad_requires_focus && !ikb_foreground()) return 0;
+#endif
     static _Thread_local int on = -1;
     static _Thread_local unsigned seen;
     unsigned v = cfg_version();
@@ -886,7 +903,7 @@ void input_gyro_calibrate(void) {
     plat_mutex_lock(&lock);
     if (cfg_from_env("XC2_GYRO_BIAS")) gyro_status = GYRO_OVERRIDE;
     else if (motion_thread != 1 || !pad || !SDL_GamepadConnected(pad) || !input_motion_enabled() ||
-             !cfg_bool("XC2_GYRO_CALIBRATION") || !sensors_ready()) gyro_status = GYRO_MISSING;
+             !cfg_bool("XC2_GYRO_CALIBRATION") || !sensors_ready(motion_pick(&steam_motion, pad))) gyro_status = GYRO_MISSING;
     else {
         __atomic_store_n(&sensor_reports, (uint64_t)sensor_pad << 2, __ATOMIC_RELAXED);
         uint64_t now = kern_now_ns();
@@ -917,6 +934,24 @@ static int fresh_pair(SDL_JoystickID id, int track) {
                                                  __ATOMIC_RELAXED, __ATOMIC_RELAXED);
 }
 
+// Called under lock. Do not keep polling a separate physical controller
+// after the player turns motion off in the menu.
+static int pad_sensor_read(float accel[3], float gyro[3]) {
+    int connected = pad && SDL_GamepadConnected(pad);
+    if (connected) SDL_UpdateGamepads();
+    if (!connected || !input_motion_enabled()) {
+        if (steam_motion.raw) {
+            motion_release(&steam_motion);
+            sensor_pad = 0;
+            sensor_ok = 0;
+        }
+        return 0;
+    }
+    SDL_Gamepad *source = motion_pick(&steam_motion, pad);
+    return sensors_ready(source) && SDL_GetGamepadSensorData(source, SDL_SENSOR_ACCEL, accel, 3) &&
+           SDL_GetGamepadSensorData(source, SDL_SENSOR_GYRO, gyro, 3);
+}
+
 // 250 Hz: the gamepads update (reports read, rumble expiry) and the newest gyro and accelerometer sample goes into the
 // fusion. Without a gamepad with sensors, or with motion off (XC2_MOTION=0, live), nothing is fed and the six-axis
 // sensor reads at rest.
@@ -930,16 +965,14 @@ static void motion_main(void *arg) {
     for (;;) {
         plat_wait_ns(4000000);
         float a[3], g[3];
-        int have = 0;
         plat_mutex_lock(&lock);
-        if (pad && SDL_GamepadConnected(pad)) {
-            SDL_UpdateGamepads();
-            have = sensors_ready() && SDL_GetGamepadSensorData(pad, SDL_SENSOR_ACCEL, a, 3) &&
-                   SDL_GetGamepadSensorData(pad, SDL_SENSOR_GYRO, g, 3);
-        }
+        int have = pad_sensor_read(a, g);
         SDL_JoystickID device = sensor_pad;
         uint64_t key = sensor_key;
-        if (!have || !input_motion_enabled()) {
+        if (!have) {
+            // A sensorless fallback can reset gyro_status without ever producing
+            // a sample. Reload calibration even if the same device comes back.
+            previous = 0;
             fresh_pair(device, 0);
             if (gyro_status == GYRO_MEASURING) gyro_status = GYRO_MISSING;
             plat_mutex_unlock(&lock);
