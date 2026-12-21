@@ -408,6 +408,10 @@ int vk_pool_map_virtual(pool_t *v, int n, const void *requests) {
 // any range inside), valid while their 32 MiB chunk's generation is unchanged (pool_chunk_gen): the replay resolves a
 // few dozen pools thousands of times per frame (16 vertex streams and every buffer binding of each draw).
 // Direct-mapped by the 4 KiB page of the address, so a hit is one compare however many pools a frame touches.
+// A slot holds the generation of the chunk of the address that filled it (chunk), and only an address in that chunk
+// hits: the generations of two chunks are unrelated counters, so comparing the slot's with another chunk's could match
+// by chance after the pool went. Pages of different chunks share slots and a pool's range spans chunks, so such a match
+// returned a finalized pool's destroyed buffer, which the driver faulted on when the replay bound it.
 // XC2_RESOLVE_CHECK=1 compares every hit with the locked lookup and stops on a difference.
 static int rec_class(const PoolRec *r) {
     if (r->kind != POOL_IMPORT) return VK_MCLS_DEVICE;
@@ -423,7 +427,13 @@ static int shadow_wants_touch(const PoolRec *r) {
     return !r->stouched && __atomic_load_n(&r->mstate, __ATOMIC_ACQUIRE) != MS_ON;
 }
 
-typedef struct { uint64_t gen, lo, hi, base, end; VkBuffer buf; VmaAllocation alloc; int cls; void *pool; } ResolveHit;
+typedef struct {
+    uint64_t gen, chunk, lo, hi, base, end;   // gen: pool_chunk_gen[chunk] when filled
+    VkBuffer buf;
+    VmaAllocation alloc;
+    int cls;
+    void *pool;
+} ResolveHit;
 #define RHIT_SLOTS 512
 static _Thread_local ResolveHit rhit[RHIT_SLOTS];
 
@@ -442,9 +452,9 @@ static int resolve_locked(uint64_t addr, uint64_t size, VkMemSpan *out);
 
 int vk_mem_resolve(uint64_t addr, uint64_t size, VkMemSpan *out) {
     memset(out, 0, sizeof *out);
-    uint64_t g = pool_chunk_of(addr), end = addr + size;
+    uint64_t c = pool_chunk_index(addr), g = pool_chunk_of(addr), end = addr + size;
     const ResolveHit *h = rhit_slot(addr);
-    if (end >= addr && h->gen == g && addr >= h->lo && end <= h->hi) {
+    if (end >= addr && h->chunk == c && h->gen == g && addr >= h->lo && end <= h->hi) {
         out->buffer = h->buf;
         out->offset = addr - h->base;
         out->avail = h->end - addr;
@@ -477,6 +487,7 @@ static int resolve_locked(uint64_t addr, uint64_t size, VkMemSpan *out) {
         int i = (int)(e - pool_index.e);
         if ((i == 0 || pool_index.maxhi[i - 1] <= e->lo) && (i + 1 == pool_index.n || pool_index.e[i + 1].lo >= e->hi)) {
             ResolveHit *h = rhit_slot(addr);
+            h->chunk = pool_chunk_index(addr);
             h->gen = pool_chunk_of(addr);   // stable: chunk gens change only under the exclusive lock
             h->lo = e->lo, h->hi = e->hi, h->buf = r->buf, h->cls = rec_class(r);
             if (r->kind == POOL_IMPORT) h->base = r->import_lo, h->end = r->import_hi, h->alloc = NULL, h->pool = r;
@@ -521,6 +532,50 @@ static int resolve_locked(uint64_t addr, uint64_t size, VkMemSpan *out) {
 
 uint64_t vk_mem_gen(void) {
     return __atomic_load_n(&pool_gen, __ATOMIC_ACQUIRE) + __atomic_load_n(&mirror_gen, __ATOMIC_ACQUIRE);
+}
+
+// The resolve cache across a chunk boundary. A pool record spanning the boundary at 2^38 (no pool of the probe is there)
+// is resolved page by page below it, which fills every cache slot with the lower chunk's generation. The upper chunk's
+// generation is first raised to two below the lower one's, so that once the pool is finalized and a new one takes its
+// range (a bump each), the upper chunk carries exactly the generation the slots hold. Every page above the boundary
+// must then resolve to the new pool's buffer. Records and buffers are stand-ins: nothing reaches Vulkan.
+int vk_mem_resolve_selftest(void) {
+    const uint64_t half = 4ull << 20, b = 1ull << 38;   // 1024 pages on each side: every slot gets a lower page
+    const uint64_t c0 = pool_chunk_index(b - 1), c1 = pool_chunk_index(b);
+    static PoolRec old, cur;
+    old = (PoolRec){.key = (const pool_t *)&old, .kind = POOL_PHYS, .lo = b - half, .size = 2 * half,
+                    .buf = (VkBuffer)(uintptr_t)0x1000};
+    cur = old;
+    cur.key = (const pool_t *)&cur, cur.buf = (VkBuffer)(uintptr_t)0x2000;
+    plat_mutex_lock(&pool_lock);
+    index_put(&old);
+    // Generations only grow: raise whichever chunk is behind until gen(c1) + 2 == gen(c0).
+    while (pool_chunk_gen[c1] + 2 > pool_chunk_gen[c0]) pool_gen_bump_range(b - half, b);
+    while (pool_chunk_gen[c1] + 2 < pool_chunk_gen[c0]) pool_gen_bump_range(b, b + half);
+    plat_mutex_unlock(&pool_lock);
+    int bad = 0;
+    VkMemSpan sp;
+    for (uint64_t a = b - half; a < b; a += 0x1000)
+        if (!vk_mem_resolve(a, 4, &sp) || sp.buffer != old.buf) bad = 1;
+    const ResolveHit *h = rhit_slot(b - half);
+    if (bad || h->buf != old.buf) {
+        rt_log("vk_mem: resolve self-test: the pool at %#llx did not fill the cache", (unsigned long long)(b - half));
+        bad = 1;
+    }
+    pidx_ent e;
+    plat_mutex_lock(&pool_lock);
+    if (pidx_remove(&pool_index, old.key, &e)) pool_gen_bump_range(e.lo, e.hi);   // as vk_pool_fini
+    index_put(&cur);                                                              // as vk_pool_init
+    plat_mutex_unlock(&pool_lock);
+    uint64_t stale = 0;
+    for (uint64_t a = b; !bad && a < b + half; a += 0x1000)
+        if (!vk_mem_resolve(a, 4, &sp) || sp.buffer != cur.buf) stale = a, bad = 1;
+    if (stale)
+        rt_log("vk_mem: resolve self-test: %#llx resolved to the finalized pool's buffer", (unsigned long long)stale);
+    plat_mutex_lock(&pool_lock);
+    if (pidx_remove(&pool_index, cur.key, &e)) pool_gen_bump_range(e.lo, e.hi);
+    plat_mutex_unlock(&pool_lock);
+    return bad;
 }
 
 int vk_mem_class_of(uint64_t addr) {

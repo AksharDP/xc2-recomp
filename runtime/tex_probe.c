@@ -634,8 +634,12 @@ static int test_gpu(void) {
 
 int probe_vkmem(void) {
     if (test_deswizzle() || test_box() || test_astc() || test_formats()) return 1;
+    if (vk_mem_resolve_selftest()) {
+        printf("probe-vkmem: FAILED (the resolve cache gave a finalized pool's buffer across a chunk boundary)\n");
+        return 1;
+    }
     printf("probe-vkmem: cpu part passed (%u deswizzle cases, %u astc blocks, formats: %u mapped, %u supported by the GPU, "
-           "%u unsupported by the GPU, %u unmapped, %u with a fallback)\n",
+           "%u unsupported by the GPU, %u unmapped, %u with a fallback, resolve cache across a chunk boundary)\n",
            g_cases, g_astc_blocks, n_mapped, n_supported, n_unsupported, n_unmapped, n_fallback);
     int bad = test_gpu();
     vk_mem_shutdown();
