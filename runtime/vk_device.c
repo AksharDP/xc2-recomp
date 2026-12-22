@@ -599,11 +599,33 @@ static const char *fault_address_type(VkDeviceFaultAddressTypeEXT t) {
     }
 }
 
+// What the heaps and the system hold when the driver runs out of memory, once per process. AMD's Windows driver returns
+// VK_ERROR_UNKNOWN for the submits after the one that failed, so that result is reported too.
+static void out_of_memory_report(VkResult r) {
+    static volatile int32_t done;
+    VkCtx *c = vk_ctx();
+    if (!c || plat_inc32(&done) != 1) return;
+    float used, total, proc;
+    plat_mem_info(&used, &total, &proc);
+    rt_log("vk: submit or wait failed (%d): system memory %.0f of %.0f MiB in use, the game %.0f MiB", (int)r, used, total,
+           proc);
+    if (!c->has_memory_budget) return;
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT b = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+    VkPhysicalDeviceMemoryProperties2 p = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, .pNext = &b};
+    vkGetPhysicalDeviceMemoryProperties2(c->phys, &p);
+    for (uint32_t h = 0; h < p.memoryProperties.memoryHeapCount; h++)
+        rt_log("vk:   heap %u%s: %.0f MiB in use, budget %.0f of %.0f MiB", h,
+               p.memoryProperties.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT ? " (device-local)" : "",
+               b.heapUsage[h] / 1048576.0, b.heapBudget[h] / 1048576.0, p.memoryProperties.memoryHeaps[h].size / 1048576.0);
+}
+
 // The query runs once per process. Threads that hit the loss at the same time wait on the lock until it is logged, so
 // none of them reaches its rt_fatal and ends the process before the report is written.
 void vk_device_fault_report(VkResult r) {
     static PlatMutex lock = PLAT_MUTEX_INIT;
     static int done;
+    if (r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY || r == VK_ERROR_UNKNOWN)
+        out_of_memory_report(r);
     if (r != VK_ERROR_DEVICE_LOST) return;
     plat_mutex_lock(&lock);
     if (done) { plat_mutex_unlock(&lock); return; }
