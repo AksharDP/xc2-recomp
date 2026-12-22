@@ -90,6 +90,7 @@ static struct {
     int f_logic_op, f_depth_clamp, f_fill_non_solid, f_dual_src;
     int pv_last;                       // provokingVertexLast enabled: NVN's default is the last vertex
     int varying_repair;                // original-vertex interpolation: 0 off, REPAIR_BARYCENTRIC or REPAIR_GEOMETRY
+    int composite_repair;              // the repair also takes the opening cloud volume composite (cloud_volume_composite)
     VkShaderStageFlags sg32_stages;    // stages that accept requiredSubgroupSize = 32 (0: not available)
     VkDynamicState dyn[32];
     uint32_t n_dyn;
@@ -247,10 +248,16 @@ static int ensure_init(void) {
     int force_geometry = !strcmp(cfg_value("XC2_VARYING_REPAIR"), "geometry");
     P.varying_repair = !repair_setting ? 0 : c->has_barycentric && !force_geometry ? REPAIR_BARYCENTRIC :
                        vk_caps.geometry ? REPAIR_GEOMETRY : 0;
-    rt_log("vk: cloud-sea interpolation repair %s (fragmentShaderBarycentric %d, geometryShader %d, XC2_VARYING_REPAIR %s)",
+    // The opening cloud volume composite was checked repaired through a geometry stage on RADV (a GCN card) and
+    // through barycentrics on NVIDIA. Through barycentrics on RADV (the Steam Deck) its box faces came out as
+    // separately mapped triangles over the title screen (issue 444), while unrepaired they look as on the other GPUs,
+    // so there the composite keeps its own shaders. The quads keep the repair.
+    P.composite_repair = P.varying_repair == REPAIR_GEOMETRY || (P.varying_repair && !vk_caps.radv);
+    rt_log("vk: cloud-sea interpolation repair %s (fragmentShaderBarycentric %d, geometryShader %d, XC2_VARYING_REPAIR %s), "
+           "cloud volume composite %s",
            P.varying_repair == REPAIR_BARYCENTRIC ? "on, fragment shader barycentrics" :
            P.varying_repair == REPAIR_GEOMETRY ? "on, geometry stage" : "off",
-           c->has_barycentric, vk_caps.geometry, cfg_value("XC2_VARYING_REPAIR"));
+           c->has_barycentric, vk_caps.geometry, cfg_value("XC2_VARYING_REPAIR"), P.composite_repair ? "repaired" : "unrepaired");
     VkPhysicalDevicePushDescriptorPropertiesKHR pd = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR};
     VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &pd};
     vkGetPhysicalDeviceProperties2(c->phys, &p2);
@@ -1419,7 +1426,7 @@ static void gkey_fill(const VkPipeState *s, GKey *k) {
     int quad = s->prim == NVN_DRAW_PRIMITIVE_QUADS || s->prim == NVN_DRAW_PRIMITIVE_QUAD_STRIP;
     k->varying = P.varying_repair && s->fs && !s->gs && s->samples <= 1 && !s->raster_discard &&
                  s->poly.mode == NVN_POLYGON_MODE_FILL &&
-                 ((quad && s->poly.cull == NVN_FACE_NONE) || cloud_volume_composite(s)) &&
+                 ((quad && s->poly.cull == NVN_FACE_NONE) || (P.composite_repair && cloud_volume_composite(s))) &&
                  varying_pair(s) != NULL;
     k->n_color = (uint8_t)target_count(s);
     for (int i = 0; i < k->n_color; i++) k->color[i] = target_format(s->color_fmt[i], NULL, NULL);
