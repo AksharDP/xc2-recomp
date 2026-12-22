@@ -654,12 +654,14 @@ int vk_fg_own_wanted(VkCtx *c) {
 }
 
 // AMD's frame generation loads here: its library gives a context of the effect, and there are the queues its swapchain
-// needs. On the check's own thread (vk_fsr3.c check_main), so nothing of G is touched.
-static int check_lib(VkCtx *c) {
+// needs. On the check's own thread (vk_fsr3.c check_main), so nothing of G is touched. load 0: the library and the queues
+// are there, without a context.
+static int check_lib(VkCtx *c, int load) {
     VkQueue pool[MAX_QUEUES];
     uint32_t fpool[MAX_QUEUES];
     char path[1024];
     if (!(vk_fsr3_libraries() & 1) || queue_pool(c, pool, fpool) < 4 || !loader_path(path, sizeof path)) return 0;
+    if (!load) return 1;
     void *lib = plat_lib_open(path);
     PfnFfxCreateContext create = lib ? (PfnFfxCreateContext)plat_lib_sym(lib, "ffxCreateContext") : NULL;
     PfnFfxDestroyContext destroy = lib ? (PfnFfxDestroyContext)plat_lib_sym(lib, "ffxDestroyContext") : NULL;
@@ -685,9 +687,9 @@ static int check_lib(VkCtx *c) {
     return 1;
 }
 
-int vk_fg_check(VkCtx *c, int running) {
+int vk_fg_check(VkCtx *c, int running, int load) {
     const char *why;
-    return (running || check_lib(c)) | (vk_ffx_usable(c, &why) && vk_ffx_fg_check(c)) << 1;
+    return (running || check_lib(c, load)) | (vk_ffx_usable(c, &why) && (!load || vk_ffx_fg_check(c))) << 1;
 }
 
 int vk_fg_loads(int check) { return (check & 1 && !G.failed) || (check & 2 && !O.failed && !O.no_room); }

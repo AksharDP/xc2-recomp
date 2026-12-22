@@ -55,6 +55,10 @@ MacNativeGames cannot run on x86-64 as is: its CPU path executes ARM64 code nati
 - zlib: XC2 3.0.1 inflates the xbc1 archives of streamed assets with zlib 1.2.8. The patch set `xc2zlib` sends inflate's
   call of `inflate_fast` to zlib's own `inffast.c` compiled for the host, on the guest's structs (`ov_inflate.c`,
   `XC2_ZLIB_NATIVE`; `XC2_ZLIB_CHECK=1` runs both and compares); the lifted function took 2.8 times as long.
+- Batch queue: XC2's main thread runs its character and effect stages through a queue of 256-byte items that two workers
+  empty, and waits for both workers after every stage, also when it queued nothing. The patch set `xc2batch` runs the
+  batch on the host (`ov_batch.c`, `XC2_BATCH_NATIVE`): empty batches return at once, and the main thread takes items too,
+  waking only the worker that can run beside it.
 - Settings and menu: every key with its default is in one table (`cfg.c`), read from `xc2.ini` and `XC2_*`
   variables and written back when the in-game menu changes it. The menu and the performance overlay are Dear ImGui,
   drawn into the swapchain image (`runtime/ui/`); their text is in `ui_text.c` (English, Simplified and
