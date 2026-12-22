@@ -837,7 +837,11 @@ static void note_resolve(VkExec *ex, int unfinished) {
     const float *c4 = block_of(&ex->ubo[1][1], 96), *c3 = block_of(&ex->ubo[0][0], 48);
     if (!c4 || c4[3 * 4] < 1.0f || c4[3 * 4 + 1] < 1.0f || c4[5 * 4 + 2] <= 0.0f)
         return warn_once(1, "the resolve's uniform block is not readable");
-    if (!ensure_input(c, ex->pass_w, ex->pass_h)) return warn_once(4, "its images could not be created");
+    if (!ensure_input(c, ex->pass_w, ex->pass_h)) {
+        rt_log("vk: FSR off: the input images (%ux%u) could not be created", ex->pass_w, ex->pass_h);
+        off();
+        return;
+    }
     F.par ^= 1;   // this frame's depth, motion and output; the other pair stays readable for the present
     F.rw = (uint32_t)c4[3 * 4] < F.w ? (uint32_t)c4[3 * 4] : F.w;
     F.rh = (uint32_t)c4[3 * 4 + 1] < F.h ? (uint32_t)c4[3 * 4 + 1] : F.h;
@@ -1238,13 +1242,14 @@ static int check_context(Lib *l, int major) {
     return !major || ver[0] == '0' + major;
 }
 
-// running: FSR upscales already, which shows that it loads. load 0: what is there to load answers (check_done).
+// running: FSR upscales already, which shows that it loads. load 0: no context is made (check_done), and vk_fsr3_state,
+// which vk_fsr3_ready asks as well, says whether there is anything to load.
 static int check_upscaler(VkCtx *c, int running, int load, int *four) {
     Lib l = {0};
     *four = 0;
     if (!device_ok(c)) return 0;
+    if (!load) return 1;
     const char *why;
-    if (!load) return running || vk_fsr3_libraries() || vk_ffx_usable(c, &why);
     plat_mutex_lock(&ffx_lock);
     int lib = vk_fsr3_libraries() && load_library(c, &l);
     plat_mutex_unlock(&ffx_lock);
@@ -1268,7 +1273,7 @@ static void check_main(void *arg) {
 // On an integrated GPU the check makes no context, as FSR that is off makes none either. There a context made while the
 // game draws lost the device (#436, Iris Xe, driver 101.7092: both times as the FSR settings were first drawn, with FSR
 // off and the device budget of the shared memory nearly used up). The menu then offers FSR where a library or the
-// built-in FSR could run; one that fails once turned on goes off for the run (ensure_output, off) and its row with it.
+// built-in FSR could run; one that fails once turned on goes off for the run (off) and its row with it.
 // FSR 4 is not offered as a choice there, which leaves the version to the library.
 static int check_done(void) {
     VkCtx *c = vk_ctx();
