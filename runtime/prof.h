@@ -5,6 +5,7 @@
 extern volatile uint32_t prof_render_tid;   // the thread that presents (perf_present)
 extern volatile uint32_t prof_main_tid;     // the guest main thread (perf_main_thread)
 extern volatile uint32_t prof_replay_tid;   // the asynchronous replay (perf_replay_thread): its waits hold up the frame too
+extern volatile uint32_t prof_present_tid;  // the present thread (perf_present_thread): submits each present's blit
 
 // The sampler; perf.c's weak versions do nothing.
 int prof_sampler_start(void);               // XC2_PROFILE: starts sampling; 1 when it runs

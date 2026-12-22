@@ -18,7 +18,11 @@
 // sample, and `tstack <tid> <ms into the window> <rip>...` lines that keep the thread and the time (`twait` in place of
 // `tstack` for a repeated chain of a thread that used no cycles: off the CPU, blocked or waiting for one, so a script
 // can tell those samples from code that ran). At most 256 dumps,
-// 0.25 s apart or more; XC2_PROFILE_FRAMES=w<lo>-<hi> leaves the loading frames out.
+// 0.25 s apart or more; XC2_PROFILE_FRAMES=w<lo>-<hi> leaves the loading frames out. XC2_PROFILE_SLOW_GAP_MS=<ms> sets
+// that gap (0: every slow frame gets a dump, up to the 256 files). XC2_PROFILE_MAIN=1, _REPLAY=1 and _PRESENT=1 each
+// sample their own thread (the guest main thread, vk_backend.c replay_main, present_main) and may be combined in one
+// run, so the stalls of two threads are seen at once; XC2_PROFILE_RENDER=1 samples the render thread alone.
+// XC2_PROFILE_OTHERS=1 samples every thread that is none of those four (the guest job workers among them).
 #include <windows.h>
 #include <psapi.h>
 #include <tlhelp32.h>
@@ -36,6 +40,7 @@
 #define render_tid prof_render_tid
 #define main_tid prof_main_tid
 #define replay_tid prof_replay_tid
+#define present_tid prof_present_tid
 
 #define PROF_SLOTS (1u << 16)   // Rip hash table, open addressing; a full table drops new Rips
 #define PROF_TOP 4000           // more than the 200 asked for: the report sums per function
@@ -65,6 +70,8 @@ static uintptr_t exe_lo, exe_hi;
 static int only_render;             // XC2_PROFILE_RENDER=1: sample the render thread only
 static int only_main;               // XC2_PROFILE_MAIN=1: sample the guest main thread only
 static int only_replay;             // XC2_PROFILE_REPLAY=1: sample the asynchronous replay thread only
+static int only_present;            // XC2_PROFILE_PRESENT=1: sample the present thread only
+static int only_others;             // XC2_PROFILE_OTHERS=1: every thread that is not main, render, replay or present
 static int chains;                  // call chains are kept: XC2_PROFILE_RENDER or XC2_PROFILE_CHAINS
 static volatile uint64_t cur_frame; // last presented frame
 static uint64_t frame_lo, frame_hi; // XC2_PROFILE_FRAMES=<lo>-<hi>: sample only while presents lo..hi-1 are pending
@@ -72,7 +79,7 @@ static int64_t world_lo, world_hi;  // XC2_PROFILE_FRAMES=w<lo>-<hi>: only while
 
 #define SLOW_RING (1u << 15)        // XC2_PROFILE_SLOW: about 0.5 s of samples of every thread
 #define SLOW_DUMPS 256
-#define SLOW_GAP_NS 250000000ull   // dumps at least this far apart (prof_sampler_frame)
+static uint64_t slow_gap_ns = 250000000ull;   // dumps at least this far apart: XC2_PROFILE_SLOW_GAP_MS (prof_sampler_frame)
 // wait: the thread used no cycles since its previous sample, which the sample repeats (written as twait, not tstack):
 // it was off the CPU, blocked or runnable without a core, which the cycle count cannot tell apart
 typedef struct { uint64_t t; DWORD tid; uint32_t depth, wait; uint64_t rip[PROF_DEPTH]; } Sample;
@@ -189,9 +196,9 @@ static void slow_dump(void) {
     FILE *f = dumps < SLOW_DUMPS ? fopen(path, "w") : NULL;
     if (f) {
         dumps++;
-        fprintf(f, "xc2-prof 1\nbase %llx\nperiod_us 1000\nframe %llu interval_ms %.1f\nmain %u render %u replay %u\n",
+        fprintf(f, "xc2-prof 1\nbase %llx\nperiod_us 1000\nframe %llu interval_ms %.1f\nmain %u render %u replay %u present %u\n",
                 (unsigned long long)(uintptr_t)GetModuleHandleW(NULL), (unsigned long long)frame, (hi - lo) / 1e6 - 20,
-                main_tid, render_tid, replay_tid);
+                main_tid, render_tid, replay_tid, present_tid);
         write_modules(f);
         uint64_t first = ring_n > SLOW_RING ? ring_n - SLOW_RING : 0;
         for (int pass = 0; pass < 2; pass++)
@@ -240,8 +247,11 @@ static DWORD WINAPI sampler_main(void *arg) {
         uint64_t now = slow_ns ? kern_now_ns() : 0;
         for (int i = 0; i < n_threads; i++) {
             ThreadSlot *t = &threads[i];
-            if ((only_render && t->tid != render_tid) || (only_main && t->tid != main_tid) ||
-                (only_replay && t->tid != replay_tid)) continue;
+            int named = t->tid == main_tid || t->tid == render_tid || t->tid == replay_tid || t->tid == present_tid;
+            int picked = (only_main && t->tid == main_tid) || (only_replay && t->tid == replay_tid) ||
+                         (only_present && t->tid == present_tid) || (only_others && !named);
+            int any_picked = only_main || only_replay || only_present || only_others;
+            if ((only_render && t->tid != render_tid) || (!only_render && any_picked && !picked)) continue;
             uint64_t cyc = 0;
             if (slow_ns && t->depth && QueryThreadCycleTime(t->h, &cyc) && cyc == t->cycles) {   // still waiting
                 Sample *s = &ring[ring_n++ & (SLOW_RING - 1)];
@@ -344,11 +354,15 @@ int prof_sampler_start(void) {
     }
     only_render = cfg_get("XC2_PROFILE_RENDER") != NULL;
     only_main = !only_render && cfg_get("XC2_PROFILE_MAIN") != NULL;
-    only_replay = !only_render && !only_main && cfg_get("XC2_PROFILE_REPLAY") != NULL;
+    only_replay = !only_render && cfg_get("XC2_PROFILE_REPLAY") != NULL;
+    only_present = !only_render && cfg_get("XC2_PROFILE_PRESENT") != NULL;
+    only_others = !only_render && cfg_get("XC2_PROFILE_OTHERS") != NULL;
     const char *ch = cfg_get("XC2_PROFILE_CHAINS");
     const char *sl = cfg_get("XC2_PROFILE_SLOW");
     slow_ns = sl && atoi(sl) > 0 ? (uint64_t)atoi(sl) * 1000000ull : 0;
-    chains = only_render || only_main || only_replay || slow_ns || (ch && *ch && strcmp(ch, "0"));
+    const char *gap = cfg_get("XC2_PROFILE_SLOW_GAP_MS");
+    if (gap && *gap) slow_gap_ns = atoi(gap) > 0 ? (uint64_t)atoi(gap) * 1000000ull : 0;
+    chains = only_render || only_main || only_replay || only_present || only_others || slow_ns || (ch && *ch && strcmp(ch, "0"));
     const char *fr = cfg_get("XC2_PROFILE_FRAMES");
     double wl, wh;
     if (fr && fr[0] == 'w' && sscanf(fr + 1, "%lf-%lf", &wl, &wh) == 2 && wl >= 0 && wl < wh)
@@ -378,10 +392,11 @@ void prof_sampler_frame(uint64_t frame, uint64_t now, uint64_t d) {
         int64_t w = frame_step_world_us();
         in_window = w >= world_lo && w < world_hi;
     }
-    // At most one dump per SLOW_GAP_NS: a burst of slow frames (a load, a streaming spike) used all 64 dumps within a
-    // second and left none for the rest of a session.
+    // At most one dump per slow_gap_ns (250 ms by default): a burst of slow frames (a load, a streaming spike) used
+    // the dump files within a second and left none for the rest of a session. A capture of the stalls alone sets the
+    // gap to 0, so every frame over the threshold is written.
     static uint64_t last_dump;
-    if (slow_ns && d >= slow_ns && !dump_hi && in_window && (!last_dump || now - last_dump >= SLOW_GAP_NS)) {
+    if (slow_ns && d >= slow_ns && !dump_hi && in_window && (!last_dump || now - last_dump >= slow_gap_ns)) {
         last_dump = now;
         dump_lo = (LONG64)(now - d - 20000000ull);
         dump_frame = (LONG64)frame;

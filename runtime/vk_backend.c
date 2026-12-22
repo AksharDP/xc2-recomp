@@ -91,6 +91,7 @@ static void present_pair(const PresentJob *j, uint64_t f) {
 
 static void present_main(void *arg) {
     (void)arg;
+    perf_present_thread();   // the sampler's XC2_PROFILE_PRESENT picks this thread by its id
     flight_thread_self(0, "vk present");
     if (cfg_bool("XC2_TIMER_1MS")) plat_timer_1ms();   // as main (main.c): the opt-out keeps the default timer resolution for comparison runs
     plat_thread_priority(PLAT_PRIO_ABOVE_NORMAL);   // the slot wait must not lose its CPU to guest/replay work (skipped without RLIMIT_NICE/CAP_SYS_NICE on Linux)
