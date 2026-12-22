@@ -2611,10 +2611,11 @@ static void bind_vertex_buffers(VkExec *ex) {
 }
 
 // XC2_PIPE_SKIP: which draws are skipped, rather than waited for, while their shaders or pipeline build.
-// strict (0): only draws whose pass targets were all rendered in the previous presented frame; a pass with a target
-//   that was not counts as one-shot and waits.
-// any (1): also draws in a pass with at least one target rendered in the previous frame (a per-frame depth
-//   buffer or g-buffer with a colour target the frame before did not use: half-resolution effect buffers in fights).
+// strict (0): only draws whose pass targets were all rendered in the previous two presented frames (vk_exec.c,
+//   TFR_FRAMES); a pass with a target that was not counts as one-shot and waits.
+// any (1): also draws in a pass with at least one target rendered in those frames (a per-frame depth
+//   buffer or g-buffer with a colour target they did not use: half-resolution effect buffers in fights), or with a
+//   new depth-stencil target like one they rendered (vk_exec.c, shape_recent).
 //   Passes with none (volumes, LUTs, shadow layers seen for the first time) still wait.
 // fullscreen (2, default): as any, and full-screen draws into such passes are skipped instead of waiting from their
 //   budget. A full-screen pass whose stage libraries are cold in the driver cache took 86 ms on average (up to 194 ms)
@@ -2863,7 +2864,7 @@ static int prepare_draw_once(VkExec *ex, int prim, int32_t count, int restart) {
         int present;
         gs = shader_for(ex, NVN_STAGE_GS, &present, &gs_wait, 0);
     }
-    // A draw into a target the previous frame did not render (or into none) waits for a pending shader or pipeline:
+    // A draw into a target the previous two frames did not render (or into none) waits for a pending shader or pipeline:
     // one-shot draws (volumes and LUTs generated once, later only sampled) would leave their target empty for the
     // session. A draw into per-frame targets is skipped until they are ready and comes back next frame. A draw storing
     // vertices always waits: the game draws from its records whether they were written or not.
@@ -2875,9 +2876,20 @@ static int prepare_draw_once(VkExec *ex, int prim, int32_t count, int restart) {
             return perf_count(PERF_CNT_SHADER_SKIP), 0;
         }
         perf_count(PERF_CNT_ONESHOT_WAIT);
+        uint64_t s0 = kern_now_ns();
         if (vs_wait) vs = shader_for(ex, NVN_STAGE_VS, &has_vs, NULL, 1);
         if (fs_wait) fs = shader_for(ex, NVN_STAGE_FS, &has_fs, NULL, 1);
         if (gs_wait) gs = shader_for(ex, NVN_STAGE_GS, &has_gs, NULL, 1);
+        uint64_t took = kern_now_ns() - s0;
+        static int logs;
+        if (took >= 2000000 && logs < 200) {
+            char tg[512];
+            logs++;
+            vk_exec_targets_describe(ex, tg, sizeof tg);
+            rt_log("vk_exec: frame %llu: a draw waited %.1f ms for its shaders%s: %u vertices, pass %ux%u, %s",
+                   (unsigned long long)__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) + 1, took / 1e6,
+                   ex->xfb_active ? " (stores vertices)" : "", count, ex->pass_w, ex->pass_h, tg);
+        }
     }
     if (!vs || (has_fs && !fs) || (has_gs && !gs)) return 0;
     if (vk_skip_graphics) {

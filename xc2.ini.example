@@ -62,7 +62,7 @@
 # Draws whose pipeline is still building: default waits on a reserved worker; draw is the previous scheduling.
 # pipe_wait = default
 # Which draws are dropped instead of waiting for their pipeline: strict (only draws into per-frame passes), any (also
-# draws into passes whose target the previous frame rendered) or fullscreen (those and full-screen draws).
+# draws into passes with a target the previous two frames rendered) or fullscreen (those and full-screen draws).
 # pipe_skip = fullscreen
 # Build shader stage libraries in the background ahead of time, and the threads for it (1 to 16; default: a quarter of
 # the CPU threads).
