@@ -516,6 +516,9 @@ static int create_device(void) {
     vk_caps_init(&g_vk);
 
     g_vk.vma_block = vk_large_heap_block(cfg_get("XC2_VMA_BLOCK_MIB"), cfg_compact());
+    // An integrated GPU shares the machine's memory. VMA's 256 MiB blocks, and the spare one vk_headroom.c keeps for
+    // each memory type, held 1.1 GiB more there than 64 MiB blocks (Iris Xe, Goldmouth), at the same frame rate.
+    if (!g_vk.vma_block && g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) g_vk.vma_block = 64ull << 20;
     VmaAllocatorCreateInfo ai = {.physicalDevice = g_vk.phys, .device = g_vk.device, .instance = g_vk.instance,
                                  .preferredLargeHeapBlockSize = g_vk.vma_block,
                                  .vulkanApiVersion = VK_API_VERSION_1_3,
