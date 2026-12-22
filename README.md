@@ -49,8 +49,8 @@ Report problems as issues, following [CONTRIBUTING.md](CONTRIBUTING.md).
 - The far cloud sea's texture jumps from frame to frame when the camera moves, at any frame rate and resolution.
 - The data the GPU reads is copied when each frame is submitted, so props do not slide or flicker above 30 fps. This
   takes about 1.3 GiB of extra memory; `memory = import` in `xc2.ini` saves it but makes every frame wait for the GPU
-  to finish the one before it (about 25 % slower). Integrated GPUs on machines with less than 12 GB of memory, and
-  Linux, use import by default.
+  to finish the one before it (about 25 % slower). Integrated GPUs on machines with less than 12 GB of memory
+  (AMD: less than about 14 GB left beside the memory reserved for the GPU), and Linux, use import by default.
 
 ## Installing
 

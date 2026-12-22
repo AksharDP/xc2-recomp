@@ -1882,7 +1882,7 @@ static void wbf_prune(uint64_t done) {
     nwbf = n;
 }
 
-static void mirror_mode(int discrete, int host_import, uint32_t vendor, int gpu_discrete) {
+static void mirror_mode(int discrete, int host_import, uint32_t vendor, int gpu_discrete, int uma_split) {
     const char *e = cfg_value("XC2_MEMORY");
     const char *sh = cfg_get("XC2_SHADOW");
 #ifdef _WIN32
@@ -1906,11 +1906,19 @@ static void mirror_mode(int discrete, int host_import, uint32_t vendor, int gpu_
     // and the device budget, which is that same memory, let all 1.3 GiB of mirrors in with 2 GiB left (XC2_VRAM_LIMIT on
     // the Iris Xe), so an 8 GB machine would page instead of losing a quarter of its frame rate.
 #define UMA_MIRROR_MB 11000.0f   // a "12 GB" machine reports a little less
+    // uma_split: an integrated GPU whose device-local heap is apart from host memory (AMD). The firmware reserves that
+    // heap out of the installed memory, and the system total leaves it out: 16 GB with 3 GB reserved report 12.7 GiB.
+    // The mirrors go into the reserved heap, where 1.5 GiB of them left 1.3 GiB for every texture and render target
+    // (issue 431, a Radeon 680M): waits on the GPU of up to 1.8 s, then submits failed with
+    // VK_ERROR_OUT_OF_DEVICE_MEMORY in the first town. The budget check in mirror_create cannot see that coming, since
+    // the mirrors are made before most textures. The limit keeps import on 16 GB machines that reserve 2 GB or more.
+#define UMA_SPLIT_MIRROR_MB 14500.0f
     float ram_used, ram_total = 0, ram_proc;
     if (!discrete) plat_mem_info(&ram_used, &ram_total, &ram_proc);
-    int mode = discrete || (!shadow_is_on() && ram_total >= UMA_MIRROR_MB);
+    int mode = discrete || (!shadow_is_on() && ram_total >= (uma_split ? UMA_SPLIT_MIRROR_MB : UMA_MIRROR_MB));
     char uma_why[96];
-    snprintf(uma_why, sizeof uma_why, "auto, uma with %.1f GiB of system memory", ram_total / 1024.0f);
+    snprintf(uma_why, sizeof uma_why, "auto, uma with %.1f GiB of system memory%s", ram_total / 1024.0f,
+             uma_split ? " beside a reserved GPU heap" : "");
     const char *why = discrete ? "auto, discrete gpu" : shadow_is_on() ? "auto, uma with shadow storage" : uma_why;
     if (strcmp(e, "auto")) {
         if (!strcmp(e, "import")) mode = 0, why = "XC2_MEMORY=import";
@@ -3451,7 +3459,8 @@ void vk_mem_class_log(const VkPhysicalDeviceProperties *p, const VkPhysicalDevic
                               f & VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT ? " LAZY" : "");
     }
     rt_log("%s", line);
-    mirror_mode(discrete, host_import, p->vendorID, p->deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU);
+    mirror_mode(discrete, host_import, p->vendorID, p->deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU,
+                p->deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU && big_local >= 0 && host_heap >= 0);
 }
 
 // ---------------------------------------------------------------- upload batches and deferred destruction
