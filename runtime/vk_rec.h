@@ -24,6 +24,8 @@ void rec_end(void);                   // waits for the recorder; no-op when rec_
 int rec_end_cb(VkCommandBuffer cb, int crumb, uint64_t n);
 // After rec_end_cb and upload flush. Only the final part signals the timeline. A null cb omits an empty part.
 void rec_submit(VkQueue queue, VkCommandBuffer pro, VkCommandBuffer cb, VkSemaphore timeline, uint64_t value, int owned);
+// The next rec_submit waits on the GPU for value of the timeline semaphore sem (sparse binds, vk_memory.c). Same thread.
+void rec_submit_after(VkSemaphore sem, uint64_t value);
 void rec_drain(void);                 // waits until the recorder made every call queued so far
 void rec_stats_log(void);             // XC2_TRACE=perf: packets, bytes, drains and waits since the last call
 

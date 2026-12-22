@@ -23,7 +23,8 @@
 # Restart after changing this option.
 # heap_lazy = 0
 # Preferred Vulkan allocation block size on heaps larger than 1 GiB. Restart to apply.
-# 0 keeps the profile default (16 MiB on compact and igpu, allocator default otherwise).
+# 0 keeps the default: 16 MiB with the compact and igpu profiles, else 64 MiB on an integrated GPU and the
+# allocator's 256 MiB on others.
 # 1..1024 MiB overrides it. Smaller blocks can reduce unused space but increase allocation frequency.
 # vma_block_mib = 0
 # The keys of this section and of [diagnostics] are for testing and troubleshooting, and take effect at the next start.
@@ -93,6 +94,10 @@
 # memory, but the frame guard stays on, about 25 % slower on an integrated GPU), mirror (pools used as buffers get
 # a copy the GPU reads, filled at submit time) or verify (mirror plus a check of every copy; slow).
 # memory = auto
+# With mirror: give a pool's copy memory only where the GPU reads it, in chunks of this many KiB (sparse buffers), 0 =
+# memory for the whole pool. 1024 saved 0.7 to 1.5 GiB of VRAM on an RTX 4070 Laptop at the same frame rate; on an Intel
+# Iris Xe it made the 1 % low a third lower. Default: 1024 on NVIDIA under Windows, else 0. Takes effect after a restart.
+# mirror_sparse = 1024
 # A new texture created over a live texture's memory starts with that content instead of empty.
 # tex_alias = 1
 # Trim released textures backed by CPU memory toward 64 MiB. Reusing evicted textures requires reuploading them.
