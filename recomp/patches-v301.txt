@@ -96,6 +96,13 @@ site xc2poll main 6df480 sha:f4cd221e7a1b197a 7281a800
 set xc2zlib XC2_ZLIB_NATIVE 1
 site xc2zlib main 8abc70 sha:8e1534416e8c00af 94350cd8
 
+# The batch queue of the character and effect stages (runtime/ov_batch.c): its start, main+0x8699f0, becomes a b to the
+# patch page's +0xfc0, where the host function runs the whole batch: nothing for an empty ring (most of the 112 batches a
+# frame in a battle), else the main thread takes items along with the workers it wakes. It leaves the queue's ring
+# pointer 0, so the wait each start is followed by (main+0x869a58) returns at once.
+set xc2batch XC2_BATCH_NATIVE 1
+site xc2batch main 8699f0 sha:2d2ad5983e15744a 14361574
+
 # xc2size (resolution.c, switched with XC2_OUTPUT_RES): the size the game composes its frame in. XC2 composes
 # 1280x720 (docked and handheld): two getters of its graphics device return 1280 (main+0x6e3fc8) and 720
 # (main+0x6e3fd0), and the window setup (main+0x700640) sizes the window textures with the same constants. All three

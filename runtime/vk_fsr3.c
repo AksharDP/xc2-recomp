@@ -1120,7 +1120,7 @@ void vk_fsr3_jitter_init(void) {
         t[i][1] = requested ? 0.5f : halton(i + 1, 3);
     }
     if (vk_scene_aa_off()) rt_log("vk: game temporal AA off; centered camera samples, AMD FSR temporal upscaling disabled");
-    _Static_assert(JITTER_TABLE_OFFSET + sizeof t <= 0xfd0, "the jitter table runs into ov_inflate.c's slot");
+    _Static_assert(JITTER_TABLE_OFFSET + sizeof t <= 0xfc0, "the jitter table runs into ov_batch.c's slot");
     memcpy(page + JITTER_TABLE_OFFSET, t, sizeof t);
     jitter_word = (uint64_t *)(page + JITTER_WORD_OFFSET);
 }

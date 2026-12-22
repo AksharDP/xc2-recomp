@@ -34,5 +34,15 @@ class GameNameTest(unittest.TestCase):
                 self.assertLess(len(name.encode('utf-8')), cap)
 
 
+class InstallSideTest(unittest.TestCase):
+    def test_sources_with_the_patch_table_are_compiled_per_install(self):
+        # The prebuilt runtime library has no patches.h: such a source left in it registers no host function, and the
+        # patched game jumps to an address nothing handles.
+        users = {p.name for p in (ROOT / 'runtime').glob('*.c')
+                 if re.search(r'^\s*#\s*include\s+"patches\.h"', p.read_text(encoding='utf-8'), re.M)}
+        self.assertIn('patches.c', users)
+        self.assertEqual(users - build_game.INSTALL_SIDE, set())
+
+
 if __name__ == '__main__':
     unittest.main()

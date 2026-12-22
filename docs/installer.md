@@ -160,8 +160,8 @@ functions to it.
    `build-cache/work` in the install folder; `.setup-temp` on Linux). A code patch table
    `recomp/patches-v301.txt` is passed when it exists (XC2's frame rate and game resolution). `patches-upd.txt` and the `v121`/`v143`
    tables are XCX's and never used.
-6. **Compile** the generated C, `modules.c`, `romfs.c`, `patches.c` and `ov_zstd.c` (they bake the per-install layout
-   and RomFS hashes) and link them with the prebuilt runtime library into `xc2.exe` (`build_game.py --runtime-lib`).
+6. **Compile** the generated C, `modules.c`, `romfs.c`, `patches.c` and the other sources of `build_game.py` INSTALL_SIDE
+   (they bake the per-install layout and RomFS hashes) and link them with the prebuilt runtime library into `xc2.exe` (`build_game.py --runtime-lib`).
    Generated objects come from `build-cache/objects/` where they are current, and the new ones go into it
    (`build_game.py --object-cache`).
 7. **Prepare**: puts the shader translator beside `xc2.exe`. XC2 has no shader list to translate ahead of play yet, so
