@@ -67,21 +67,23 @@ static void mesa_cache_beside_exe(void) {
     plat_setenv("MESA_SHADER_CACHE_DIR", dir);
 }
 
-// vkBasalt is a post-processing layer that ENABLE_VKBASALT=1 turns on for every Vulkan program, and it is often set once
-// for all games on a Steam Deck. With it the game aborted inside the layer while making its first swapchain (issue 444).
-// The game has its own sharpening and anti-aliasing, so the layer is off for this process: the loader skips it when
-// DISABLE_VKBASALT is set at vkCreateInstance. XC2_VKBASALT=1 keeps it.
+// vkBasalt is a post-processing layer that the Vulkan loader adds to a program by itself, usually because
+// ENABLE_VKBASALT=1 is set for all games. On a Steam Deck the game aborted inside it while making its first swapchain
+// (issue 444). The game has its own sharpening and anti-aliasing, so the layer is off for this process: the loader skips
+// it when DISABLE_VKBASALT is set at vkCreateInstance. That is set without looking at ENABLE_VKBASALT, because an
+// installed layer manifest may not ask for that variable. XC2_VKBASALT=1 keeps the layer.
 static void vkbasalt_off(void) {
 #ifndef _WIN32
     char v[16];
-    if (!plat_getenv("ENABLE_VKBASALT", v, sizeof v) || plat_getenv("DISABLE_VKBASALT", v, sizeof v)) return;
+    if (plat_getenv("DISABLE_VKBASALT", v, sizeof v)) return;
     const char *keep = cfg_get("XC2_VKBASALT");
     if (keep && *keep && strcmp(keep, "0")) {
         rt_log("vk: vkBasalt layer kept (XC2_VKBASALT=%s)", keep);
         return;
     }
     plat_setenv("DISABLE_VKBASALT", "1");
-    rt_log("vk: vkBasalt layer off for the game (ENABLE_VKBASALT is set; XC2_VKBASALT=1 keeps it)");
+    rt_log("vk: vkBasalt layer off for the game if installed (ENABLE_VKBASALT %s; XC2_VKBASALT=1 keeps it)",
+           plat_getenv("ENABLE_VKBASALT", v, sizeof v) ? v : "not set");
 #endif
 }
 

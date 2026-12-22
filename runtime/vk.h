@@ -67,7 +67,7 @@ typedef struct {
     int amd_sc;                        // AMD's Windows driver branch for RDNA 1 and 2 ("AMD proprietary shader compiler")
     int nvidia;                        // an NVIDIA GPU (vendor 0x10de), any driver
     int radv;                          // Mesa's RADV driver (VK_DRIVER_ID_MESA_RADV), any AMD GPU
-    int geometry;                     // geometryShader enabled; 0: draws with a geometry stage are skipped
+    int geometry;                      // geometryShader enabled; 0: draws with a geometry stage are skipped
 } VkCaps;
 extern VkCaps vk_caps;
 void vk_caps_driver(VkPhysicalDevice p);             // first, before vkCreateDevice: vk_caps.amd, amd_sc, nvidia, radv
