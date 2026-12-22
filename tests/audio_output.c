@@ -3,14 +3,32 @@
 #include <stdatomic.h>
 static _Atomic int fail_resume, unplugged, no_outputs, open_attempts;
 static _Atomic int fail_named;
+static int twins, first_works;
+enum { LEFT_ID = 4001, RIGHT_ID = 4002 };
+static const char *test_name(SDL_AudioDeviceID id) {
+    if (twins && (id == LEFT_ID || id == RIGHT_ID)) return "USB Audio";
+    return SDL_GetAudioDeviceName(id);
+}
+#define SDL_GetAudioDeviceName test_name
 static SDL_AudioStream *try_open(SDL_AudioDeviceID id, const SDL_AudioSpec *spec, SDL_AudioStreamCallback cb, void *user) {
     int absent = atomic_load(&no_outputs) || (id != SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK && atomic_load(&fail_named));
     ++open_attempts;
     if (absent) return NULL;
+    if (twins && (id == LEFT_ID || id == RIGHT_ID)) {
+        if (id == LEFT_ID && !first_works) return NULL;
+        id = SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK;
+    }
     return SDL_OpenAudioDeviceStream(id, spec, cb, user);
 }
 #define SDL_OpenAudioDeviceStream try_open
 static SDL_AudioDeviceID *playback_devices(int *count) {
+    if (twins) {
+        SDL_AudioDeviceID *ids = SDL_calloc(3, sizeof *ids);
+        ids[0] = LEFT_ID;
+        if (twins == 2) ids[1] = RIGHT_ID;
+        *count = twins;
+        return ids;
+    }
     if (!atomic_load(&unplugged)) return SDL_GetAudioPlaybackDevices(count);
     *count = 0;
     return NULL;
@@ -52,6 +70,28 @@ void rt_log(const char *fmt, ...) {
     if (strstr(fmt, "cannot switch")) ++failed;
 }
 
+// All streams here stay paused. Exercise both the named open and its polling path.
+static void same_name(void) {
+    Mixer m = {0};
+    SDL_AudioSpec spec = {SDL_AUDIO_F32, 2, 48000};
+    SDL_AudioDeviceID id;
+    twins = 2;
+    SDL_AudioStream *s = open_stream(&m, &spec, "USB Audio", &id, NULL);
+    assert(s && id == RIGHT_ID);
+    m.active_output = id;
+    first_works = 1;
+    int unchanged = 0, attempts = open_attempts;
+    assert(!open_stream(&m, &spec, "USB Audio", &id, &unchanged));
+    assert(unchanged && open_attempts == attempts);
+    twins = 1;
+    unchanged = 0;
+    SDL_AudioStream *next = open_stream(&m, &spec, "USB Audio", &id, &unchanged);
+    assert(next && !unchanged && id == LEFT_ID);
+    SDL_DestroyAudioStream(next);
+    SDL_DestroyAudioStream(s);
+    twins = first_works = 0;
+}
+
 static void change(Mixer *m, const char *name) {
     selected = name;
     ++version;
@@ -80,6 +120,7 @@ static void speakers(void) {
     char names[AUDIO_OUTPUT_MAX][AUDIO_OUTPUT_NAME];
     assert(audio_output_names(names) > 0);
     selected = names[0];
+    same_name();
     assert(detect_channels() == 6 && queried != SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK);
     selected = "__missing_device__";
     assert(detect_channels() == 6 && queried == SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK);

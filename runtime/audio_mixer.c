@@ -225,21 +225,32 @@ static SDL_AudioStream *open_stream(Mixer *m, const SDL_AudioSpec *spec, const c
         int count = 0;
         SDL_AudioDeviceID *ids = SDL_GetAudioPlaybackDevices(&count);
         SDL_AudioStream *stream = NULL;
-        SDL_AudioDeviceID first = 0;
-        for (int i = 0; ids && i < count && !stream; ++i) {
+        // Multiple endpoints may have the same display name. Keep the one
+        // that actually opened while its ID is still present, regardless of order.
+        if (unchanged && m->active_output) {
+            for (int i = 0; ids && i < count; ++i) {
+                if (ids[i] != m->active_output) continue;
+                const char *name = SDL_GetAudioDeviceName(ids[i]);
+                if (name && !strcmp(name, wanted)) {
+                    SDL_free(ids);
+                    *unchanged = 1;
+                    return NULL;
+                }
+            }
+        }
+        for (int i = 0; ids && i < count; ++i) {
             const char *name = SDL_GetAudioDeviceName(ids[i]);
             if (!name || strcmp(name, wanted)) continue;
-            if (!first) first = ids[i];
-            if (unchanged && first == m->active_output) break;
             stream = SDL_OpenAudioDeviceStream(ids[i], spec, sdl_pull, m);
+            if (stream) {
+                *selection = ids[i];
+                break;
+            }
         }
         SDL_free(ids);
-        if (stream) {
-            *selection = first;
-            return stream;
-        }
+        if (stream) return stream;
         // Retry failed named opens on the next poll without replacing a working default.
-        if (unchanged && (first == m->active_output || !m->active_output)) {
+        if (unchanged && !m->active_output) {
             *unchanged = 1;
             return NULL;
         }
