@@ -55,6 +55,12 @@ class PresentModesTest(unittest.TestCase):
         self.assertEqual(self.case('unsupported')['name'], 'fifo')
         self.assertEqual(self.case('normal', 'fifo')['name'], 'fifo')
         self.assertEqual(self.case('normal', 'invalid')['name'], 'fifo')
+        self.assertEqual(self.case('normal', 'fifo-relaxed')['name'], 'fifo')
+
+    def test_fifo_relaxed_selected_when_supported(self):
+        r = self.case('fifo_relaxed', 'fifo-relaxed')
+        self.assertEqual(r['name'], 'fifo-relaxed')
+        self.assertEqual(r['fills'], 1)
 
 
 if __name__ == '__main__':

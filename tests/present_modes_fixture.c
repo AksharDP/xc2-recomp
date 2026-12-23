@@ -24,7 +24,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceSurfacePresentModesKHR(
     uint32_t needed = !strcmp(scenario, "large") ? 32 : 2;
     uint32_t written = *n < needed ? *n : needed;
     for (uint32_t i = 0; i < written; i++) m[i] = VK_PRESENT_MODE_FIFO_KHR;
-    if (written == needed && strcmp(scenario, "unsupported")) m[written - 1] = VK_PRESENT_MODE_MAILBOX_KHR;
+    if (written == needed && !strcmp(scenario, "fifo_relaxed")) m[written - 1] = VK_PRESENT_MODE_FIFO_RELAXED_KHR;
+    else if (written == needed && strcmp(scenario, "unsupported")) m[written - 1] = VK_PRESENT_MODE_MAILBOX_KHR;
     *n = written;
     if (!strcmp(scenario, "changing") && fill_calls == 1) return VK_INCOMPLETE;
     if (!strcmp(scenario, "unstable")) return VK_INCOMPLETE;

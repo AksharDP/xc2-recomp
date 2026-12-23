@@ -272,6 +272,7 @@ static const char *g_present_got = "";   // the XC2_VK_PRESENT value of the mode
 static VkPresentModeKHR pick_present_mode(VkPhysicalDevice pd) {
     const char *e = cfg_value("XC2_VK_PRESENT");
     VkPresentModeKHR want = !strcmp(e, "mailbox") ? VK_PRESENT_MODE_MAILBOX_KHR
+                          : !strcmp(e, "fifo-relaxed") ? VK_PRESENT_MODE_FIFO_RELAXED_KHR
                           : !strcmp(e, "immediate") ? VK_PRESENT_MODE_IMMEDIATE_KHR : VK_PRESENT_MODE_FIFO_KHR;
     VkPresentModeKHR got = VK_PRESENT_MODE_FIFO_KHR;
     int complete = 0;
@@ -294,7 +295,9 @@ static VkPresentModeKHR pick_present_mode(VkPhysicalDevice pd) {
         if (complete || query != VK_INCOMPLETE) break;
     }
     if (!complete) rt_log("gfx: no complete present mode list (%d); using FIFO", (int)query);
-    const char *name = got == VK_PRESENT_MODE_MAILBOX_KHR ? "mailbox" : got == VK_PRESENT_MODE_IMMEDIATE_KHR ? "immediate" : "fifo";
+    const char *name = got == VK_PRESENT_MODE_MAILBOX_KHR ? "mailbox"
+                     : got == VK_PRESENT_MODE_FIFO_RELAXED_KHR ? "fifo-relaxed"
+                     : got == VK_PRESENT_MODE_IMMEDIATE_KHR ? "immediate" : "fifo";
     __atomic_store_n(&g_present_got, name, __ATOMIC_RELEASE);
     static int logged = -1;   // the mode last logged: a change from the menu shows in the log
     if ((int)got != logged) {

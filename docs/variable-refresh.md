@@ -14,10 +14,12 @@ application's explicit initial margin, not a guarantee of staying inside every d
 overshooting with timer/driver scheduling. No lower VRR bound, low-frame-rate compensation or active panel state
 is inferred from the nominal refresh rate.
 
-Actual variable refresh depends on the panel, connection, OS, compositor and driver. FIFO, Mailbox or Immediate
-availability alone does not prove VRR is active. Vulkan describes fixed and variable refresh separately from the
-presentation-mode choice ([WSI specification](https://docs.vulkan.org/spec/latest/chapters/VK_KHR_surface/wsi.html)).
-This option does not change swapchain mode, override driver settings or change the game's 60 Hz virtual-vsync event.
+Actual variable refresh depends on the panel, connection, OS, compositor and driver. FIFO, FIFO Relaxed, Mailbox or
+Immediate availability alone does not prove VRR is active. Vulkan describes fixed and variable refresh separately from
+the presentation-mode choice ([WSI specification](https://docs.vulkan.org/spec/latest/chapters/VK_KHR_surface/wsi.html)).
+When supported by the Vulkan surface, `vk_present = fifo-relaxed` (`VK_PRESENT_MODE_FIFO_RELAXED_KHR`) is also selectable
+under Presentation (falling back to `fifo` when unsupported). This pacing option does not override driver settings or
+change the game's 60 Hz virtual-vsync event.
 The existing cutscene/movie timing and real-time stepping remain in effect. Without the game's real-time timing
 patches, the existing 60 FPS ceiling still applies.
 
