@@ -226,6 +226,9 @@ int probe_cfg(void) {
     CHECK(m && EQ(m->def, "1") && m->live, "meta: fps60 defaults to 1 and is live");
     m = cfg_meta("ASYNC_PREEMPT");
     CHECK(m && EQ(m->values, "0|1|2") && !m->live, "meta: async_preempt takes 0|1|2 and needs a restart");
+    m = cfg_meta("FPS_LIMIT");
+    CHECK(m && EQ(m->def, "120") && m->live && EQ(m->values, "30|40|45|60|90|120|144|display|display-margin"),
+          "meta: monitor-relative pacing is live and preserves the default");
     m = cfg_meta("xc2_vk_present");
     CHECK(m && EQ(m->key, "VK_PRESENT") && EQ(m->values, "mailbox|fifo|fifo-relaxed|immediate") && m->live,
           "meta: prefix and case are accepted");

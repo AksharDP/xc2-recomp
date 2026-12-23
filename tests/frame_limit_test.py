@@ -49,7 +49,8 @@ class FrameLimitTest(unittest.TestCase):
                 self.assertEqual(r['initial']['patch_on'], 1)
 
     def test_missing_invalid_and_low_refresh_fallbacks(self):
-        for value, expected in ((0, 57), ('nan', 57), ('inf', 57), (30, 30), (32, 30), (33, 30)):
+        for value, expected in ((0, 57), ('nan', 57), ('inf', 57), (-1, 57),
+                                (23.976, 30), (24, 30), (29.97, 30), (30, 30), (32, 30), (33, 30)):
             with self.subTest(value=value):
                 r = self.case('display-margin', value, value)
                 self.rate(r['initial'], expected)
@@ -64,6 +65,7 @@ class FrameLimitTest(unittest.TestCase):
                 self.rate(r['initial'], expected)
                 self.rate(r['moved'], expected)
                 self.assertEqual(r['initial']['patch_on'], int(expected != 30))
+        self.rate(self.case('display', 24, 24)['initial'], 60)  # preserve the legacy display fallback
         r = self.case('display', 59.94, 144)
         self.rate(r['initial'], 59.94)
         self.rate(r['moved'], 144)

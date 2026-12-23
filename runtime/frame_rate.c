@@ -247,7 +247,9 @@ static int limit_hz = LIMIT_UNREAD;   // 0: display; LIMIT_DISPLAY_MARGIN: displ
 
 static double limit_effective(int mode) {
     double hz = mode > 0 ? mode : gfx_window_refresh_hz();
-    if (!isfinite(hz) || hz < LIMIT_MIN_HZ) hz = 60;   // monitor not measured yet
+    // Preserve the original display fallback. For display-margin, a known 24 Hz mode
+    // should hit the 30 FPS floor instead of using the unknown-monitor default.
+    if (!isfinite(hz) || hz <= 0 || (mode == 0 && hz < LIMIT_MIN_HZ)) hz = 60;
     if (mode == LIMIT_DISPLAY_MARGIN) hz -= 3.0;
     return hz < LIMIT_MIN_HZ ? LIMIT_MIN_HZ : hz > LIMIT_MAX_HZ ? LIMIT_MAX_HZ : hz;
 }
@@ -274,16 +276,15 @@ static void frame_limit_live(void) {
     limit_hz = hz;
     if (fps60_set == -2) fps60_set = rt_patch_set("fps60");
     if (fps60_set >= 0) rt_patch_switch(fps60_set, hz != 30);
-    if (xc2_words) {
-        double r = limit_effective(hz);
-        xc2_rate_store(r, r);
-    }
-    if (limit_effective(hz) > 60 && !step_word && !xc2_words)
+    double rate = limit_effective(hz);
+    if (xc2_words) xc2_rate_store(rate, rate);
+    if (rate > 60 && !step_word && !xc2_words)
         rt_log("frame rate: limits above 60 need the real-time step (XC2_REALTIME=1); 60 fps");
-    else if (hz == LIMIT_DISPLAY_MARGIN)
-        rt_log("frame rate: monitor-relative limit %.3f fps (3 fps headroom, 30..360; does not enable or detect VRR)",
-               limit_effective(hz));
-    else if (hz > 0) rt_log("frame rate: limit %d fps", hz);
+    else if (hz == LIMIT_DISPLAY_MARGIN) {
+        if (gfx_window_refresh_hz() > 0)
+            rt_log("frame rate: monitor-relative limit %.3f fps now (display minus 3, clamped to 30..360)", rate);
+        else rt_log("frame rate: display minus 3 fps (57 until the window measures the refresh rate)");
+    } else if (hz > 0) rt_log("frame rate: limit %d fps", hz);
     else if (gfx_window_refresh_hz() > 0) rt_log("frame rate: limit at the monitor's refresh rate (%.3f Hz now)", gfx_window_refresh_hz());
     else rt_log("frame rate: limit at the monitor's refresh rate (60 until the window measures it)");
 }
