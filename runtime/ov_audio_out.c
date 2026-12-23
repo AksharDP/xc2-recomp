@@ -214,7 +214,7 @@ static uint32_t open_out(Cpu *c, uint64_t guest, uint64_t event, const uint8_t *
 static void ov_open_default(Cpu *c) { ret_x(c, open_out(c, arg_x(c, 0), 0, arg_p(c, 1))); }
 // Result OpenDefaultAudioOut(AudioOut *, os::SystemEvent *, const AudioOutParameter &)
 static void ov_open_default_event(Cpu *c) { ret_x(c, open_out(c, arg_x(c, 0), arg_x(c, 1), arg_p(c, 2))); }
-// Result OpenAudioOut(AudioOut *, const char *name, const AudioOutParameter &): every name is the default device
+// Result OpenAudioOut(AudioOut *, const char *name, const AudioOutParameter &): the name is ignored, XC2_AUDIO_DEVICE picks the output
 static void ov_open_named(Cpu *c) { ret_x(c, open_out(c, arg_x(c, 0), 0, arg_p(c, 2))); }
 // Result OpenAudioOut(AudioOut *, os::SystemEvent *, const char *name, const AudioOutParameter &)
 static void ov_open_named_event(Cpu *c) { ret_x(c, open_out(c, arg_x(c, 0), arg_x(c, 1), arg_p(c, 3))); }

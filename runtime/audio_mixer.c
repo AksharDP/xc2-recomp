@@ -46,7 +46,7 @@ typedef struct Mixer {
     SDL_Thread *output_thread;
     SDL_Semaphore *output_wake;
     _Atomic(const char *) wanted;   // cfg strings remain valid until process exit
-    SDL_AudioDeviceID active_output;   // first matching ID of the published selection, zero for system default
+    SDL_AudioDeviceID active_output;   // ID of the named output that opened, zero for system default
     _Atomic int output_stop;
     unsigned output_version;
     int audio_initialized, rate;
