@@ -84,3 +84,8 @@ jobs:
         env:
           CC: clang
         run: python tests/gfx_stats_test.py
+      - name: Check monitor-relative frame pacing without a display
+        env:
+          CC: clang
+          XC2_TEST_REQUIRE_DEPS: "1"
+        run: python tests/frame_limit_test.py

@@ -229,7 +229,8 @@ void frame_step_init(void) {
 int frame_step_realtime(void) { return step_word != NULL; }
 
 // The frame limit (menu, XC2_FPS_LIMIT, live): 30, 60, 120, 144, any whole rate from 30 to 360, or display (the
-// refresh rate of the window's monitor). Unset, it is LIMIT_DEFAULT_HZ (120), or 30 when the older XC2_FPS60=0 is
+// refresh rate of the window's monitor), or display-margin (3 FPS below it, clamped to 30..360). This is only a
+// pacing choice, not a VRR capability/activation signal. Unset, it is LIMIT_DEFAULT_HZ (120), or 30 when XC2_FPS60=0 is
 // set. A limit of 30 switches the set
 // fps60 off (the shipping minimum interval 2), every other limit switches it on; the controller reads its minimum
 // interval from the patched sites each frame. With the real-time step the pacer holds frames to the limit; above 60
@@ -241,16 +242,25 @@ int frame_step_realtime(void) { return step_word != NULL; }
 static int fps60_set = -2;
 static unsigned limit_seen;
 static int limit_read;
-static int limit_hz = -1;   // 0: display; -1 before the first read
+enum { LIMIT_UNREAD = -1, LIMIT_DISPLAY_MARGIN = -2 };
+static int limit_hz = LIMIT_UNREAD;   // 0: display; LIMIT_DISPLAY_MARGIN: display minus 3 FPS
+
+static double limit_effective(int mode) {
+    double hz = mode > 0 ? mode : gfx_window_refresh_hz();
+    if (!isfinite(hz) || hz < LIMIT_MIN_HZ) hz = 60;   // monitor not measured yet
+    if (mode == LIMIT_DISPLAY_MARGIN) hz -= 3.0;
+    return hz < LIMIT_MIN_HZ ? LIMIT_MIN_HZ : hz > LIMIT_MAX_HZ ? LIMIT_MAX_HZ : hz;
+}
 
 static int limit_parse(void) {
     const char *e = cfg_get("XC2_FPS_LIMIT"), *old = cfg_get("XC2_FPS60");
     if (!e || !*e) return old && !strcmp(old, "0") ? 30 : LIMIT_DEFAULT_HZ;
     if (!strcmp(e, "display")) return 0;
+    if (!strcmp(e, "display-margin")) return LIMIT_DISPLAY_MARGIN;
     char *end;
     long n = strtol(e, &end, 10);
     if (!*end && n >= LIMIT_MIN_HZ && n <= LIMIT_MAX_HZ) return (int)n;
-    rt_log("frame rate: XC2_FPS_LIMIT=%s is not 30..360 or display; %d", e, LIMIT_DEFAULT_HZ);
+    rt_log("frame rate: XC2_FPS_LIMIT=%s is not 30..360, display or display-margin; %d", e, LIMIT_DEFAULT_HZ);
     return LIMIT_DEFAULT_HZ;
 }
 
@@ -265,22 +275,22 @@ static void frame_limit_live(void) {
     if (fps60_set == -2) fps60_set = rt_patch_set("fps60");
     if (fps60_set >= 0) rt_patch_switch(fps60_set, hz != 30);
     if (xc2_words) {
-        double r = hz ? hz : gfx_window_refresh_hz();
-        r = r < LIMIT_MIN_HZ ? 60 : r > LIMIT_MAX_HZ ? LIMIT_MAX_HZ : r;
+        double r = limit_effective(hz);
         xc2_rate_store(r, r);
     }
-    if ((hz > 60 || hz == 0) && !step_word && !xc2_words)
+    if (limit_effective(hz) > 60 && !step_word && !xc2_words)
         rt_log("frame rate: limits above 60 need the real-time step (XC2_REALTIME=1); 60 fps");
-    else if (hz) rt_log("frame rate: limit %d fps", hz);
+    else if (hz == LIMIT_DISPLAY_MARGIN)
+        rt_log("frame rate: monitor-relative limit %.3f fps (3 fps headroom, 30..360; does not enable or detect VRR)",
+               limit_effective(hz));
+    else if (hz > 0) rt_log("frame rate: limit %d fps", hz);
     else if (gfx_window_refresh_hz() > 0) rt_log("frame rate: limit at the monitor's refresh rate (%.3f Hz now)", gfx_window_refresh_hz());
     else rt_log("frame rate: limit at the monitor's refresh rate (60 until the window measures it)");
 }
 
 uint64_t frame_step_cap_ns(void) {
     frame_limit_live();
-    double hz = limit_hz ? limit_hz : gfx_window_refresh_hz();
-    if (hz < LIMIT_MIN_HZ) hz = 60;   // display rate unknown (no window yet)
-    if (hz > LIMIT_MAX_HZ) hz = LIMIT_MAX_HZ;
+    double hz = limit_effective(limit_hz);
     if (xc2_words) {   // every frame: the cutscene state, and for "display" the window's measured rate, which settles late
         int cut = hz > 30 && xc2_cutscene();
         if (cut != xc2_cut) sample_count = sample_next = 0;   // the average starts again at the new rate
@@ -298,9 +308,8 @@ uint64_t frame_step_cap_ns(void) {
 // most without the real-time step; 0 before the first frame read the setting.
 double frame_step_limit_hz(void) {
     int hz = limit_hz;
-    if (hz < 0) return 0;
-    double r = hz ? hz : gfx_window_refresh_hz();
-    if (r < LIMIT_MIN_HZ) r = 60;
+    if (hz == LIMIT_UNREAD) return 0;
+    double r = limit_effective(hz);
     return !step_word && !xc2_words && r > 60 ? 60 : r > LIMIT_MAX_HZ ? LIMIT_MAX_HZ : r;
 }
 
