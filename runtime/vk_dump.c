@@ -49,6 +49,63 @@
 #define TEX2D_CAP (1u << 20)        // texels of a sampled 2D texture that is dumped
 
 int vk_dump_armed;
+
+// The dump's SPIR-V hashes can change with the translator. Compare the leading hex digits of the input ID instead.
+int vk_skip_graphics, vk_skip_compute;
+typedef struct { uint64_t value, mask; int reported; } ShaderPrefix;
+typedef struct { const char *key; int count; ShaderPrefix ids[32]; } ShaderFilter;
+static ShaderFilter filters[] = {
+    [GFX_STAGE_VS] = {.key = "XC2_SKIP_VS"},
+    [GFX_STAGE_FS] = {.key = "XC2_SKIP_FS"},
+    [GFX_STAGE_CS] = {.key = "XC2_SKIP_CS"},
+};
+
+static unsigned long long input_tag(const GfxShader *shader) {
+    const uint8_t *id = gfx_shader_input_id(shader);
+    uint64_t tag = 0;
+    for (int i = 0; i < 8; i++) tag = (tag << 8) | id[i];
+    return tag;
+}
+
+static void read_filter(ShaderFilter *f) {
+    const char *sep = ", \t";
+    const char *p = cfg_get(f->key);
+    while (p && *p) {
+        p += strspn(p, sep);
+        size_t len = strcspn(p, sep);
+        if (!len) break;
+        if (len > 16 || strspn(p, "0123456789abcdefABCDEF") != len) {
+            rt_log("vk: ignoring invalid shader ID in %s", f->key);
+        } else if (f->count == 32) {
+            rt_log("vk: %s takes at most 32 IDs", f->key);
+            break;
+        } else {
+            unsigned shift = 4 * (16 - (unsigned)len);
+            f->ids[f->count++] = (ShaderPrefix){strtoull(p, NULL, 16) << shift, UINT64_MAX << shift, 0};
+        }
+        p += len;
+    }
+    if (f->count) rt_log("vk: diagnostic %s active with %d prefixes, rendering will be incomplete", f->key, f->count);
+}
+
+int vk_skip_shader(const GfxShader *shader) {
+    if (!shader) return 0;
+    unsigned stage = (unsigned)gfx_shader_stage(shader);
+    if (stage >= sizeof filters / sizeof *filters) return 0;
+    ShaderFilter *f = &filters[stage];
+    if (!f->count) return 0;
+    uint64_t tag = input_tag(shader);
+    int matched = 0;
+    for (int i = 0; i < f->count; i++) {
+        ShaderPrefix *id = &f->ids[i];
+        if ((tag & id->mask) != id->value) continue;
+        if (!id->reported) rt_log("vk: %s matched %016llx", f->key, (unsigned long long)tag);
+        id->reported = 1;
+        matched = 1;  // Longer prefixes can match the same tag.
+    }
+    return matched;
+}
+
 static uint64_t dump_frame, log_from;   // log_from: XC2_DUMP_LOG, first frame logged to passes.txt without images
 static int64_t dump_at_us;   // XC2_DUMP=w<seconds>: dump the frame after the world clock (frame_step_world_us) reaches this
 static char dir[400];
@@ -773,6 +830,8 @@ void vk_dump_draw(VkExec *ex, const VkPipeState *s, VkPipeline p, const VkPipeIn
     sp(&b, "vs %016llx fs %016llx prog %llu prim %d", (unsigned long long)shader_hash(s->vs),
        (unsigned long long)shader_hash(s->fs), (unsigned long long)(ex->prog ? ex->prog->serial : 0), s->prim);
     if (s->gs) sp(&b, " gs %016llx", (unsigned long long)shader_hash(s->gs));
+    sp(&b, "\n    input vs %016llx", input_tag(s->vs));
+    if (s->fs) sp(&b, " fs %016llx", input_tag(s->fs));
     sp(&b, "\n");
     sp(&b, "    fixed: depth range %g..%g, vp0 %g,%g %gx%g%s, minus_w %d clamp %d, depth test %d write %d func %d, "
            "offset en %#x factor %g units %g clamp %g, point size %g%s\n",
@@ -918,6 +977,7 @@ void vk_dump_dispatch(VkExec *ex, const GfxShader *cs, VkPipeline p, const VkPip
     pass_decide(0, n);
     last_targets = 0;
     Str b = {0};
+    sp(&b, "    input cs %016llx\n", input_tag(cs));
     describe_bindings(&b, ex, info);
     fprintf(passes_f, "pass %04d: dispatch %dx%dx%d cs %016llx prog %llu caller %#llx, fence %llu\n%s", n, d->x, d->y,
             d->z, (unsigned long long)shader_hash(cs), (unsigned long long)(ex->prog ? ex->prog->serial : 0),
@@ -1034,6 +1094,11 @@ void vk_dump_note(const char *fmt, ...) {
 static void make_dirs(char *path) { plat_file_mkdir_p(path); }
 
 void vk_dump_init(void) {
+    read_filter(&filters[GFX_STAGE_VS]);
+    read_filter(&filters[GFX_STAGE_FS]);
+    read_filter(&filters[GFX_STAGE_CS]);
+    vk_skip_graphics = filters[GFX_STAGE_VS].count || filters[GFX_STAGE_FS].count;
+    vk_skip_compute = filters[GFX_STAGE_CS].count != 0;
     const char *e = cfg_get("XC2_DUMP");
     if (e && *e == 'w') dump_at_us = (int64_t)(atof(e + 1) * 1e6), dump_frame = UINT64_MAX;
     else if (!e || !*e || !(dump_frame = strtoull(e, NULL, 10))) return;

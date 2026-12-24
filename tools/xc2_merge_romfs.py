@@ -37,6 +37,7 @@ from package_select import program_nca  # noqa: E402
 from extract_exefs import (common_tickets, container_entries, decrypt, load_keys, nca_ctr_key,  # noqa: E402
                            nca_inventory, record_offset, require)
 from extract_romfs import index_romfs  # noqa: E402
+from preallocate import reserve  # noqa: E402
 
 NODE = 0x4000          # bucket tree node size
 PIECE = 16 << 20       # the most one worker reads and decrypts at a time
@@ -189,8 +190,7 @@ def merge(base_path, update_path, keys_path, output, progress=None):
     # The hash of one piece runs on its own thread while the piece is written (both release the GIL), so the writer
     # waits for the slower of the two instead of their sum; the pieces still enter the hash in order.
     with image.open('wb') as out, ThreadPoolExecutor(WORKERS) as pool, ThreadPoolExecutor(1) as hasher:
-        out.truncate(total)   # one allocation up front: less fragmentation, and a full disk fails here, not at 90%
-        out.seek(0)
+        reserve(out, total)   # one allocation up front: less fragmentation, and a full disk fails here, not at 90%
         queue, todo = deque(), iter(pieces)
         for piece in todo:
             queue.append(pool.submit(work, piece))

@@ -5,7 +5,7 @@
 **XC2 Recomp** is a static recompilation of *Xenoblade Chronicles 2* (Nintendo Switch, 2017) into a native x86-64 application for Windows and Linux ([docs/architecture.md](docs/architecture.md)). It is a fork of [XCX Recomp](https://github.com/jmars125/xcx-recomp), itself a fork of [TotK Recomp](https://github.com/valentderah/totk-pc-recomp) by Valiantsin Dzerakh. Most of the documentation still describes XCX.
 
 > [!IMPORTANT]
-> **No game files are included.** You need your own legally obtained copy of *Xenoblade Chronicles 2*, dumped from your own console: the base game and its last update, 3.0.1 (3.0.0 for the Japanese release; the add-on content is optional). Instructions for obtaining those files will not be provided.
+> **No game files are included.** You need your own legally obtained copy of *Xenoblade Chronicles 2*, dumped from your own console: the base game and its last update, 3.0.1 (3.0.0 is also accepted for the Japanese release; the add-on content is optional). Instructions for obtaining those files will not be provided.
 >
 > The game is built from your files on your machine, so the result contains the game. It is for your own use. Do not share it.
 >
@@ -24,9 +24,9 @@ Report problems as issues, following [CONTRIBUTING.md](CONTRIBUTING.md).
 ## Features
 
 - Native code, not emulation
-- The last update (3.0.1; 3.0.0 in Japan) and all seven add-on content packs
+- The last update (3.0.1, or 3.0.0 for the Japanese release) and all seven add-on content packs
 - The American and European release (one title, 0100E95004038000, so the same files) and the Japanese release
-  (0100F3400332C000, update 3.0.0), which installs into its own folder
+  (0100F3400332C000, updates 3.0.0 and 3.0.1), which installs into its own folder
   ([docs/installer.md](docs/installer.md#releases))
 - Built by the XC2-Setup installer from your own game: a `.nup` package (unencrypted, no keys needed; it can hold the
   update and add-on content), or NSP or XCI files with `prod.keys`
@@ -49,12 +49,18 @@ Report problems as issues, following [CONTRIBUTING.md](CONTRIBUTING.md).
 - The far cloud sea's texture jumps from frame to frame when the camera moves, at any frame rate and resolution.
 - The data the GPU reads is copied when each frame is submitted, so props do not slide or flicker above 30 fps. This
   takes about 1.3 GiB of extra memory; `memory = import` in `xc2.ini` saves it but makes every frame wait for the GPU
-  to finish the one before it (about 25 % slower). Integrated GPUs on machines with less than 12 GB of memory, and
-  Linux, use import by default.
+  to finish the one before it (about 25 % slower). Integrated GPUs on machines with less than 12 GB of memory
+  (AMD: less than about 14 GB left beside the memory reserved for the GPU), and Linux, use import by default.
 
 ## Installing
 
-Requirements: Windows 10 or later, or Linux 6.7 or later with glibc 2.34, an x86-64 CPU with AVX2, a GPU with Vulkan 1.3 and `VK_EXT_external_memory_host`, about 25 GiB free during setup (20 GiB after).
+Requirements: Windows 10 or later, or Linux 6.7 or later with glibc 2.34, an x86-64-v2 or newer CPU, a GPU with Vulkan 1.3 and `VK_EXT_external_memory_host`, about 25 GiB free during setup (20 GiB after).
+
+XC2-Setup on Windows and Linux builds for x86-64-v3 when the CPU and operating system support it.
+Older CPUs that meet x86-64-v2, including the Intel Core i7-3770K, can run the v2 build without AVX2.
+If you move a v3 build to a PC that needs v2, preserve the modification time of `romfs/romfs.bin` when copying.
+Run XC2-Setup on the destination PC and select the copied install folder. If the timestamp changed, setup
+needs the original game files to extract the data again.
 
 1. Download `XC2-Setup-<version>-windows.zip` from [Releases](../../releases/latest) and unpack it.
 2. Start `XC2-Setup.exe`. If SmartScreen warns about an unsigned app, choose *More info*, then *Run anyway*.

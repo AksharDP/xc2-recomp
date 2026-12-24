@@ -12,6 +12,7 @@
 // buffers are pooled by size and returned at the batch's retirement (runtime/vk_memory.c vk_defer_astc_scratch).
 #include <stddef.h>
 #include <stdio.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -96,6 +97,7 @@ static struct {
     VkDevice dev;                 // the device the objects below belong to (probes recreate it)
     int mode;                     // VK_ASTC_*; -1 before the first vk_astc_mode with a device
     int failed;                   // pipeline creation failed on dev: gpu falls back to cpu
+    int band;
     VkDescriptorSetLayout dsl;
     VkPipelineLayout layout;
     VkPipeline pipe;
@@ -149,7 +151,8 @@ static int astc_scratch_get(VkDeviceSize need, VkBuffer *buf, VmaAllocation *all
 void vk_astc_scratch_return(VkBuffer buf, VmaAllocation alloc, VkDeviceSize size) {
     VkCtx *c = vk_ctx();
     plat_mutex_lock(&g_lock);
-    if (!astc_pool_dead && astc_npooled < ASTC_SCRATCH_KEEP && astc_pooled_bytes + size <= ASTC_SCRATCH_KEEP_BYTES) {
+    uint64_t limit = G.band ? 2 * VK_COMPACT_BLOCK_BYTES : ASTC_SCRATCH_KEEP_BYTES;
+    if (!astc_pool_dead && astc_npooled < ASTC_SCRATCH_KEEP && size <= limit - astc_pooled_bytes) {
         AstcScratch *s = calloc(1, sizeof *s);
         if (s) {
             *s = (AstcScratch){astc_pooled, buf, alloc, size};
@@ -308,6 +311,8 @@ static void reset_for(VkCtx *c) {
     if (G.dev == c->device) return;
     memset(&G.dsl, 0, sizeof G - offsetof(__typeof__(G), dsl));   // the old device's objects went with it
     G.dev = c->device;
+    G.band = cfg_bool("XC2_ASTC_BAND");
+    astc_pool_dead = 0;
     G.failed = 0;
     G.mode = -1;
 }
@@ -420,26 +425,78 @@ static VkDeviceSize region_in(const VkAstcRegion *r, uint32_t bw, uint32_t bh) {
     return (VkDeviceSize)((r->w + bw - 1) / bw) * ((r->h + bh - 1) / bh) * r->slices * 16;
 }
 
-int vk_astc_record(VkCommandBuffer cb, VkBuffer src, VkDeviceSize src_size, const VkAstcRegion *rg, int n, uint32_t bw,
-                   uint32_t bh, int srgb, VkImage img, VkImageAspectFlags aspect, VkBuffer readback) {
+// The two descriptor ranges use independent maxima across chunks. Bound each
+// separately so the largest input and largest output together still fit.
+#define BAND_IN (VK_COMPACT_BLOCK_BYTES / 4)
+#define BAND_OUT (VK_COMPACT_BLOCK_BYTES - BAND_IN)
+
+static int chunk_full(int band, VkDeviceSize in, VkDeviceSize out) {
+    return band ? in > BAND_IN || out > BAND_OUT : out > CHUNK_OUT;
+}
+
+// Count first, then emit only if the upload needs splitting. Keep block order
+// identical for the compressed source, image copies and optional CPU readback.
+static uint64_t bands(const VkAstcRegion *r, uint32_t bw, uint32_t bh, VkAstcRegion *dst) {
+    if (!chunk_full(1, region_in(r, bw, bh), region_out(r))) {
+        if (dst) *dst = *r;
+        return 1;
+    }
+    VkAstcRegion one = *r;
+    one.slices = 1;
+    VkDeviceSize bytes = region_in(&one, bw, bh), output = region_out(&one);
+    uint64_t per = BAND_IN / bytes;
+    if (per > BAND_OUT / output) per = BAND_OUT / output;
+    if (per) {
+        if (!dst) return (r->slices + per - 1) / per;
+        for (uint32_t z = 0; z < r->slices; ) {
+            *dst = *r;
+            dst->src += z * bytes;
+            dst->offset.z += (int32_t)z;
+            dst->slices = r->slices - z < per ? r->slices - z : (uint32_t)per;
+            z += dst->slices;
+            ++dst;
+        }
+        return (r->slices + per - 1) / per;
+    }
+    // Even one slice is too large. Only the last band may end inside a block row.
+    one.h = bh;
+    VkDeviceSize stride = region_in(&one, bw, bh);
+    uint64_t rows = BAND_IN / stride;
+    if (rows > BAND_OUT / region_out(&one)) rows = BAND_OUT / region_out(&one);
+    if (!rows) return 0;
+    uint32_t height = (uint32_t)rows * bh;
+    uint64_t count = (1 + (r->h - 1) / height) * (uint64_t)r->slices;
+    if (dst) {
+        for (uint32_t z = 0; z < r->slices; ++z)
+            for (uint32_t y = 0; y < r->h; ) {
+                *dst = one;
+                dst->src += z * bytes + (y / bh) * stride;
+                dst->offset.z += (int32_t)z;
+                dst->offset.y += (int32_t)y;
+                dst->h = r->h - y < height ? r->h - y : height;
+                y += dst->h;
+                ++dst;
+            }
+    }
+    return count;
+}
+
+static int record_regions(VkCommandBuffer cb, VkBuffer src, VkDeviceSize src_size, const VkAstcRegion *rg, int n, uint32_t bw,
+                          uint32_t bh, int srgb, VkImage img, VkImageAspectFlags aspect, VkBuffer readback, int band,
+                          VkPipeline pipe) {
     static volatile int32_t n_fail;
     VkCtx *c = vk_ctx();
-    if (!c || !vk_astc_gpu() || bw < 4 || bh < 4 || bw > 12 || bh > 12) return 0;
-    plat_mutex_lock_shared(&g_lock);
-    VkPipeline pipe = G.dev == c->device ? G.pipe : VK_NULL_HANDLE;
-    plat_mutex_unlock_shared(&g_lock);
-    if (!pipe) return 0;
     // chunks of consecutive regions; scratch = the largest chunk's blocks, then its texels
     VkDeviceSize out_total = 0, cap_in = 0, cap_out = 0, ci = 0, co = 0;
     for (int i = 0; i < n; i++) {
         VkDeviceSize o = region_out(&rg[i]), b = region_in(&rg[i], bw, bh);
-        if (rg[i].src + b > src_size) {   // a region past the declared source range must not be read from
+        if (rg[i].src > src_size || b > src_size - rg[i].src) {
             if (plat_inc32(&n_fail) <= 16)
                 rt_log("vk: ASTC region %d at %#llx+%llu is past the %#llx-byte source: texture left undecoded", i,
                        (unsigned long long)rg[i].src, (unsigned long long)b, (unsigned long long)src_size);
             return 0;
         }
-        if (co && co + o > CHUNK_OUT) ci = co = 0;
+        if (chunk_full(band, ci + b, co + o)) ci = co = 0;
         ci += b, co += o, out_total += o;
         if (ci > cap_in) cap_in = ci;
         if (co > cap_out) cap_out = co;
@@ -508,9 +565,11 @@ int vk_astc_record(VkCommandBuffer cb, VkBuffer src, VkDeviceSize src_size, cons
     for (int i0 = 0; i0 < n; chunks++) {
         int i1 = i0;
         VkDeviceSize in = 0, out = 0;
-        for (; i1 < n && (i1 == i0 || out + region_out(&rg[i1]) <= CHUNK_OUT); i1++) {
-            bcp[i1 - i0] = (VkBufferCopy){rg[i1].src, in, region_in(&rg[i1], bw, bh)};
-            in += region_in(&rg[i1], bw, bh), out += region_out(&rg[i1]);
+        for (; i1 < n; i1++) {
+            VkDeviceSize b = region_in(&rg[i1], bw, bh), o = region_out(&rg[i1]);
+            if (i1 > i0 && chunk_full(band, in + b, out + o)) break;
+            bcp[i1 - i0] = (VkBufferCopy){rg[i1].src, in, b};
+            in += b, out += o;
         }
         vk_crumb(cb, VK_CRUMB_ASTC, ++n_chunks);
         if (chunks)   // the previous chunk's dispatches and image copy are done with the scratch
@@ -575,6 +634,42 @@ int vk_astc_record(VkCommandBuffer cb, VkBuffer src, VkDeviceSize src_size, cons
     n_dispatch += (uint64_t)n;
     vk_defer_astc_scratch(sb, sa, have);   // the pool accounts the buffer it actually retained
     return 1;
+}
+
+int vk_astc_record(VkCommandBuffer cb, VkBuffer src, VkDeviceSize src_size, const VkAstcRegion *rg, int n, uint32_t bw,
+                   uint32_t bh, int srgb, VkImage img, VkImageAspectFlags aspect, VkBuffer readback) {
+    VkCtx *c = vk_ctx();
+    if (!c || !vk_astc_gpu() || bw < 4 || bh < 4 || bw > 12 || bh > 12) return 0;
+    plat_mutex_lock_shared(&g_lock);
+    VkPipeline pipe = G.dev == c->device ? G.pipe : VK_NULL_HANDLE;
+    int band = G.band;
+    plat_mutex_unlock_shared(&g_lock);
+    if (!pipe) return 0;
+    VkAstcRegion *split = NULL;
+    if (band) {
+        int total = 0;
+        for (int i = 0; i < n; ++i) {
+            const VkAstcRegion *r = &rg[i];
+            if (!r->w || !r->h || !r->slices || r->w > INT32_MAX || r->h > INT32_MAX || r->slices > INT32_MAX ||
+                r->offset.y > INT32_MAX - (int32_t)r->h || r->offset.z > INT32_MAX - (int32_t)r->slices ||
+                r->src > src_size || (VkDeviceSize)r->w * r->h * 4 > UINT64_MAX / r->slices ||
+                region_in(r, bw, bh) > src_size - r->src) return 0;
+            uint64_t count = bands(r, bw, bh, NULL);
+            if (!count || count > (uint64_t)(INT_MAX / 2 - total)) return 0;
+            total += (int)count;
+        }
+        if (total > n) {
+            split = malloc((size_t)total * sizeof *split);
+            if (!split) return 0;
+            int k = 0;
+            for (int i = 0; i < n; ++i) k += (int)bands(&rg[i], bw, bh, split + k);
+            rg = split;
+            n = total;
+        }
+    }
+    int ok = record_regions(cb, src, src_size, rg, n, bw, bh, srgb, img, aspect, readback, band, pipe);
+    free(split);
+    return ok;
 }
 
 void vk_astc_release(void) {

@@ -8,9 +8,12 @@
 // own SetAudioOutBufferInfo; AudioOutParameter {int32 sample rate, uint16 channel count, uint16 0xCAFE}, 0 meaning the
 // default. The AudioOut object itself is only a key here.
 #include <SDL3/SDL.h>
+#include <math.h>
 #include <stdint.h>
 #include <string.h>
 
+#include "audio_output.h"
+#include "cfg.h"
 #include "host.h"
 #include "platform/platform.h"
 
@@ -24,8 +27,14 @@ typedef struct { uint64_t buf, end; } Queued;   // end: total bytes appended onc
 typedef struct {
     uint64_t guest, event;   // event: the SystemEvent of the overloads that take one, signalled on release; 0 if none
     uint32_t channels, state;
-    float volume;
+    float volume, applied_gain;
     SDL_AudioStream *stream;
+    SDL_AudioDeviceID device, selected;   // logical handle, physical ID (0 follows default)
+    const char *wanted;
+    unsigned version;
+    SDL_Thread *worker;
+    SDL_Semaphore *wake;
+    int closing, unbound;
     uint64_t appended, consumed_at_stop, start_ns;   // byte counts; start_ns: the device-less clock
     Queued q[QUEUE_MAX];
     int nq;
@@ -62,13 +71,102 @@ static uint64_t consumed(const Out *o) {
 // GetReleasedAudioOutBuffer, keeps its virtual core, and the threads bound to that core stop (XCX after New Game).
 // A busy `lock` skips this pull; the next one, a few milliseconds later, signals the release.
 static void SDLCALL device_pull(void *user, SDL_AudioStream *s, int additional, int total) {
-    (void)s, (void)additional, (void)total;
+    (void)additional, (void)total;
     Out *o = user;
     uint64_t ev = 0;
     if (!plat_mutex_trylock_shared(&lock)) return;
-    if (o->guest && o->event && o->nq && consumed(o) >= o->q[0].end) ev = o->event;
+    if (s == o->stream && o->guest && o->event && o->nq && consumed(o) >= o->q[0].end) ev = o->event;
     plat_mutex_unlock_shared(&lock);
     if (ev) kern_signal_system_event(ev);
+}
+
+// A stream made by SDL_OpenAudioDeviceStream cannot be rebound. Keep the PCM
+// queue on a standalone stream and change only the logical device underneath.
+static SDL_AudioDeviceID pcm_device(const SDL_AudioSpec *spec, const char *wanted,
+                                    SDL_AudioDeviceID current, SDL_AudioDeviceID *selected) {
+    *selected = 0;
+    if (strcmp(wanted, "default")) {
+        int n = 0;
+        SDL_AudioDeviceID *ids = SDL_GetAudioPlaybackDevices(&n);
+        // Preserve a working endpoint when several devices share its name.
+        for (int i = 0; ids && current && i < n; ++i) {
+            if (ids[i] != current) continue;
+            const char *name = SDL_GetAudioDeviceName(ids[i]);
+            if (name && !strcmp(name, wanted)) {
+                SDL_free(ids);
+                return 0;
+            }
+        }
+        for (int i = 0; ids && i < n; ++i) {
+            const char *name = SDL_GetAudioDeviceName(ids[i]);
+            if (!name || strcmp(name, wanted)) continue;
+            SDL_AudioDeviceID device = SDL_OpenAudioDevice(ids[i], spec);
+            if (device) {
+                *selected = ids[i];
+                SDL_free(ids);
+                return device;
+            }
+        }
+        SDL_free(ids);
+    }
+    // 0 means already using the default. Initial opens pass a nonzero sentinel.
+    return current ? SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, spec) : 0;
+}
+
+// Under lock. The caller closes whichever device is no longer needed after
+// dropping the lock. On failure restore the old binding and its pause state.
+static SDL_AudioDeviceID pcm_move(Out *o, SDL_AudioDeviceID next, SDL_AudioDeviceID selected) {
+    if (o->state == STATE_STOPPED && !SDL_PauseAudioDevice(next)) return next;
+    SDL_UnbindAudioStream(o->stream);
+    if (!SDL_BindAudioStream(next, o->stream)) {
+        o->unbound = !SDL_BindAudioStream(o->device, o->stream);
+        if (o->unbound) rt_log("audout: retrying audio device binding (%s)", SDL_GetError());
+        return next;
+    }
+    SDL_AudioDeviceID old = o->device;
+    o->unbound = 0;
+    o->device = next;
+    o->selected = selected;
+    return old;
+}
+
+static int SDLCALL pcm_worker(void *arg) {
+    Out *o = arg;
+    SDL_AudioSpec spec = {SDL_AUDIO_S16LE, o->channels, RATE};
+    int delay = 1000;
+    for (;;) {
+        SDL_WaitSemaphoreTimeout(o->wake, delay);
+        while (SDL_TryWaitSemaphore(o->wake)) {}
+        plat_mutex_lock(&lock);
+        if (o->closing) {
+            plat_mutex_unlock(&lock);
+            return 0;
+        }
+        const char *wanted = o->wanted;
+        SDL_AudioDeviceID current = o->unbound ? SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK : o->selected;
+        plat_mutex_unlock(&lock);
+        SDL_AudioDeviceID selected;
+        SDL_AudioDeviceID next = pcm_device(&spec, wanted, current, &selected);
+        if (next) {
+            plat_mutex_lock(&lock);
+            if (!o->closing && o->wanted == wanted) next = pcm_move(o, next, selected);
+            plat_mutex_unlock(&lock);
+            SDL_CloseAudioDevice(next);
+        }
+        delay = current || strcmp(wanted, "default") ? 1000 : -1;
+    }
+}
+
+// Called with lock held. Default-only playback needs no worker.
+static void pcm_watch(Out *o) {
+    if (o->worker) return;
+    o->wake = SDL_CreateSemaphore(0);
+    if (o->wake) o->worker = SDL_CreateThread(pcm_worker, "PCM output", o);
+    if (!o->worker) {
+        rt_log("audout: live switching unavailable (%s)", SDL_GetError());
+        if (o->wake) SDL_DestroySemaphore(o->wake);
+        o->wake = NULL;
+    }
 }
 
 static uint32_t open_out(Cpu *c, uint64_t guest, uint64_t event, const uint8_t *param) {
@@ -81,18 +179,34 @@ static uint32_t open_out(Cpu *c, uint64_t guest, uint64_t event, const uint8_t *
     if (event) kern_bind_system_event(c, event, 1);
     plat_mutex_lock(&lock);
     Out *o = find(guest);
-    if (!o) o = find(0);
-    if (!o) rt_fatal("audout: more than %d AudioOuts open", OUT_MAX);
-    if (sdl_ready < 0) sdl_ready = SDL_InitSubSystem(SDL_INIT_AUDIO) ? 1 : 0;
-    *o = (Out){.guest = guest, .event = event, .channels = channels, .state = STATE_STOPPED, .volume = 1.0f};
-    if (sdl_ready) {
-        SDL_AudioSpec spec = {SDL_AUDIO_S16LE, channels, RATE};
-        o->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
-        if (o->stream) SDL_SetAudioStreamGetCallback(o->stream, device_pull, o);
+    // Never overwrite a stream while its worker owns this slot.
+    if (o) {
+        plat_mutex_unlock(&lock);
+        return 0;
     }
+    o = find(0);
+    if (!o) rt_fatal("audout: more than %d AudioOuts open", OUT_MAX);
+    const char *mode = cfg_get("XC2_AUDIO");
+    int enabled = !(mode && !strcmp(mode, "none")) && !cfg_get("XC2_AUDIO_OFF");
+    if (enabled && sdl_ready < 0) sdl_ready = SDL_InitSubSystem(SDL_INIT_AUDIO) ? 1 : 0;
+    *o = (Out){.guest = guest, .event = event, .channels = channels, .state = STATE_STOPPED, .volume = 1.0f, .applied_gain = 1.0f};
+    if (enabled && sdl_ready == 1) {
+        SDL_AudioSpec spec = {SDL_AUDIO_S16LE, channels, RATE};
+        o->version = cfg_version();
+        o->wanted = cfg_value("XC2_AUDIO_DEVICE");
+        o->device = pcm_device(&spec, o->wanted, SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &o->selected);
+        if (o->device && SDL_PauseAudioDevice(o->device)) o->stream = SDL_CreateAudioStream(&spec, &spec);
+        if (!o->stream || !SDL_SetAudioStreamGetCallback(o->stream, device_pull, o) ||
+            !SDL_BindAudioStream(o->device, o->stream)) {
+            if (o->stream) SDL_DestroyAudioStream(o->stream);
+            if (o->device) SDL_CloseAudioDevice(o->device);
+            o->device = 0;
+            o->stream = NULL;
+        } else if (strcmp(o->wanted, "default")) pcm_watch(o);
+    }
+    const char *route = !o->stream ? "without a device (timed)" : o->selected ? "on selected device" : "on default device";
     plat_mutex_unlock(&lock);
-    rt_log("audout: opened %#llx, %u channels at %d Hz, %s", (unsigned long long)guest, channels, RATE,
-           o->stream ? "on the default device" : "without a device (timed)");
+    rt_log("audout: opened %#llx, %u channels at %d Hz, %s", (unsigned long long)guest, channels, RATE, route);
     return 0;
 }
 
@@ -100,7 +214,7 @@ static uint32_t open_out(Cpu *c, uint64_t guest, uint64_t event, const uint8_t *
 static void ov_open_default(Cpu *c) { ret_x(c, open_out(c, arg_x(c, 0), 0, arg_p(c, 1))); }
 // Result OpenDefaultAudioOut(AudioOut *, os::SystemEvent *, const AudioOutParameter &)
 static void ov_open_default_event(Cpu *c) { ret_x(c, open_out(c, arg_x(c, 0), arg_x(c, 1), arg_p(c, 2))); }
-// Result OpenAudioOut(AudioOut *, const char *name, const AudioOutParameter &): every name is the default device
+// Result OpenAudioOut(AudioOut *, const char *name, const AudioOutParameter &): the name is ignored, XC2_AUDIO_DEVICE picks the output
 static void ov_open_named(Cpu *c) { ret_x(c, open_out(c, arg_x(c, 0), 0, arg_p(c, 2))); }
 // Result OpenAudioOut(AudioOut *, os::SystemEvent *, const char *name, const AudioOutParameter &)
 static void ov_open_named_event(Cpu *c) { ret_x(c, open_out(c, arg_x(c, 0), arg_x(c, 1), arg_p(c, 3))); }
@@ -115,10 +229,24 @@ static Out *need(Cpu *c, const char *fn) {
 static void ov_close(Cpu *c) {
     plat_mutex_lock(&lock);
     Out *o = need(c, "CloseAudioOut");
+    if (o->closing) {
+        plat_mutex_unlock(&lock);
+        return;
+    }
+    o->closing = 1;
+    if (o->worker) {
+        SDL_SignalSemaphore(o->wake);
+        plat_mutex_unlock(&lock);
+        SDL_WaitThread(o->worker, NULL);
+        plat_mutex_lock(&lock);
+        SDL_DestroySemaphore(o->wake);
+    }
+    SDL_AudioDeviceID device = o->device;
     SDL_AudioStream *s = o->stream;
     memset(o, 0, sizeof *o);
     plat_mutex_unlock(&lock);
     if (s) SDL_DestroyAudioStream(s);
+    if (device) SDL_CloseAudioDevice(device);
 }
 
 // Result StartAudioOut(AudioOut *)
@@ -146,6 +274,15 @@ static void ov_stop(Cpu *c) {
     plat_mutex_unlock(&lock);
 }
 
+// Keep the guest volume independent of host settings. Restore unity too:
+// SDL retains the previous gain on the stream until it is explicitly changed.
+static void update_gain(Out *o) {
+    if (!o->stream) return;
+    float gain = o->volume * audio_output_gain();
+    if (!isfinite(gain) || gain < 0) gain = 0;
+    if (gain != o->applied_gain && SDL_SetAudioStreamGain(o->stream, gain)) o->applied_gain = gain;
+}
+
 // bool AppendAudioOutBuffer(AudioOut *, AudioOutBuffer *)
 static void ov_append(Cpu *c) {
     uint64_t buf = arg_x(c, 1);
@@ -158,7 +295,17 @@ static void ov_append(Cpu *c) {
     if (ok) {
         size -= size % frame_bytes(o);
         if (o->stream && size) {
-            if (o->volume != 1.0f) SDL_SetAudioStreamGain(o->stream, o->volume);
+            unsigned version = cfg_version();
+            if (o->wanted && o->version != version && !o->closing) {
+                o->version = version;
+                const char *wanted = cfg_value("XC2_AUDIO_DEVICE");
+                if (strcmp(o->wanted, wanted)) {
+                    o->wanted = wanted;
+                    pcm_watch(o);
+                    if (o->worker) SDL_SignalSemaphore(o->wake);
+                }
+            }
+            update_gain(o);
             SDL_PutAudioStreamData(o->stream, data, (int)size);
         }
         o->appended += size;
@@ -238,11 +385,13 @@ static void ov_get_volume(Cpu *c) {
 }
 static void ov_set_volume(Cpu *c) {
     plat_mutex_lock(&lock);
-    need(c, "SetAudioOutVolume")->volume = arg_s(c, 0);
+    Out *o = need(c, "SetAudioOutVolume");
+    o->volume = arg_s(c, 0);
+    update_gain(o);
     plat_mutex_unlock(&lock);
 }
 
-// ---- the output device as the game sees it: one stereo TV output that never changes
+// ---- the output device as the game sees it: one TV output with a fixed speaker layout
 #define DEVICE_NAME "AudioTvOutput"
 // Result GetActiveAudioDeviceName(AudioDeviceName *out): 256 bytes
 static void ov_device_name(Cpu *c) {
@@ -250,7 +399,7 @@ static void ov_device_name(Cpu *c) {
     if (out) memset(out, 0, 256), memcpy(out, DEVICE_NAME, sizeof DEVICE_NAME);
     ret_x(c, 0);
 }
-static void ov_device_channels(Cpu *c) { ret_x(c, 2); }
+static void ov_device_channels(Cpu *c) { ret_x(c, audio_output_channels()); }
 // Result AcquireAudioDeviceNotificationForOutput(os::SystemEvent *): an event that never fires
 static void ov_device_notification(Cpu *c) {
     kern_bind_system_event(c, arg_x(c, 0), 1);

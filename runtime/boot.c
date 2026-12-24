@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "audio_output.h"
 #include "cfg.h"
 #include "cheats.h"
 #include "dbgcon.h"
@@ -153,11 +154,7 @@ void rt_write_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h)
     free(png);
 }
 
-static void save_shot(const tex_t *t, const char *path) {
-    int fmt = t->d.format;
-    int bgra = fmt == NVN_FORMAT_BGRA8 || fmt == NVN_FORMAT_BGRA8_SRGB;
-    if (!bgra && fmt != NVN_FORMAT_RGBA8 && fmt != NVN_FORMAT_RGBA8_SRGB)
-        rt_fatal("boot: --shot supports 8-bit RGBA and BGRA targets, the presented texture has NVN format %#x", fmt);
+static uint8_t *shot_pixels(const tex_t *t) {
     uint32_t w = t->d.width, h = t->d.height;
     uint8_t *px = malloc(4ull * w * h);
     if (!px) rt_fatal("boot: out of memory for the shot");
@@ -166,15 +163,33 @@ static void save_shot(const tex_t *t, const char *path) {
     NVNcopyRegion r = {.width = (int)w, .height = (int)h, .depth = 1};
     if (gfx_replay_async()) gfx_backend()->finish();   // the presented frame may still be queued for the replay
     gfx_backend()->read_texels(t, &view, &r, px, 4ull * w, 4ull * w * h);
-    if (bgra)
+    return px;
+}
+
+// Convert in place. Series shots are opaque, while --shot preserves the target's alpha.
+static void full_shot(const tex_t *t, const char *path, int bgra, int opaque) {
+    uint32_t w = t->d.width, h = t->d.height;
+    uint8_t *px = shot_pixels(t);
+    if (bgra || opaque) {
         for (uint64_t i = 0; i < 4ull * w * h; i += 4) {
+            if (opaque) px[i + 3] = 255;
+            if (!bgra) continue;
             uint8_t x = px[i];
             px[i] = px[i + 2];
             px[i + 2] = x;
         }
+    }
     rt_write_png(path, px, w, h);
     free(px);
-    rt_logf("boot: shot %s (%ux%u)\n", path, w, h);
+}
+
+static void save_shot(const tex_t *t, const char *path) {
+    int fmt = t->d.format;
+    int bgra = fmt == NVN_FORMAT_BGRA8 || fmt == NVN_FORMAT_BGRA8_SRGB;
+    if (!bgra && fmt != NVN_FORMAT_RGBA8 && fmt != NVN_FORMAT_RGBA8_SRGB)
+        rt_fatal("boot: --shot supports 8-bit RGBA and BGRA targets, the presented texture has NVN format %#x", fmt);
+    full_shot(t, path, bgra, 0);
+    rt_logf("boot: shot %s (%ux%u)\n", path, (unsigned)t->d.width, (unsigned)t->d.height);
 }
 
 // XC2_SHOTS=lo-hi:step [XC2_SHOTS_DIR=dir]: every step-th present in [lo, hi] saved as <dir>/f<n>.png (n the
@@ -190,7 +205,9 @@ static void series_shot(const tex_t *t, uint64_t n) {
         full = cfg_get("XC2_SHOTS_FULL") != NULL;
         const char *e = cfg_get("XC2_SHOTS");
         double wl, wh, ws;
-        if (e && e[0] == 'w' && sscanf(e + 1, "%lf-%lf:%lf", &wl, &wh, &ws) == 3 && ws > 0)   // world-clock seconds
+        // The clock is signed microseconds. Reject unordered or unrepresentable times and steps that truncate to zero.
+        if (e && e[0] == 'w' && sscanf(e + 1, "%lf-%lf:%lf", &wl, &wh, &ws) == 3 &&
+            wl >= 0 && wh >= wl && wh * 1e6 < 0x1p63 && ws * 1e6 >= 1 && ws * 1e6 < 0x1p63)
             world = 1, lo = (unsigned long long)(wl * 1e6), hi = (unsigned long long)(wh * 1e6),
             step = (unsigned long long)(ws * 1e6), next = lo;
         else if (!e || sscanf(e, "%llu-%llu:%llu", &lo, &hi, &step) != 3 || !step) hi = 0;
@@ -201,21 +218,23 @@ static void series_shot(const tex_t *t, uint64_t n) {
     if (world) {   // the first present at or after each step of the world clock
         int64_t w = frame_step_world_us();
         if (w < 0 || (unsigned long long)w < next || next > hi) return;
-        while (next <= (unsigned long long)w) next += step;
-    } else if (n < lo || n > hi || (n - lo) % step) {
+        // Advance to the next grid point in one jump. Both w and step fit in signed 64 bits, so this sum fits unsigned.
+        next = (unsigned long long)w + (step - ((unsigned long long)w - next) % step);
+    } else if (!step || n < lo || n > hi || (n - lo) % step) {
         return;
     }
     int fmt = t->d.format;
     int bgra = fmt == NVN_FORMAT_BGRA8 || fmt == NVN_FORMAT_BGRA8_SRGB;
     if (!bgra && fmt != NVN_FORMAT_RGBA8 && fmt != NVN_FORMAT_RGBA8_SRGB) return;
-    uint32_t w = t->d.width, h = t->d.height, ow = full ? w : 480, oh = full ? h : 270;
-    uint8_t *px = malloc(4ull * w * h), *out = malloc(4ull * ow * oh);
-    if (!px || !out) rt_fatal("boot: out of memory for a XC2_SHOTS frame");
-    view_t view;
-    memset(&view, 0, sizeof view);
-    NVNcopyRegion r = {.width = (int)w, .height = (int)h, .depth = 1};
-    if (gfx_replay_async()) gfx_backend()->finish();   // the presented frame may still be queued for the replay
-    gfx_backend()->read_texels(t, &view, &r, px, 4ull * w, 4ull * w * h);
+    char path[PLAT_PATH_MAX];
+    snprintf(path, sizeof path, "%s/f%05llu.png", dir, (unsigned long long)n);
+    if (full) {
+        full_shot(t, path, bgra, 1);
+        return;
+    }
+    uint32_t w = t->d.width, h = t->d.height, ow = 480, oh = 270;
+    uint8_t *px = shot_pixels(t), *out = malloc(4ull * ow * oh);
+    if (!out) rt_fatal("boot: out of memory for a XC2_SHOTS frame");
     for (uint32_t y = 0; y < oh; y++)
         for (uint32_t x = 0; x < ow; x++) {
             uint32_t x0 = x * w / ow, x1 = (x + 1) * w / ow, y0 = y * h / oh, y1 = (y + 1) * h / oh;
@@ -229,8 +248,6 @@ static void series_shot(const tex_t *t, uint64_t n) {
             for (int c = 0; c < 4; c++) o[c] = (uint8_t)(sum[bgra && c != 3 ? 2 - c : c] / k);
             o[3] = 255;
         }
-    char path[PLAT_PATH_MAX];
-    snprintf(path, sizeof path, "%s/f%05llu.png", dir, (unsigned long long)n);
     rt_write_png(path, out, ow, oh);
     free(out);
     free(px);
@@ -298,7 +315,8 @@ void rt_frame_presented(const tex_t *t, uint64_t n) {
     if (w < 0 || (double)w < cfg->seconds * 1e6) return;
     if (cfg->shot) save_shot(t, cfg->shot);
     GfxStats g = gfx_stats();
-    rt_logf("boot: frames %llu presented (nvn calls %llu, distinct %llu, unimplemented %llu, validation errors %llu, "
+    rt_logf("boot: window presents accepted so far %llu\n", (unsigned long long)gfx_window_accepted_presents());
+    rt_logf("boot: frames %llu presented by guest (nvn calls %llu, distinct %llu, unimplemented %llu, validation errors %llu, "
            "shader failures %llu, draws skipped %llu, culled %llu)\n", (unsigned long long)g.frames,
            (unsigned long long)g.nvn_calls, (unsigned long long)g.nvn_distinct, (unsigned long long)g.unimplemented,
            (unsigned long long)g.validation_errors, (unsigned long long)g.shader_failures,
@@ -341,6 +359,7 @@ static void prewarm_main(void *arg) {
 
 void rt_boot(void) {
     check_npdm();
+    audio_select_speakers();
     modcode_prepare();   // before anything reads the mods' files
     if (!rt_config()->shot) vk_pipeline_async_enable();   // a --shot image must not depend on build timing
     // Shaders and pipelines recorded in earlier runs are made ready while the modules load; the guest waits for them.

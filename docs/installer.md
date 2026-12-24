@@ -45,7 +45,7 @@ Nintendo published XC2 under two titles (`tools/xc2_titles.py`):
 | Release | Base | Update | Add-on content | Expected hashes | Build name |
 |---|---|---|---|---|---|
 | The Americas and Europe | 0100E95004038000 | 0100E95004038800 | 0100E9500403900N, ...9063 | `expected-xc2-<version>.json` | v301 |
-| Japan | 0100F3400332C000 | 0100F3400332C800 | 0100F3400332D00N | `expected-xc2-jp-<version>.json` | v300jp |
+| Japan | 0100F3400332C000 | 0100F3400332C800 | 0100F3400332D00N | `expected-xc2-jp-<version>.json` | v301jp (3.0.1), v300jp (3.0.0) |
 
 A European dump is the American title: the same base game, update and add-ons, checked against the same hashes. The
 Japanese release has its own packages and hashes. The check takes the release from the base game's title id, then wants the
@@ -57,8 +57,8 @@ name (`installer/layout.py` `Layout.versions`), so its numbering may differ from
 Each release installs into its own folder, so both can sit side by side: `xc2-install.json` records the release
 (`region`), the build bakes its title id into `xc2.exe` (`rt_title_id` in `modules.c`: the save data and program id
 the game sees, and the title id folders `runtime/mods.c` looks in), and the code patch table is the release's
-(`Region.patch_table` in `tools/xc2_titles.py`: Japan's 3.0.0 has the code and data of 3.0.1 and shares
-`recomp/patches-v301.txt`; an update without a table runs at the console's 30 fps and 1280x720, since the
+(`Region.patch_table` in `tools/xc2_titles.py`: Japan's 3.0.0 and 3.0.1 have the code and data of the Western 3.0.1
+and both share `recomp/patches-v301.txt`; an update without a table runs at the console's 30 fps and 1280x720, since the
 runtime's frame rate and resolution code reads `main`'s data only with those patch sets). A mod's title id folders are
 the installed release's, so a mod that holds folders of both works on either. `tools/cheats.py` and
 `tools/exefs_patches.py` take the release from the program id in `main.npdm`.
@@ -160,8 +160,8 @@ functions to it.
    `build-cache/work` in the install folder; `.setup-temp` on Linux). A code patch table
    `recomp/patches-v301.txt` is passed when it exists (XC2's frame rate and game resolution). `patches-upd.txt` and the `v121`/`v143`
    tables are XCX's and never used.
-6. **Compile** the generated C, `modules.c`, `romfs.c`, `patches.c` and `ov_zstd.c` (they bake the per-install layout
-   and RomFS hashes) and link them with the prebuilt runtime library into `xc2.exe` (`build_game.py --runtime-lib`).
+6. **Compile** the generated C, `modules.c`, `romfs.c`, `patches.c` and the other sources of `build_game.py` INSTALL_SIDE
+   (they bake the per-install layout and RomFS hashes) and link them with the prebuilt runtime library into `xc2.exe` (`build_game.py --runtime-lib`).
    Generated objects come from `build-cache/objects/` where they are current, and the new ones go into it
    (`build_game.py --object-cache`).
 7. **Prepare**: puts the shader translator beside `xc2.exe`. XC2 has no shader list to translate ahead of play yet, so
@@ -185,13 +185,14 @@ each add-on package goes into `aoc/<index>/`. A .nup with an NSP or XCI as the o
 That RomFS image is not Nintendo's layout, so its SHA-256 is not the one `tools/data` records. It is checked by its
 files instead: `romfs.files_sha256` in the expected file is the SHA-256 over the path, size and SHA-256 of every file,
 which the setup reads from the .nup's own table before writing and checks against every file as it writes it. A release
-whose expected file has no `files_sha256` refuses a .nup with a plain message. Neither release's is recorded yet, and
-they must be before the next release: `tools/make_release.py` stops while `recomplauncher.json` offers a .nup and
-either expected file lacks it. Someone with the game records it once per release from a verified merged RomFS:
+whose expected file has no `files_sha256` refuses a .nup with a plain message. Every expected file records it, and
+`tools/make_release.py` stops while `recomplauncher.json` offers a .nup and any expected update file lacks it. Someone
+with the game records it once per release from a verified merged RomFS:
 
 ```
 .venv-py314\Scripts\python tools\romfs_files_digest.py --romfs build\extracted\v301\romfs --write tools\data\expected-xc2-3.0.1.json
 .venv-py314\Scripts\python tools\romfs_files_digest.py --romfs build\extracted\v300jp\romfs --write tools\data\expected-xc2-jp-3.0.0.json
+.venv-py314\Scripts\python tools\romfs_files_digest.py --romfs build\extracted\v301jp\romfs --write tools\data\expected-xc2-jp-3.0.1.json
 ```
 
 ## Game languages
@@ -211,7 +212,7 @@ en-GB, fr, de, es and it) but has no folders for, the Americas and Europe releas
 | Release | Text folders | Languages offered |
 |---|---|---|
 | The Americas and Europe | base `fr gb ge it sp`, update 3.0.1 adds `kr` | en-US, en-GB, fr, fr-CA, de, it, es, es-419, ko |
-| Japan (base; the 3.0.0 update not checked) | `jp cn tw` | ja, zh-CN, zh-TW |
+| Japan | base `jp cn tw`, updates 3.0.0 and 3.0.1 add `kr` | ja, ko, zh-CN, zh-TW |
 
 No release has Dutch, Portuguese or Russian. The game's own code table has no zh-Hans, zh-Hant or pt-BR, so Chinese
 goes to it as zh-CN and zh-TW. The NACP's supported-language flags do not match the text (the 3.0.1 update lists ja
@@ -256,7 +257,9 @@ with that release's `--toolchain` and `--ninja`.
   done/total/unit), `space` (bytes needed and free on the install disk and the temp disk), `warning`, `error`, `end` (`installer/events.py`). Messages are ids with parameters;
   `installer/text/en.json` holds their English text. The human-readable log goes to `<temp>/logs/`.
 - `--progress-lines` (`events.LauncherReporter`): stdout carries `progress <0 to 1> <text>` lines instead of JSON, the
-  format of RecompLauncher's setup step (`recomplauncher.json`, `prepare`), and an error is one line on stderr. A first
+  format of RecompLauncher's setup step (`recomplauncher.json`, `prepare`). Errors go to stderr. When one field
+  can be identified, stdout also carries `wrong-input <id> <text>`. Named add-on options (`--dlc1` through
+  `--dlc6` and `--torna`) preserve the field ID when optional inputs are omitted. A first
   install without `--lang` gets en-US, or ja on the Japanese release; an update keeps the existing configuration's
   language, using the recorded one only when the configuration is missing. `--dlc` may be repeated
   (`--dlc=FILE` once per add-on). In the AppImage, `AppRun -m installer ...` runs the module with the bundled Python
@@ -354,7 +357,7 @@ and later), then runs the setup without a window. A .nup that holds the update o
 their arguments are left out:
 
 ```
-python\python.exe -m installer --progress-lines --base=... --update=... --keys=... --dlc=... --dest=<release folder>\game
+python\python.exe -m installer --progress-lines --base=... --update=... --keys=... --dlc1=... --dest=<release folder>\game
 ```
 
 On Linux the same arguments go to the AppImage (`AppRun -m installer ...`). The game lands in `game/` next to the
@@ -362,6 +365,12 @@ setup, so an update of the release leaves it in place and the launcher runs the 
 `game/xc2.exe` (`game/xc2` on Linux), and the launcher's settings page edits `game/xc2.ini`. The setup window and the
 command line work as before. A new mod that changes the game's frame size makes the game start itself again once, so the launcher may
 show it as closed meanwhile.
+
+After setup, **Game text** writes `[language] lang`. Automatic uses the runtime locale. The launcher lists all
+releases together, so a choice missing from the installed files falls back to English when available or the first
+installed language. Restart the game after changing it. **Settings menu language** writes `menu_lang` separately.
+Its Automatic option follows the system display language. Neither setting selects a voice pack. Updates keep both
+choices and refresh the list of available text languages from the game files.
 
 ## Constraints
 

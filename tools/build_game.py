@@ -261,11 +261,11 @@ def vma_include():
 LLVM_LINK_LIBS = ['-lpsapi', '-lbcrypt', '-luser32', '-lgdi32', '-ldwmapi', '-lwinmm', '-lvulkan-1', '-lSDL3', '-lopus',
                   '-l:libvpx.a', '-l:libzstd.a', '-l:libc++.a', '-l:libc++abi.a', '-l:libunwind.a', '-l:libwinpthread.a']
 DEFAULT_DEPS = ROOT / 'toolchain' / 'deps-mingw'
-# Runtime sources compiled per install, not in the library: romfs.c includes romfs_config.h; patches.c, ov_zstd.c and
-# ov_inflate.c include the patches.h of the player's game version (its patch page is the page after that version's
-# main; the host functions of ov_zstd.c and ov_inflate.c sit on it); cpu_check.c takes the install's processor level
+# Runtime sources compiled per install, not in the library: romfs.c includes romfs_config.h; patches.c, ov_zstd.c,
+# ov_inflate.c and ov_batch.c include the patches.h of the player's game version (its patch page is the page after that
+# version's main; the host functions of the ov_ files sit on it); cpu_check.c takes the install's processor level
 # and checks that the library is of the same one.
-INSTALL_SIDE = {'romfs.c', 'patches.c', 'ov_zstd.c', 'ov_inflate.c', 'cpu_check.c'}
+INSTALL_SIDE = {'romfs.c', 'patches.c', 'ov_zstd.c', 'ov_inflate.c', 'ov_batch.c', 'cpu_check.c'}
 LIB_NAME = 'libxc2rt.a'   # --cpu v2: libxc2rt-v2.a (lib_name), so both levels' libraries can sit side by side
 
 
@@ -300,13 +300,13 @@ def runtime_archiver():
 
 # tools/data/expected-<display version>.json for each build version name.
 DISPLAY_VERSIONS = {'v0': '1.0.0', 'v112': '1.1.2', 'v121': '1.2.1', 'v143': '1.4.3', 'v301': '3.0.1',
-                    'v300jp': '3.0.0'}   # the Japanese release (tools/xc2_titles.py): expected-xc2-jp-3.0.0.json
+                    'v300jp': '3.0.0', 'v301jp': '3.0.1'}   # the Japanese release (tools/xc2_titles.py): expected-xc2-jp-<version>.json
 # rt_game_version is TotK's 121/143 discriminator (host.h RT_V143 switches 1.4.3-only offsets and ABI details on).
 # XCX 2.0.0 (upd) and XC2 3.0.1 keep 0: those branches must stay off for a different game.
 GAME_VERSIONS = {'v0': 100, 'v112': 112, 'v121': 121, 'v143': 143}
 # The game version the menu shows. A named game prints this instead of rt_game_version.
 GAME_NAMES = {**DISPLAY_VERSIONS, 'upd': '2.0.0', 'v301': 'Xenoblade Chronicles 2 3.0.1',
-              'v300jp': 'Xenoblade Chronicles 2 3.0.0 (Japan)'}
+              'v300jp': 'Xenoblade Chronicles 2 3.0.0 (Japan)', 'v301jp': 'Xenoblade Chronicles 2 3.0.1 (Japan)'}
 
 GiB = 1 << 30
 # Peak commit of one compile, 1.2.1 at -O1 (2026-10-20): 120-180 MiB per ~3 MiB chunk, 568 MiB for main_table.c

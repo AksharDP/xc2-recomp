@@ -29,6 +29,7 @@ from pathlib import Path
 
 from . import ini
 from . import layout as layouts
+from . import state as statefile
 from .layout import BASE, EXE, GAME_EXE, LEGACY_EXE, SUPPORTED, version_tag
 from .runner import InstallError, Step
 
@@ -96,6 +97,25 @@ def fingerprint(*parts):
             h.update(str(p).encode())
         h.update(b'\1')
     return h.hexdigest()
+
+
+def fingerprint_of_file(tag, name, digest):
+    """fingerprint(tag, path) of a file named name whose SHA-256 is digest, without the file."""
+    h = hashlib.sha256()
+    h.update(str(tag).encode() + b'\1')
+    h.update(name.encode() + b'\0' + bytes.fromhex(digest) + b'\1')
+    return h.hexdigest()
+
+
+# The SHA-256 of each tools/data expected file the releases up to 0.1.16 shipped, whose extract-1 keys installs
+# recorded (Extract.earlier_key).
+EXTRACT_1_FILES = {
+    'expected-xc2-3.0.1.json': ('6bcdb262067e45b33e441e5295e62f56e2dde16e39c62e0e0d7ddb591cae813f',    # to 0.1.15
+                                '8f8a336b9dc0ee2fc8885bab13da967556fd27a6522f6676c7240fda367a39d3'),   # 0.1.16
+    'expected-xc2-jp-3.0.0.json': ('b56dbae2202b0ebe216dfe0aaf032d07b5166d9aac4991d26f29d8e5bd95b56c',
+                                   '282eca7cbf724753fcb7c120065611d3c40647353bb82f1d8ef780ac474420e8'),
+    'expected-xc2-jp-3.0.1.json': ('cab659f22619b5bd49c0065ab3d2f011494ca85479f0bf892d0936d2ed748e17',),
+}
 
 
 def remove(path):
@@ -332,7 +352,7 @@ def nup_aoc(nups, region):
             other = xc2_titles.of_aoc(p.title)
             if other:
                 raise InstallError('check.dlc_other_region', path=str(n.path), dlc=other[0].name, game=region.name)
-            raise InstallError('check.dlc_not_game', path=f'{n.path} ({p.title})')
+            raise InstallError('check.dlc_not_game', path=str(n.path), title=p.title)
         found.append((n, p, index))
     # one package per index: the newest, and of equal versions the later .nup's (the update .nup), as the NSP path
     # extracts each index once
@@ -438,7 +458,7 @@ class Check(Step):
             raise InstallError('check.release_incomplete', paths=missing[:5])
         if dest.exists() and not dest.is_dir():
             raise InstallError('check.dest_not_folder', path=str(dest))
-        own = (ctx.temp, *ctx.temp.parents)   # a temp folder inside the install folder (installer/cli.py) is ours
+        own = (dest / statefile.LOCK_NAME, ctx.temp, *ctx.temp.parents)   # a temp folder inside the install folder (installer/cli.py) is ours
         if ctx.mode == 'install' and dest.is_dir() and any(p not in own for p in dest.iterdir()):
             raise InstallError('check.dest_not_empty', path=str(dest))
         # The language: the one asked for, else the recorded one as this release names it (an earlier install's nl,
@@ -694,9 +714,11 @@ class Check(Step):
         logs.mkdir(parents=True, exist_ok=True)
         region = game_region(ctx)
         versions = {v: expected_of(ctx, v) for v in known_versions(ctx)}
+        sources = {'base': o.base, 'update': o.update}
         if uses_nup(ctx):
             # the ExeFS of the base game and of the newest update, from the .nup as they are
             for name, (nup, package) in zip(('base', 'update'), nup_parts(nup_game(ctx))):
+                sources[name] = nup.path
                 remove(work / name)
                 nup_write_tree(ctx, nup, package.exefs, work / name / 'exefs', name)
         else:
@@ -712,13 +734,14 @@ class Check(Step):
                         from None
         problems = extract.exefs_problems(work / 'base' / 'exefs', expected_of(ctx, BASE))
         if problems:
-            raise InstallError('check.base_wrong_version', modules=', '.join(problems))
+            raise InstallError('check.base_wrong_version', modules=', '.join(problems), path=str(sources['base']))
         try:
             found = extract.identify_update(work / 'update' / 'exefs', versions)['version']
         except ValueError:
             found = 'unknown'
         if found not in versions:
-            raise InstallError('check.update_wrong_version', found=found, wanted=' / '.join(versions))
+            raise InstallError('check.update_wrong_version', found=found, wanted=' / '.join(versions),
+                               path=str(sources['update']))
         if uses_nup(ctx):
             # The RomFS a .nup gives is checked by its files (tools/xc2_nup.py files_digest), from the hashes in its
             # table now and against the data as the extraction writes it. tools/romfs_files_digest.py records the value
@@ -862,8 +885,23 @@ class Extract(Step):
     id = 'extract'
 
     def key(self, ctx):
-        # The output is whatever matches the expected hashes, whichever files and tools produced it.
-        return fingerprint('extract-1', ctx.layout.expected(game_version(ctx), game_region(ctx)))
+        # The output is whatever matches the expected hashes, whichever files and tools produced it: the code modules'
+        # and the RomFS image's. The rest of the expected file (its comment, the names, the files digest that knows the
+        # same data written from a .nup) can change without the output changing.
+        path = ctx.layout.expected(game_version(ctx), game_region(ctx))
+        if not path.is_file():   # a recorded version this release has no hashes for: the check stops with its message
+            return fingerprint('extract-2', path)
+        expected = json.loads(path.read_text(encoding='utf-8'))
+        output = {'exefs_sha256': expected['exefs_sha256'],
+                  'romfs': {'size': expected['romfs']['size'], 'sha256': expected['romfs']['sha256']}}
+        return fingerprint('extract-2', json.dumps(output, sort_keys=True))
+
+    def earlier_key(self, ctx, key):
+        # Up to 0.1.16 the key was fingerprint('extract-1', expected file), over the file's bytes, so the files digest
+        # 0.1.16 added to it made an update extract again, which needs the game files an update does not ask for.
+        # A key from the file one of those releases shipped for this version names the same hashes.
+        name = ctx.layout.expected(game_version(ctx), game_region(ctx)).name
+        return key in {fingerprint_of_file('extract-1', name, digest) for digest in EXTRACT_1_FILES.get(name, ())}
 
     def current(self, ctx, record):
         # Another update file than the recorded one extracts again; the check then identifies it.
@@ -882,7 +920,9 @@ class Extract(Step):
                 return False
         expected = expected_update(ctx)
         romfs = ctx.dest / 'romfs'
-        verified = extract.romfs_verified if uses_nup(ctx) else merged_romfs_verified
+        # A destination-only resume can reuse either verified layout. An explicit NSP/XCI still requires a merge.
+        resume = not getattr(ctx.options, 'base', None) and not update
+        verified = extract.romfs_verified if resume or uses_nup(ctx) else merged_romfs_verified
         if extract.exefs_problems(ctx.dest / 'exefs', expected) or not verified(romfs, expected):
             return False
         st = (romfs / 'romfs.bin').stat()
@@ -1053,8 +1093,10 @@ def dlc_record(f, path, keys, region):
         kind, entries = container_entries(f, path.stat().st_size)
         records = nca_inventory(f, entries, keys)
     except ValueError as e:
+        if 'NCA3' in str(e):
+            raise InstallError('check.keys_wrong', input='dlc') from None
         raise_if_damaged(e, 'dlc', path)
-        raise InstallError('check.file_unreadable', input='dlc', detail=str(e)) from None
+        raise InstallError('check.file_unreadable', input='dlc', path=str(path), detail=str(e)) from None
     for record, _ in records:
         if record['content_type'] == AOC_DATA and region.aoc_index(record['title_id']) is not None:
             return record['title_id'], record

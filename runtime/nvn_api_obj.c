@@ -770,11 +770,8 @@ NVN_API(nvnWindowAcquireTexture) {
         }
         int on = mode == 2 ? !nvn_reads_snapshot() : mode;
         uint64_t f = __atomic_load_n(&frame_fence, __ATOMIC_ACQUIRE);
-        if (on && f && gfx_backend()->fence_done() < f) {
-            uint64_t p0 = perf_begin();
-            gfx_backend()->fence_wait(f, 200000000ull);
-            perf_end(PERF_FENCE, p0);
-        }
+        // vk_sync_fence_wait already charges PERF_FENCE, including on timeout.
+        if (on && f && gfx_backend()->fence_done() < f) gfx_backend()->fence_wait(f, 200000000ull);
     }
     // The sync means "the display no longer reads this image". Presents are copies queued in submit order, so it is
     // already satisfied: fenced = 3 with fence 0.

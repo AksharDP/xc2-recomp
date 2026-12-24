@@ -481,7 +481,7 @@ static void row_output_res(void) {
 }
 
 static void row_render_scale(void) {
-    static const char *const vals[] = {"game", "50", "67", "75", "100"};
+    static const char *const vals[] = {"game", "50", "67", "75", "100", "125", "150", "200"};
     enum { N = sizeof vals / sizeof *vals };
     char shown[N][32];
     const char *names[N];
@@ -667,6 +667,8 @@ static void tab_sound(float scale) {
     const char *values[AUDIO_OUTPUT_MAX+1] = {"default"};
     const char *names[AUDIO_OUTPUT_MAX+1] = {menu_text(UI_MENU_SYSTEM_OUTPUT)};
     for (int i = 0; i < output_count; ++i) values[i+1] = names[i+1] = outputs[i];
+    static const UiTextId speakers[] = {UI_MENU_AUTO, UI_MENU_STEREO, UI_MENU_SURROUND};
+    opt_choice("XC2_AUDIO_CHANNELS", UI_MENU_SPEAKERS, speakers, 3, UI_MENU_SPEAKERS_DESC);
     opt_choice_list("XC2_AUDIO_DEVICE", UI_MENU_AUDIO_DEVICE, values, names, output_count+1, UI_MENU_AUDIO_DEVICE_DESC);
     opt_end();
 }
@@ -725,6 +727,16 @@ static void tab_controls(float scale) {
                                        UI_MENU_PROMPTS_PLAYSTATION, UI_MENU_PROMPTS_KEYBOARD};
     opt_choice("XC2_PROMPTS", UI_MENU_PROMPTS, prompts, 5, UI_MENU_PROMPTS_DESC);
     opt_toggle("XC2_MOTION", UI_MENU_MOTION, UI_MENU_MOTION_DESC);
+    opt_toggle("XC2_GYRO_CALIBRATION", UI_MENU_GYRO_CALIBRATION, UI_MENU_GYRO_CALIBRATION_DESC);
+    if (cfg_bool("XC2_GYRO_CALIBRATION") && input_motion_enabled()) {
+        static const UiTextId labels[] = {UI_MENU_GYRO_MEASURING, UI_MENU_GYRO_READY, UI_MENU_GYRO_MOVED,
+                                          UI_MENU_GYRO_MISSING, UI_MENU_GYRO_UNSAVED, UI_MENU_GYRO_OVERRIDE};
+        int status = input_gyro_status();
+        const char *note = status == GYRO_IDLE ? "" : menu_text(labels[status - 1]);
+        if (opt_button("##gyro_calibrate", UI_MENU_GYRO_CALIBRATE, UI_MENU_GYRO_CALIBRATE_DESC, note))
+            input_gyro_calibrate();
+    }
+    opt_toggle("XC2_GYRO_AUTO_BIAS", UI_MENU_GYRO_AUTO_BIAS, UI_MENU_GYRO_AUTO_BIAS_DESC);
     opt_slider("XC2_RUMBLE_STRENGTH", UI_MENU_RUMBLE_STRENGTH, 0, 300, UI_MENU_RUMBLE_STRENGTH_DESC, 10, "%.0f %%");
     opt_slider("XC2_RUMBLE_CURVE", UI_MENU_RUMBLE_CURVE, 0.2f, 1.5f, UI_MENU_RUMBLE_CURVE_DESC, 0.05f, "%.2f");
     opt_toggle("XC2_RUMBLE_TRIGGERS", UI_MENU_RUMBLE_TRIGGERS, UI_MENU_RUMBLE_TRIGGERS_DESC);
@@ -739,6 +751,7 @@ static void tab_controls(float scale) {
                pad ? stick_note[0] : nullptr, "XC2_STICK_DEADZONE");
     opt_slider("XC2_RSTICK_DEADZONE", UI_MENU_RSTICK_DEADZONE, 0, 50, UI_MENU_STICK_DEADZONE_DESC, 1, "%.0f %%",
                pad ? stick_note[1] : nullptr, "XC2_STICK_DEADZONE");
+    opt_slider("XC2_STICK_SENS", UI_MENU_STICK_SENS, 0.1f, 3, UI_MENU_STICK_SENS_DESC, 0.1f, "%.1fx");
     opt_slider("XC2_MOUSE_SENS", UI_MENU_MOUSE_SENS, 0, 10, UI_MENU_MOUSE_SENS_DESC, 0.1f, "%.1f");
     row_walk_key();
     opt_slider("XC2_WALK_SCALE", UI_MENU_WALK_SCALE, 0.2f, 0.9f, UI_MENU_WALK_SCALE_DESC, 0.01f, "%.2f");
@@ -863,6 +876,7 @@ static void tab_advanced(float scale) {
     opt_toggle("XC2_LIB_PREBUILD", UI_MENU_LIB_PREBUILD, UI_MENU_LIB_PREBUILD_DESC);
     row_threads("XC2_LIB_PREBUILD_THREADS", UI_MENU_LIB_PREBUILD_THREADS, UI_MENU_LIB_PREBUILD_THREADS_DESC);
     opt_toggle("XC2_PIPE_PREBUILD", UI_MENU_PIPE_PREBUILD, UI_MENU_PIPE_PREBUILD_DESC);
+    opt_toggle("XC2_PIPE_SAVE_QUIET", UI_MENU_PIPE_SAVE_QUIET, UI_MENU_PIPE_SAVE_QUIET_DESC);
     row_threads("XC2_PREWARM_XLATE", UI_MENU_PREWARM_XLATE, UI_MENU_PREWARM_XLATE_DESC);
     opt_toggle("XC2_GPL", UI_MENU_GPL, UI_MENU_GPL_DESC);
 

@@ -21,5 +21,6 @@ typedef void (*ScriptLog)(const ScriptEv *event, uint64_t frame, uint64_t tick, 
 
 // OR buttons into existing input and overwrite active stick segments in script order.
 // Timed events missed between polls apply once; tick events retain their original hold window.
-void input_script_apply(ScriptEv *events, int count, uint64_t frame, uint64_t tick, int64_t world_us,
-                        uint64_t *buttons, int32_t left[2], int32_t right[2], int *capture, ScriptLog log);
+// Return whether a segment supplied the right stick, even if its axes were unchanged.
+int input_script_apply(ScriptEv *events, int count, uint64_t frame, uint64_t tick, int64_t world_us,
+                       uint64_t *buttons, int32_t left[2], int32_t right[2], int *capture, ScriptLog log);

@@ -64,6 +64,7 @@ void perf_why(int why, uint64_t d);             // a drain of d ns ended: counts
 void perf_replay(uint64_t t0);                  // replay (NVN -> Vulkan recording) time on any thread, waits inside it included
 void perf_replay_thread(void);                  // the calling thread replays for the render thread: perf_end counts its waits
 void perf_main_thread(void);                    // the calling thread is the guest main thread (XC2_PROFILE_MAIN)
+void perf_present_thread(void);                 // the calling thread is the present thread (XC2_PROFILE_PRESENT)
 // Events per 60-frame window: graphics pipelines finished by the background workers, draws skipped while pending,
 // first texture uploads and re-uploads after CPU writes, draws skipped while a shader translates in the background,
 // draws that waited for their pending pipeline and got it, draws into a target the previous frame did not render that
@@ -175,6 +176,8 @@ void mem_init(void);                                       // reserve every regi
 const RtGuestLayout *mem_layout(void);
 uint32_t mem_set_heap_size(uint64_t size, uint64_t *addr);                      // 0x01
 uint64_t mem_heap_committed(void);                                              // the heap's size as last set
+void mem_heap_prepare(uint64_t addr, uint64_t size);   // back guest pages before kernel or driver access
+void mem_heap_report(void);
 uint32_t mem_set_permission(uint64_t a, uint64_t n, uint32_t perm);             // 0x02
 uint32_t mem_set_attribute(uint64_t a, uint64_t n, uint32_t mask, uint32_t at); // 0x03
 uint32_t mem_map(uint64_t dst, uint64_t src, uint64_t n);                       // 0x04

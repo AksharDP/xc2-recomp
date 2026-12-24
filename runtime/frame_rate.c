@@ -187,6 +187,12 @@ int frame_menu_kind(int *title_up) {
 void frame_step_init(void) {
     xc2_rate = rt_patch_set("xcx60");
     if (xc2_rate < 0 && (xc2_rate = rt_patch_set("xc2fps")) >= 0) xc2_game = 1;
+    if (xc2_game) {
+        // +0x54, the step in 30 fps frames, starts at the console's 1: xc2effspd divides the effect speed by it
+        // (patches-v301.txt, main+0x8478cc), also when xc2fps is off and nothing else writes it.
+        const float one = 1.0f;
+        memcpy((uint8_t *)rt_patch_page() + 0x54, &one, sizeof one);
+    }
     if (rt_patch_enabled(xc2_rate)) {
         xc2_words = (_Atomic uint32_t *)((uint8_t *)rt_patch_page() + 0x40);
         xc2_rate_store(60, 60);
@@ -413,15 +419,14 @@ static void xc2_retention_store(float share) {
 // +0x78 and +0x7c of the object at [main+0xb900d0] and the UI's animation step at +0x80 of the object at [main+0xc232c8].
 // Each gets the step the game takes this frame. The patch set xc2fps scales the graphics step and the effect system's
 // accumulator by the patch page's +0x54, the step in 30 fps frames, which paces the fog, clouds, wind, animated materials
-// and particles; the camera's per-frame turn takes +0x5c, the same times the mouse's turn beyond a full stick.
+// and particles; the camera's per-frame turn takes +0x5c, the same times the selected camera multiplier.
 static void xc2_steps_store(double seconds) {
     float s = (float)seconds, frames = (float)(seconds * 30.0);
     uint32_t b, f;
     memcpy(&b, &s, 4);
     memcpy(&f, &frames, 4);
     atomic_store_explicit(&xc2_words[5], f, memory_order_release);   // +0x54
-    // +0x5c: the camera's yaw and pitch speeds, the same step times how far past a full stick the mouse turns it
-    // (input_camera_boost; the stick sample itself stops at full deflection).
+    // +0x5c scales only yaw and pitch by stick sensitivity or mouse motion beyond full deflection.
     float turn = frames * input_camera_boost();
     uint32_t tw;
     memcpy(&tw, &turn, 4);

@@ -1,4 +1,4 @@
-// The recorder thread: see vk_rec.h. One producer (the submitting thread, between rec_begin and rec_end) and one
+// The recorder thread: see vk_rec.h. One producer (the submitting thread under sub_lock) and one
 // consumer (the recorder) share a ring of 64-bit words. A packet is a header word (op, length in words) and the
 // call's arguments; its pointers point into the packet itself, so the recorder passes the payload to the driver as
 // it is. A packet never wraps: one that does not fit before the end is preceded by a pad. The producer publishes head
@@ -55,7 +55,7 @@ static int rec_prio;                   // the submitting thread's priority, whic
 static struct { uint64_t packets, words, drains, fallbacks, drain_ns, full_waits, parts, parts_on; } RS_;
 
 enum {
-    R_PAD, R_BeginQuery, R_BeginRendering, R_BindDescriptorSets, R_BindIndexBuffer, R_BindPipeline, R_BindVertexBuffers2,
+    R_PAD, R_Submit, R_BeginQuery, R_BeginRendering, R_BindDescriptorSets, R_BindIndexBuffer, R_BindPipeline, R_BindVertexBuffers2,
     R_BlitImage, R_ClearAttachments, R_ClearColorImage, R_ClearDepthStencilImage, R_CopyBuffer, R_CopyBufferToImage,
     R_CopyImage, R_CopyImageToBuffer, R_CopyQueryPoolResults, R_Dispatch, R_DispatchIndirect, R_Draw, R_DrawIndexed, R_DrawIndexedIndirect,
     R_EndQuery, R_EndRendering, R_FillBuffer, R_PipelineBarrier2, R_PushConstants, R_ResetQueryPool, R_ResolveImage,
@@ -64,7 +64,7 @@ enum {
     R_SetRasterizerDiscardEnable, R_SetScissorWithCount, R_SetStencilCompareMask, R_SetStencilOp, R_SetStencilReference,
     R_SetStencilTestEnable, R_SetStencilWriteMask, R_SetViewportWithCount, R_WriteTimestamp, R_WriteTimestamp2,
     R_PushTpl, R_UpdateTpl, R_Push, R_VertexInput, R_Bool, R_PolygonMode, R_BlendEnable, R_BlendEquation, R_WriteMask, R_XfbBind,
-    R_XfbMark, R_EndCb,
+    R_XfbMark, R_BeginCb, R_EndCb,
 };
 
 static uint64_t now_ns(void) { return plat_now_ns(); }
@@ -109,8 +109,13 @@ static void rec_main(void *arg) {
             uint32_t op = (uint32_t)(w & 0xffff), n = (uint32_t)(w >> 32);
             if (op != R_PAD) exec_packet(op, &ring[t % RING_WORDS + 1]);
             t += n;
-            if ((k & 63) == 63) __atomic_store_n(&Q.tail, t, __ATOMIC_RELEASE);
+            // Only free ring space here. A partial tail is strictly below the published
+            // head, so it cannot satisfy rec_drain, even on a batch of exactly 64.
+            if ((k & 63) == 63 && t != h) __atomic_store_n(&Q.tail, t, __ATOMIC_RELEASE);
         }
+        // The driver may have used streaming stores for command data. On x86 the release
+        // store alone does not order them before a thread that drains and submits the buffer.
+        _mm_sfence();
         __atomic_store_n(&Q.tail, t, __ATOMIC_RELEASE);
     }
     return;
@@ -193,9 +198,27 @@ void rec_begin(VkCommandBuffer cb) {
     RS_.parts++;
     if (!RT_KNOB_ON(mode)) return;
     RS_.parts_on++;
-    rec_cb = cb;   // the recorder is idle: rec_end drained it
+    rec_cb = cb;   // rec_end drained the previous commands. A pending submit never reads rec_cb.
     rec_live = 1;
     __atomic_store_n(&part_open, 1, __ATOMIC_RELAXED);
+}
+
+static void begin_part(VkCommandBuffer cb, uint64_t fence) {
+    VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+                                   .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+    VkResult r = vkBeginCommandBuffer(cb, &bi);
+    if (r != VK_SUCCESS) rt_fatal("vk: beginning submission %llu failed (%d)", (unsigned long long)fence, (int)r);
+    vk_crumb(cb, VK_CRUMB_SUBMIT, fence);
+}
+
+void rec_begin_cb(VkCommandBuffer cb, uint64_t fence) {
+    if (!rec_live || cb != rec_cb) {
+        begin_part(cb, fence);
+        return;
+    }
+    uint64_t *value = put(R_BeginCb, sizeof *value);
+    *value = fence;
+    pub();
 }
 
 void rec_end(void) {
@@ -230,6 +253,88 @@ int rec_end_cb(VkCommandBuffer cb, int crumb, uint64_t n) {
     rec_live = 0;
     __atomic_store_n(&part_open, 0, __ATOMIC_RELAXED);
     return 1;
+}
+
+// Reserve queue order before returning to replay. A waiter drops the mutex so the recorder can
+// take its reserved turn. Recursion is local to the thread inside the critical section.
+static PlatMutex queue_mutex;
+static PlatCond queue_ready;
+static int reserved, waiters;
+static _Thread_local int queue_depth;
+
+void vk_queue_lock(void) {
+    if (queue_depth++) return;
+    plat_mutex_lock(&queue_mutex);
+    while (reserved) {
+        waiters++;
+        plat_cond_wait(&queue_ready, &queue_mutex);
+        waiters--;
+    }
+}
+
+void vk_queue_unlock(void) {
+    if (!--queue_depth) plat_mutex_unlock(&queue_mutex);
+}
+
+// Copy handles only. A pointer into the replay thread's stack or its growable slot array
+// could already be invalid when the recorder reaches this packet.
+typedef struct {
+    VkQueue queue;
+    VkCommandBuffer pro, cb;
+    VkSemaphore timeline;
+    uint64_t value;
+    VkSemaphore after;       // rec_submit_after
+    uint64_t after_value;
+} A_Submit;
+static VkSemaphore next_after;   // submitting thread (vk_sync.c sub_lock): taken by the next rec_submit
+static uint64_t next_after_value;
+
+void rec_submit_after(VkSemaphore sem, uint64_t value) { next_after = sem, next_after_value = value; }
+
+static void submit_locked(const A_Submit *a) {
+    VkCommandBufferSubmitInfo buffers[2] = {
+        {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = a->pro},
+        {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = a->cb}};
+    VkSemaphoreSubmitInfo signal = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = a->timeline,
+                                    .value = a->value, .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
+    VkSemaphoreSubmitInfo wait = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = a->after,
+                                  .value = a->after_value, .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
+    VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
+                        .waitSemaphoreInfoCount = a->after ? 1 : 0,
+                        .pWaitSemaphoreInfos = a->after ? &wait : NULL,
+                        .commandBufferInfoCount = (a->pro ? 1u : 0u) + (a->cb ? 1u : 0u),
+                        .pCommandBufferInfos = a->pro ? buffers : buffers + 1,
+                        .signalSemaphoreInfoCount = a->timeline ? 1 : 0,
+                        .pSignalSemaphoreInfos = a->timeline ? &signal : NULL};
+    VkResult r = vkQueueSubmit2(a->queue, 1, &si, VK_NULL_HANDLE);
+    if (r != VK_SUCCESS) {
+        vk_device_fault_report(r);
+        rt_fatal("vk: vkQueueSubmit2 of %svalue %llu failed (%d)", a->timeline ? "" : "a part of ",
+                 (unsigned long long)a->value, (int)r);
+    }
+}
+
+void rec_submit(VkQueue queue, VkCommandBuffer pro, VkCommandBuffer cb, VkSemaphore timeline, uint64_t value, int owned) {
+    static int mode = -1;
+    if (mode < 0) mode = rt_knob("REC_ASYNC", "0");
+    A_Submit a = {queue, pro, cb, timeline, value, next_after, next_after_value};
+    next_after = VK_NULL_HANDLE;
+    vk_queue_lock();
+    if (owned && RT_KNOB_ON(mode) && queue_depth == 1) {
+        static int logged;
+        if (!logged) {
+            logged = 1;
+            rt_log("vk_rec: submitting finished parts on the recorder (XC2_REC_ASYNC=%d)", mode);
+        }
+        // rec_end_cb drained the ring. No earlier packet needs the queue lock.
+        A_Submit *packet = put(R_Submit, sizeof a);
+        *packet = a;
+        reserved = 1;
+        _mm_sfence();   // include write-combined mapped writes before handing submission to another core
+        __atomic_store_n(&Q.head, Q.put_h, __ATOMIC_RELEASE);
+        wake();
+    } else submit_locked(&a);
+    vk_queue_unlock();
 }
 
 void rec_stats_log(void) {
@@ -625,6 +730,15 @@ void rec_xfb_mark(PFN_vkCmdBeginTransformFeedbackEXT fn, VkCommandBuffer cb) {
 // ---- the recorder's side
 
 static void exec_packet(uint32_t op, void *p) {
+    if (op == R_Submit) {
+        plat_mutex_lock(&queue_mutex);
+        queue_depth = 1;
+        submit_locked(p);
+        reserved = 0;
+        if (waiters) plat_cond_broadcast(&queue_ready);
+        vk_queue_unlock();
+        return;
+    }
     VkCommandBuffer cb = rec_cb;
     switch (op) {
 #define F(name, ...) case R_##name: { A_##name *a = p; vkCmd##name(cb, __VA_ARGS__); break; }
@@ -699,6 +813,7 @@ static void exec_packet(uint32_t op, void *p) {
     case R_WriteMask: { A_Targets *a = p; ((PFN_vkCmdSetColorWriteMaskEXT)a->fn)(cb, a->first, a->n, a->v); break; }
     case R_XfbBind: { A_XfbBind *a = p; a->fn(cb, 0, 1, &a->b, &a->offset, &a->size); break; }
     case R_XfbMark: { A_XfbMark *a = p; a->fn(cb, 0, 0, NULL, NULL); break; }
+    case R_BeginCb: begin_part(cb, *(uint64_t *)p); break;
     case R_EndCb: {
         A_EndCb *a = p;
         if (a->kind) vk_crumb(cb, a->kind, a->n);
