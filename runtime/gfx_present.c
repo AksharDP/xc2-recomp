@@ -295,16 +295,21 @@ static VkPresentModeKHR pick_present_mode(VkPhysicalDevice pd) {
         if (complete || query != VK_INCOMPLETE) break;
     }
     if (!complete) rt_log("gfx: no complete present mode list (%d); using FIFO", (int)query);
+    return got;
+}
+
+// Selection is speculative until either the native or frame-generation swapchain succeeds.
+static void record_present_mode(VkResult result, VkPresentModeKHR got, VkSwapchainKHR old) {
+    if (result != VK_SUCCESS) {
+        if (!old) __atomic_store_n(&g_present_got, "", __ATOMIC_RELEASE);
+        return;
+    }
     const char *name = got == VK_PRESENT_MODE_MAILBOX_KHR ? "mailbox"
                      : got == VK_PRESENT_MODE_FIFO_RELAXED_KHR ? "fifo-relaxed"
                      : got == VK_PRESENT_MODE_IMMEDIATE_KHR ? "immediate" : "fifo";
-    __atomic_store_n(&g_present_got, name, __ATOMIC_RELEASE);
-    static int logged = -1;   // the mode last logged: a change from the menu shows in the log
-    if ((int)got != logged) {
-        logged = (int)got;
-        rt_log("gfx: present mode %s (XC2_VK_PRESENT=%s)", name, e);
-    }
-    return got;
+    const char *previous = __atomic_exchange_n(&g_present_got, name, __ATOMIC_ACQ_REL);
+    if (strcmp(previous, name))
+        rt_log("gfx: present mode %s (XC2_VK_PRESENT=%s)", name, cfg_value("XC2_VK_PRESENT"));
 }
 
 const char *gfx_window_present_mode(void) { return __atomic_load_n(&g_present_got, __ATOMIC_ACQUIRE); }
@@ -441,6 +446,7 @@ static int create_swapchain(void) {
         }
     }
     if (!fg) r = vkCreateSwapchainKHR(c->device, &ci, NULL, &g_sc);
+    record_present_mode(r, ci.presentMode, old);
     if (r != VK_SUCCESS) {
         rt_log("gfx: vkCreateSwapchainKHR failed (%d)", (int)r);
         g_sc = old;
@@ -1158,6 +1164,7 @@ void gfx_window_release_vk(void) {
         vk_fg_release(c);   // destroys the frame generation swapchain with its contexts
         if (g_sc && !fg_live) vkDestroySwapchainKHR(c->device, g_sc, NULL);
         if (g_surface) vkDestroySurfaceKHR(c->instance, g_surface, NULL);
+        __atomic_store_n(&g_present_got, "", __ATOMIC_RELEASE);
         g_sc = VK_NULL_HANDLE; g_surface = VK_NULL_HANDLE; g_pool = VK_NULL_HANDLE; g_sc_n = 0;
         g_started = 0;     // the window and its thread stay; the next gfx_window_start makes a new surface
     }

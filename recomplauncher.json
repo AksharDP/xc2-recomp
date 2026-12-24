@@ -167,7 +167,7 @@
     {
       "id": "fps",
       "label": "Frame rate limit",
-      "help": "The game runs at the same speed at any rate. 30 is the console's own. Display matches your screen's refresh rate.",
+      "help": "The game runs at the same speed at any rate. 30 is the console's own. Display follows the monitor refresh rate. Display minus 3 FPS leaves headroom for adaptive sync without enabling it.",
       "choices": [
         { "label": "Use device profile", "set": { "frame rate/fps_limit": "" } },
         { "label": "30", "set": { "frame rate/fps_limit": "30" } },
@@ -177,7 +177,8 @@
         { "label": "90", "set": { "frame rate/fps_limit": "90" } },
         { "label": "120", "set": { "frame rate/fps_limit": "120" } },
         { "label": "144", "set": { "frame rate/fps_limit": "144" } },
-        { "label": "Display", "set": { "frame rate/fps_limit": "display" } }
+        { "label": "Display", "set": { "frame rate/fps_limit": "display" } },
+        { "label": "Display minus 3 FPS", "set": { "frame rate/fps_limit": "display-margin" } }
       ],
       "defaults": { "frame rate/fps_limit": "60" }
     },
@@ -194,11 +195,12 @@
     {
       "id": "vk_present",
       "label": "Presentation mode",
-      "help": "The profile chooses FIFO on Steam Deck and Mailbox otherwise. Immediate can cause tearing. Unsupported modes fall back to FIFO.",
+      "help": "The profile chooses FIFO on Steam Deck and Mailbox otherwise. Immediate can tear. FIFO Relaxed can tear on late frames. Unsupported modes fall back to FIFO.",
       "choices": [
         { "label": "Use device profile", "set": { "display/vk_present": "" } },
         { "label": "Mailbox", "set": { "display/vk_present": "mailbox" } },
         { "label": "FIFO", "set": { "display/vk_present": "fifo" } },
+        { "label": "FIFO Relaxed", "set": { "display/vk_present": "fifo-relaxed" } },
         { "label": "Immediate", "set": { "display/vk_present": "immediate" } }
       ],
       "defaults": { "display/vk_present": "" }

@@ -34,7 +34,24 @@ VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceSurfacePresentModesKHR(
 int main(int argc, char **argv) {
     if (argc != 3) return 2;
     scenario = argv[1]; requested = argv[2];
+    if (!strcmp(scenario, "failed_switch")) {
+        record_present_mode(VK_ERROR_INITIALIZATION_FAILED, VK_PRESENT_MODE_FIFO_KHR, VK_NULL_HANDLE);
+        if (*gfx_window_present_mode()) return 3;
+        record_present_mode(VK_SUCCESS, VK_PRESENT_MODE_IMMEDIATE_KHR, VK_NULL_HANDLE);
+        scenario = "fifo_relaxed";
+        VkPresentModeKHR candidate = pick_present_mode(VK_NULL_HANDLE);
+        if (candidate != VK_PRESENT_MODE_FIFO_RELAXED_KHR || strcmp(gfx_window_present_mode(), "immediate")) return 4;
+        record_present_mode(VK_ERROR_INITIALIZATION_FAILED, candidate, (VkSwapchainKHR)(uintptr_t)1);
+        if (strcmp(gfx_window_present_mode(), "immediate")) return 5;
+        record_present_mode(VK_ERROR_INITIALIZATION_FAILED, candidate, VK_NULL_HANDLE);
+        if (*gfx_window_present_mode()) return 6;
+        record_present_mode(VK_SUCCESS, candidate, VK_NULL_HANDLE);
+        printf("{\"name\":\"%s\"}\n", gfx_window_present_mode());
+        return 0;
+    }
     VkPresentModeKHR got = pick_present_mode(VK_NULL_HANDLE);
+    if (*gfx_window_present_mode()) return 7;
+    record_present_mode(VK_SUCCESS, got, VK_NULL_HANDLE);
     printf("{\"mode\":%d,\"name\":\"%s\",\"counts\":%u,\"fills\":%u}\n",
            got, gfx_window_present_mode(), count_calls, fill_calls);
 }
