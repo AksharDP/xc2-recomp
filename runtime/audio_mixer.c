@@ -46,7 +46,7 @@ typedef struct Mixer {
     SDL_Thread *output_thread;
     SDL_Semaphore *output_wake;
     _Atomic(const char *) wanted;   // cfg strings remain valid until process exit
-    SDL_AudioDeviceID active_output;   // first matching ID of the published selection, zero for system default
+    SDL_AudioDeviceID active_output;   // ID of the named output that opened, zero for system default
     _Atomic int output_stop;
     unsigned output_version;
     int audio_initialized, rate;
@@ -66,10 +66,10 @@ typedef struct Mixer {
 static _Atomic float device_volume = 1.0f;
 
 // XC2_VOLUME: the player's volume in percent (0..100) on top of the game's own; a live setting (the
-// menu), parsed again when cfg_version changes. Render thread only.
+// menu), parsed again when cfg_version changes. AudioOut and the renderer can run concurrently.
 static float host_volume(void) {
-    static float v = 1.0f;
-    static unsigned seen = ~0u;
+    static _Thread_local float v = 1.0f;
+    static _Thread_local unsigned seen = ~0u;
     unsigned ver = cfg_version();
     if (ver == seen) return v;
     seen = ver;
@@ -77,6 +77,10 @@ static float host_volume(void) {
     v = (float)((pct < 0 ? 0 : pct > 100 ? 100 : pct) / 100);
     return v;
 }
+float audio_output_gain(void) {
+    return host_volume() * atomic_load(&device_volume);
+}
+
 static unsigned audio_revision(const AudioRenderer *r) { unsigned byte = r->revision >> 24; return byte >= '0' ? byte - '0' : 0; }
 static void report_once(Mixer *m, unsigned bit, const char *msg, int value) {
     if (m->reported & (1u << bit)) return;
@@ -225,21 +229,32 @@ static SDL_AudioStream *open_stream(Mixer *m, const SDL_AudioSpec *spec, const c
         int count = 0;
         SDL_AudioDeviceID *ids = SDL_GetAudioPlaybackDevices(&count);
         SDL_AudioStream *stream = NULL;
-        SDL_AudioDeviceID first = 0;
-        for (int i = 0; ids && i < count && !stream; ++i) {
+        // Multiple endpoints may have the same display name. Keep the one
+        // that actually opened while its ID is still present, regardless of order.
+        if (unchanged && m->active_output) {
+            for (int i = 0; ids && i < count; ++i) {
+                if (ids[i] != m->active_output) continue;
+                const char *name = SDL_GetAudioDeviceName(ids[i]);
+                if (name && !strcmp(name, wanted)) {
+                    SDL_free(ids);
+                    *unchanged = 1;
+                    return NULL;
+                }
+            }
+        }
+        for (int i = 0; ids && i < count; ++i) {
             const char *name = SDL_GetAudioDeviceName(ids[i]);
             if (!name || strcmp(name, wanted)) continue;
-            if (!first) first = ids[i];
-            if (unchanged && first == m->active_output) break;
             stream = SDL_OpenAudioDeviceStream(ids[i], spec, sdl_pull, m);
+            if (stream) {
+                *selection = ids[i];
+                break;
+            }
         }
         SDL_free(ids);
-        if (stream) {
-            *selection = first;
-            return stream;
-        }
+        if (stream) return stream;
         // Retry failed named opens on the next poll without replacing a working default.
-        if (unchanged && (first == m->active_output || !m->active_output)) {
+        if (unchanged && !m->active_output) {
             *unchanged = 1;
             return NULL;
         }
@@ -985,7 +1000,7 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
     } else {m->sink_address[i]=0;m->sink_size[i]=m->sink_offset[i]=m->sink_old[i]=m->sink_written[i]=0;}
     float *lr=m->output_scratch;
     if (sink && sink->input_count >= 1 && sink->input_count <= 6) {
-        const float gain = host_volume() * atomic_load(&device_volume) * (r->mixes[0].in_use ? r->mixes[0].volume : 1.0f);
+        const float gain = audio_output_gain() * (r->mixes[0].in_use ? r->mixes[0].volume : 1.0f);
         const float *ch[6] = {0};
         for (uint32_t c = 0; c < sink->input_count; c++) if (sink->inputs[c] >= 0 && sink->inputs[c] < m->nbuf) ch[c] = mixbuf(m, sink->inputs[c]);
         mix_speakers(sink, ch, gain, lr, frames, m->channels);

@@ -18,7 +18,10 @@
 #include "platform/platform.h"
 
 static SDL_Window *win;
-static volatile uint8_t key_held[KEY_COUNT];
+// The window thread changes HELD. Only a guest poll consumes TAP, so a
+// press released between polls survives a concurrent UI or cheat query.
+enum { HELD = 1, TAP = 2 };
+static uint8_t key_state[KEY_COUNT];
 static volatile int32_t esc_held, f8_held, focused;
 static volatile int32_t mouse_dx, mouse_dy;   // relative motion since the last ikb_mouse_take, whole counts
 static float rem_x, rem_y;                    // window thread: the fractions SDL reported beyond them
@@ -154,7 +157,62 @@ void ikb_menu_closed(void) {
     if (o & CUR_ESC) plat_cas32(&cur_rel, 0, o);
 }
 
+// SDL can synthesize key-up events on focus loss. On X11 it can then
+// report an empty keyboard on return, even when a movement key is still
+// down. Only recover keys last pressed in our window. Xlib stays optional.
+struct _XDisplay;
+typedef int (*QueryKeys)(struct _XDisplay *, char *);
+static QueryKeys query_keys;
+static struct _XDisplay *xdisplay;
+static uint8_t raw_key[KEY_COUNT], recovered[KEY_COUNT];
+static uint64_t next_check;
+
+static void restore_keys(int gaining) {
+    int n = 0;
+    const bool *state = gaining ? SDL_GetKeyboardState(&n) : NULL;
+    char bits[32] = {0};
+    int queried = 0;
+    next_check = 0;
+    for (int k = 1; k < KEY_COUNT; ++k) {
+        if (!gaining && !recovered[k]) continue;
+        SDL_Scancode sc = key_sc(k);
+        if (sc == SDL_SCANCODE_UNKNOWN) continue;
+        int held = state && (int)sc < n && state[sc];
+        unsigned code = raw_key[k];
+        recovered[k] = 0;
+        if (!held && code && xdisplay && query_keys) {
+            if (!queried) {
+                if (!query_keys(xdisplay, bits)) memset(bits, 0, sizeof bits);
+                queried = 1;
+            }
+            if (bits[code / 8] & (1u << (code % 8))) {
+                held = recovered[k] = 1;
+                next_check = SDL_GetTicks() + 10;
+            } else raw_key[k] = 0;
+        }
+        if (held) __atomic_fetch_or(&key_state[k], HELD, __ATOMIC_RELAXED);
+        else __atomic_fetch_and(&key_state[k], TAP, __ATOMIC_RELAXED);
+    }
+}
+
+// The matching release can also be absent from SDL's queue. Shorten
+// the window thread wait only until all recovered keys have been released.
+int input_sdl_timeout(void) {
+    if (!next_check) return 100;
+    uint64_t now = SDL_GetTicks();
+    if (now < next_check) return (int)(next_check - now);
+    restore_keys(0);
+    return next_check ? 10 : 100;
+}
+
 void input_sdl_window(SDL_Window *w) {
+    xdisplay = SDL_GetPointerProperty(SDL_GetWindowProperties(w), SDL_PROP_WINDOW_X11_DISPLAY_POINTER, NULL);
+    if (xdisplay && !query_keys) {
+        static void *lib;
+        if (!lib) lib = plat_lib_open("libX11.so.6");
+        query_keys = (QueryKeys)plat_lib_sym(lib, "XQueryKeymap");
+    }
+    if (SDL_GetWindowFlags(w) & SDL_WINDOW_INPUT_FOCUS) restore_keys(1);
     win = w;
     wake_event = SDL_RegisterEvents(1);
     plat_xchg32(&focused, (SDL_GetWindowFlags(w) & SDL_WINDOW_INPUT_FOCUS) != 0);
@@ -177,14 +235,23 @@ void input_sdl_event(const SDL_Event *e) {
         }
         if (e->key.scancode == SDL_SCANCODE_F8) plat_xchg32(&f8_held, down);
         int k = key_of_sc(e->key.scancode);
-        if (k) key_held[k] = (uint8_t)down;
+        if (k && focused) {
+            // X11's synthetic releases have no hardware keycode.
+            if (xdisplay && e->key.raw && e->key.raw < 256) {
+                raw_key[k] = down ? (uint8_t)e->key.raw : 0;
+                if (!down || !e->key.repeat) recovered[k] = 0;
+            }
+            if (!down) __atomic_fetch_and(&key_state[k], TAP, __ATOMIC_RELAXED);
+            else if (e->key.repeat) __atomic_fetch_or(&key_state[k], HELD, __ATOMIC_RELAXED);
+            else __atomic_store_n(&key_state[k], HELD | TAP, __ATOMIC_RELAXED);
+        }
         break;
     }
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
     case SDL_EVENT_MOUSE_BUTTON_UP: {
         int down = e->type == SDL_EVENT_MOUSE_BUTTON_DOWN;
         int k = mouse_key(e->button.button);
-        if (k) key_held[k] = (uint8_t)down;
+        if (k) __atomic_store_n(&key_state[k], down ? HELD : 0, __ATOMIC_RELAXED);
         if (down && (cur_rel & CUR_REL)) plat_xchg32(&cur_rel, 0);   // a click in the window captures again
         break;
     }
@@ -199,12 +266,14 @@ void input_sdl_event(const SDL_Event *e) {
         }
         break;
     case SDL_EVENT_WINDOW_FOCUS_GAINED:
+        restore_keys(1);
         plat_xchg32(&focused, 1);
         break;
     case SDL_EVENT_WINDOW_FOCUS_LOST:
+        next_check = 0;
         plat_xchg32(&focused, 0);
         plat_xchg32(&cur_rel, 0);   // coming back (Alt+Tab) captures again
-        memset((void *)key_held, 0, sizeof key_held);   // the key-ups go elsewhere
+        for (int k = 1; k < KEY_COUNT; ++k) __atomic_store_n(&key_state[k], 0, __ATOMIC_RELAXED);
         plat_xchg32(&esc_held, 0);
         plat_xchg32(&f8_held, 0);
         break;
@@ -214,7 +283,22 @@ void input_sdl_event(const SDL_Event *e) {
 
 // ---- input_wsys.h
 int ikb_foreground(void) { return focused != 0; }
-int ikb_down(int key) { return key > 0 && key < KEY_COUNT && key_held[key]; }
+int ikb_down(int key) {
+    return key > 0 && key < KEY_COUNT && (__atomic_load_n(&key_state[key], __ATOMIC_RELAXED) & HELD);
+}
+
+int ikb_take(int key) {
+    if (key <= 0 || key >= KEY_COUNT) return 0;
+    unsigned state = __atomic_load_n(&key_state[key], __ATOMIC_RELAXED);
+    if (state & TAP) state = __atomic_fetch_and(&key_state[key], HELD, __ATOMIC_RELAXED);
+    return state != 0;
+}
+
+void ikb_clear_taps(void) {
+    for (int k = 1; k < KEY_COUNT; ++k)
+        if (__atomic_load_n(&key_state[k], __ATOMIC_RELAXED) & TAP)
+            __atomic_fetch_and(&key_state[k], HELD, __ATOMIC_RELAXED);
+}
 int ikb_escape(void) { return esc_held != 0; }
 int ikb_captured(void) { return captured != 0; }
 

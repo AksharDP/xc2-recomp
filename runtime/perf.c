@@ -14,7 +14,7 @@
 #include "prof.h"
 #include "platform/platform.h"
 
-volatile uint32_t prof_render_tid, prof_main_tid, prof_replay_tid;
+volatile uint32_t prof_render_tid, prof_main_tid, prof_replay_tid, prof_present_tid;
 
 __attribute__((weak)) int prof_sampler_start(void) {
     if (cfg_get("XC2_PROFILE")) rt_log("prof: XC2_PROFILE: no sampling profiler on this OS");
@@ -112,6 +112,7 @@ uint64_t perf_begin(void) { return kern_now_ns(); }
 
 void perf_replay_thread(void) { prof_replay_tid = plat_thread_id(); }
 void perf_main_thread(void) { prof_main_tid = plat_thread_id(); }
+void perf_present_thread(void) { prof_present_tid = plat_thread_id(); }
 
 void perf_end(int kind, uint64_t t0) {
     if (!t0) return;

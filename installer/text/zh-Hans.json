@@ -34,6 +34,7 @@
  "state.newer_format": "{path} 由更新版本的安装程序生成。请改用新版安装程序或选择其他文件夹。",
  "state.output_changed": "自上次生成以来，步骤“{step}”的已安装文件发生了变化；将重新执行该步骤。",
  "check.release_incomplete": "安装程序目录不完整，缺少以下文件：{paths}。请重新解压发布包。",
+ "check.dest_locked": "无法锁定 {path}。请关闭正在使用此文件夹的其他安装程序，然后重试。",
  "check.dest_not_folder": "安装位置 {path} 是一个文件，而非文件夹。",
  "check.dest_not_empty": "安装文件夹 {path} 非空，且不包含之前的安装记录。请选择一个空文件夹。",
  "check.lang_missing": "请选择游戏语言。",

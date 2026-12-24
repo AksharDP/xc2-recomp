@@ -7,3 +7,5 @@ int audio_output_names(char names[][AUDIO_OUTPUT_NAME]);
 void audio_select_speakers(void);
 // Shared by the SDK override, the audio device service and every renderer.
 int audio_output_channels(void);
+// Host master and guest device levels shared by the renderer and PCM AudioOut.
+float audio_output_gain(void);

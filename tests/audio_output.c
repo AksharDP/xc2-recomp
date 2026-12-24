@@ -3,14 +3,32 @@
 #include <stdatomic.h>
 static _Atomic int fail_resume, unplugged, no_outputs, open_attempts;
 static _Atomic int fail_named;
+static int twins, first_works;
+enum { LEFT_ID = 4001, RIGHT_ID = 4002 };
+static const char *test_name(SDL_AudioDeviceID id) {
+    if (twins && (id == LEFT_ID || id == RIGHT_ID)) return "USB Audio";
+    return SDL_GetAudioDeviceName(id);
+}
+#define SDL_GetAudioDeviceName test_name
 static SDL_AudioStream *try_open(SDL_AudioDeviceID id, const SDL_AudioSpec *spec, SDL_AudioStreamCallback cb, void *user) {
     int absent = atomic_load(&no_outputs) || (id != SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK && atomic_load(&fail_named));
     ++open_attempts;
     if (absent) return NULL;
+    if (twins && (id == LEFT_ID || id == RIGHT_ID)) {
+        if (id == LEFT_ID && !first_works) return NULL;
+        id = SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK;
+    }
     return SDL_OpenAudioDeviceStream(id, spec, cb, user);
 }
 #define SDL_OpenAudioDeviceStream try_open
 static SDL_AudioDeviceID *playback_devices(int *count) {
+    if (twins) {
+        SDL_AudioDeviceID *ids = SDL_calloc(3, sizeof *ids);
+        ids[0] = LEFT_ID;
+        if (twins == 2) ids[1] = RIGHT_ID;
+        *count = twins;
+        return ids;
+    }
     if (!atomic_load(&unplugged)) return SDL_GetAudioPlaybackDevices(count);
     *count = 0;
     return NULL;
@@ -33,6 +51,27 @@ static bool test_format(SDL_AudioDeviceID id, SDL_AudioSpec *spec, int *frames) 
 #define SDL_GetAudioDeviceFormat test_format
 #include "../runtime/audio_mixer.c"
 #include <assert.h>
+#include "../runtime/host.h"
+#undef HOST_OVERRIDE
+#define HOST_OVERRIDE(sym, fn)
+static _Atomic int reject_bind;
+static bool test_bind(SDL_AudioDeviceID id, SDL_AudioStream *s) {
+    return !atomic_exchange(&reject_bind, 0) && SDL_BindAudioStream(id, s);
+}
+#define SDL_BindAudioStream test_bind
+#include "../runtime/ov_audio_out.c"
+
+static SDL_Mutex *pcm_mutex;
+void plat_mutex_lock(PlatMutex *m) { (void)m; SDL_LockMutex(pcm_mutex); }
+void plat_mutex_unlock(PlatMutex *m) { (void)m; SDL_UnlockMutex(pcm_mutex); }
+int plat_mutex_trylock_shared(PlatMutex *m) { (void)m; return SDL_TryLockMutex(pcm_mutex); }
+void plat_mutex_unlock_shared(PlatMutex *m) { plat_mutex_unlock(m); }
+uint64_t plat_now_ns(void) { return SDL_GetTicksNS(); }
+void kern_signal_system_event(uint64_t ev) { (void)ev; abort(); }
+void kern_bind_system_event(Cpu *c, uint64_t ev, int autoclear) { (void)c; (void)ev; (void)autoclear; abort(); }
+void rt_fatal(const char *fmt, ...) { (void)fmt; abort(); }
+static double master = 100;
+double cfg_double(const char *name) { assert(!strcmp(name, "XC2_VOLUME")); return master; }
 
 static const char *selected = "default";
 static unsigned version;
@@ -52,6 +91,28 @@ void rt_log(const char *fmt, ...) {
     if (strstr(fmt, "cannot switch")) ++failed;
 }
 
+// All streams here stay paused. Exercise both the named open and its polling path.
+static void same_name(void) {
+    Mixer m = {0};
+    SDL_AudioSpec spec = {SDL_AUDIO_F32, 2, 48000};
+    SDL_AudioDeviceID id;
+    twins = 2;
+    SDL_AudioStream *s = open_stream(&m, &spec, "USB Audio", &id, NULL);
+    assert(s && id == RIGHT_ID);
+    m.active_output = id;
+    first_works = 1;
+    int unchanged = 0, attempts = open_attempts;
+    assert(!open_stream(&m, &spec, "USB Audio", &id, &unchanged));
+    assert(unchanged && open_attempts == attempts);
+    twins = 1;
+    unchanged = 0;
+    SDL_AudioStream *next = open_stream(&m, &spec, "USB Audio", &id, &unchanged);
+    assert(next && !unchanged && id == LEFT_ID);
+    SDL_DestroyAudioStream(next);
+    SDL_DestroyAudioStream(s);
+    twins = first_works = 0;
+}
+
 static void change(Mixer *m, const char *name) {
     selected = name;
     ++version;
@@ -63,6 +124,119 @@ static void change(Mixer *m, const char *name) {
 static void wait_for(_Atomic int *count, int value) {
     for (int i = 0; i < 2000 && atomic_load(count) < value; ++i) SDL_Delay(1);
     assert(atomic_load(count) == value);
+}
+
+static void pcm_gain(void) {
+    SDL_AudioSpec spec = {SDL_AUDIO_S16LE, 2, 48000};
+    SDL_AudioStream *s = SDL_CreateAudioStream(&spec, &spec);
+    assert(s);
+    outs[0] = (Out){.guest = 99, .channels = 2, .volume = 1, .applied_gain = 1, .stream = s};
+    Cpu c = {0};
+    c.x[0] = 99;
+    ret_s(&c, 0);
+    ov_set_volume(&c);
+    int16_t data[] = {8192, -8192};
+    uint64_t buf[] = {0, (uintptr_t)data, sizeof data, sizeof data};
+    c.x[1] = (uintptr_t)buf;
+    ov_append(&c);
+    assert(c.x[0] && SDL_GetAudioStreamGain(s) == 0);
+    c.x[0] = 99;
+    ret_s(&c, 1);
+    ov_set_volume(&c);
+    ov_append(&c);
+    assert(SDL_GetAudioStreamGain(s) == 1);
+    master = 50;
+    ++version;
+    c.x[0] = 99;
+    ov_append(&c);
+    assert(SDL_GetAudioStreamGain(s) == 0.5f);
+    c.x[0] = 99;
+    ret_s(&c, 0.5f);
+    ov_set_volume(&c);
+    assert(SDL_GetAudioStreamGain(s) == 0.25f && outs[0].volume == 0.5f);
+    atomic_store(&device_volume, 0.5f);
+    ov_append(&c);
+    assert(SDL_GetAudioStreamGain(s) == 0.125f);
+    atomic_store(&device_volume, 1.0f);
+    master = 100;
+    ++version;
+    SDL_DestroyAudioStream(s);
+    outs[0] = (Out){0};
+}
+
+static void wait_route(Out *o, int named) {
+    for (int i = 0; i < 3000; ++i) {
+        plat_mutex_lock(&lock);
+        int match = !!o->selected == named && SDL_GetAudioStreamDevice(o->stream) == o->device;
+        plat_mutex_unlock(&lock);
+        if (match) return;
+        SDL_Delay(1);
+    }
+    assert(0 && "PCM device switch timed out");
+}
+
+static void pcm_route(void) {
+    Cpu c = {0};
+    c.x[0] = 42;
+    disabled = 1;
+    assert(!open_out(&c, 42, 0, NULL));
+    assert(!outs[0].stream && !outs[0].device && !outs[0].worker);
+    ov_close(&c);
+    disabled = 0;
+    char names[AUDIO_OUTPUT_MAX][AUDIO_OUTPUT_NAME];
+    assert(audio_output_names(names));
+    selected = names[0];
+    assert(!open_out(&c, 42, 0, NULL));
+    Out *o = &outs[0];
+    assert(o->stream && o->device && o->worker && o->selected);
+    SDL_AudioStream *stream = o->stream;
+    assert(SDL_AudioDevicePaused(o->device));
+    int16_t data[480] = {1234};
+    uint64_t buf[] = {0, (uintptr_t)data, sizeof data, sizeof data};
+    c.x[1] = (uintptr_t)buf;
+    ov_append(&c);
+    assert(SDL_GetAudioStreamQueued(stream) == sizeof data);
+    SDL_AudioDeviceID old = o->device;
+    unplugged = reject_bind = 1;
+    SDL_SignalSemaphore(o->wake);
+    for (int i = 0; i < 1000 && reject_bind; ++i) SDL_Delay(1);
+    assert(!reject_bind);
+    plat_mutex_lock(&lock);
+    assert(o->device == old && SDL_GetAudioStreamDevice(stream) == old);
+    plat_mutex_unlock(&lock);
+    wait_route(o, 0);
+    unplugged = 0;
+    wait_route(o, 1);
+    assert(o->stream == stream && SDL_GetAudioStreamQueued(stream) == sizeof data);
+    assert(SDL_AudioDevicePaused(o->device));
+    selected = "default";
+    ++version;
+    c.x[0] = 42;
+    ov_append(&c);
+    wait_route(o, 0);
+    assert(SDL_GetAudioStreamQueued(stream) == 2 * sizeof data);
+    c.x[0] = 42;
+    ov_start(&c);
+    for (int i = 0; i < 1000 && SDL_GetAudioStreamQueued(stream); ++i) SDL_Delay(1);
+    assert(!SDL_GetAudioStreamQueued(stream));
+    c.x[0] = 42;
+    ov_released(&c);
+    assert(c.x[0] == (uintptr_t)buf);
+    selected = names[0];
+    ++version;
+    c.x[0] = 42;
+    ov_append(&c);
+    wait_route(o, 1);
+    assert(o->stream == stream && !SDL_AudioDevicePaused(o->device));
+    selected = "default";
+    ++version;
+    c.x[0] = 42;
+    ov_append(&c);
+    c.x[0] = 42;
+    ov_close(&c);  // close with a pending switch
+    assert(!o->stream && !o->worker && !o->device);
+    SDL_QuitSubSystem(SDL_INIT_AUDIO);
+    sdl_ready = -1;
 }
 
 static void speakers(void) {
@@ -77,9 +251,15 @@ static void speakers(void) {
         assert(queried == SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK && !SDL_WasInit(SDL_INIT_AUDIO));
     }
     assert(SDL_InitSubSystem(SDL_INIT_AUDIO));
+    pcm_mutex = SDL_CreateMutex();
+    assert(pcm_mutex);
+    pcm_gain();
+    pcm_route();
+    SDL_DestroyMutex(pcm_mutex);
     char names[AUDIO_OUTPUT_MAX][AUDIO_OUTPUT_NAME];
     assert(audio_output_names(names) > 0);
     selected = names[0];
+    same_name();
     assert(detect_channels() == 6 && queried != SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK);
     selected = "__missing_device__";
     assert(detect_channels() == 6 && queried == SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK);
@@ -100,7 +280,7 @@ static void speakers(void) {
     const float expected[] = {1,0, 0,1, .7071f,.7071f, .251f,.251f, .7071f,0, 0,.7071f};
     assert(!memcmp(stereo, expected, sizeof expected));
 
-    Mixer m = {.channels = 6, .audio_initialized = 1, .playing = 1, .frame = 6, .ready = 1};
+    Mixer m = {.channels = 6, .audio_initialized = 1, .output_version = version, .playing = 1, .frame = 6, .ready = 1};
     m.ring = calloc(RING_FRAMES * 6, sizeof(float));
     assert(m.ring);
     m.rd = m.wr = RING_FRAMES - 2;

@@ -67,8 +67,29 @@ static void mesa_cache_beside_exe(void) {
     plat_setenv("MESA_SHADER_CACHE_DIR", dir);
 }
 
+// vkBasalt is a post-processing layer that the Vulkan loader adds to a program by itself, usually because
+// ENABLE_VKBASALT=1 is set for all games. On a Steam Deck the game aborted inside it while making its first swapchain
+// (issue 444). The game has its own sharpening and anti-aliasing, so the layer is off for this process: the loader skips
+// it when DISABLE_VKBASALT is set at vkCreateInstance. That is set without looking at ENABLE_VKBASALT, because an
+// installed layer manifest may not ask for that variable. XC2_VKBASALT=1 keeps the layer.
+static void vkbasalt_off(void) {
+#ifndef _WIN32
+    char v[16];
+    if (plat_getenv("DISABLE_VKBASALT", v, sizeof v)) return;
+    const char *keep = cfg_get("XC2_VKBASALT");
+    if (keep && *keep && strcmp(keep, "0")) {
+        rt_log("vk: vkBasalt layer kept (XC2_VKBASALT=%s)", keep);
+        return;
+    }
+    plat_setenv("DISABLE_VKBASALT", "1");
+    rt_log("vk: vkBasalt layer off for the game if installed (ENABLE_VKBASALT %s; XC2_VKBASALT=1 keeps it)",
+           plat_getenv("ENABLE_VKBASALT", v, sizeof v) ? v : "not set");
+#endif
+}
+
 static int create_instance(void) {
     mesa_cache_beside_exe();
+    vkbasalt_off();
     const char *ext[10];
     uint32_t n_ext = (uint32_t)gfx_window_vk_extensions(ext, 7);
     const char *layers[] = {"VK_LAYER_KHRONOS_validation"};
@@ -495,6 +516,9 @@ static int create_device(void) {
     vk_caps_init(&g_vk);
 
     g_vk.vma_block = vk_large_heap_block(cfg_get("XC2_VMA_BLOCK_MIB"), cfg_compact());
+    // An integrated GPU shares the machine's memory. VMA's 256 MiB blocks, and the spare one vk_headroom.c keeps for
+    // each memory type, held 1.1 GiB more there than 64 MiB blocks (Iris Xe, Goldmouth), at the same frame rate.
+    if (!g_vk.vma_block && g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) g_vk.vma_block = 64ull << 20;
     VmaAllocatorCreateInfo ai = {.physicalDevice = g_vk.phys, .device = g_vk.device, .instance = g_vk.instance,
                                  .preferredLargeHeapBlockSize = g_vk.vma_block,
                                  .vulkanApiVersion = VK_API_VERSION_1_3,
@@ -578,11 +602,33 @@ static const char *fault_address_type(VkDeviceFaultAddressTypeEXT t) {
     }
 }
 
+// What the heaps and the system hold when the driver runs out of memory, once per process. AMD's Windows driver returns
+// VK_ERROR_UNKNOWN for the submits after the one that failed, so that result is reported too.
+static void out_of_memory_report(VkResult r) {
+    static volatile int32_t done;
+    VkCtx *c = vk_ctx();
+    if (!c || plat_inc32(&done) != 1) return;
+    float used, total, proc;
+    plat_mem_info(&used, &total, &proc);
+    rt_log("vk: submit or wait failed (%d): system memory %.0f of %.0f MiB in use, the game %.0f MiB", (int)r, used, total,
+           proc);
+    if (!c->has_memory_budget) return;
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT b = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+    VkPhysicalDeviceMemoryProperties2 p = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, .pNext = &b};
+    vkGetPhysicalDeviceMemoryProperties2(c->phys, &p);
+    for (uint32_t h = 0; h < p.memoryProperties.memoryHeapCount; h++)
+        rt_log("vk:   heap %u%s: %.0f MiB in use, budget %.0f of %.0f MiB", h,
+               p.memoryProperties.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT ? " (device-local)" : "",
+               b.heapUsage[h] / 1048576.0, b.heapBudget[h] / 1048576.0, p.memoryProperties.memoryHeaps[h].size / 1048576.0);
+}
+
 // The query runs once per process. Threads that hit the loss at the same time wait on the lock until it is logged, so
 // none of them reaches its rt_fatal and ends the process before the report is written.
 void vk_device_fault_report(VkResult r) {
     static PlatMutex lock = PLAT_MUTEX_INIT;
     static int done;
+    if (r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY || r == VK_ERROR_UNKNOWN)
+        out_of_memory_report(r);
     if (r != VK_ERROR_DEVICE_LOST) return;
     plat_mutex_lock(&lock);
     if (done) { plat_mutex_unlock(&lock); return; }

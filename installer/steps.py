@@ -29,6 +29,7 @@ from pathlib import Path
 
 from . import ini
 from . import layout as layouts
+from . import state as statefile
 from .layout import BASE, EXE, GAME_EXE, LEGACY_EXE, SUPPORTED, version_tag
 from .runner import InstallError, Step
 
@@ -96,6 +97,25 @@ def fingerprint(*parts):
             h.update(str(p).encode())
         h.update(b'\1')
     return h.hexdigest()
+
+
+def fingerprint_of_file(tag, name, digest):
+    """fingerprint(tag, path) of a file named name whose SHA-256 is digest, without the file."""
+    h = hashlib.sha256()
+    h.update(str(tag).encode() + b'\1')
+    h.update(name.encode() + b'\0' + bytes.fromhex(digest) + b'\1')
+    return h.hexdigest()
+
+
+# The SHA-256 of each tools/data expected file the releases up to 0.1.16 shipped, whose extract-1 keys installs
+# recorded (Extract.earlier_key).
+EXTRACT_1_FILES = {
+    'expected-xc2-3.0.1.json': ('6bcdb262067e45b33e441e5295e62f56e2dde16e39c62e0e0d7ddb591cae813f',    # to 0.1.15
+                                '8f8a336b9dc0ee2fc8885bab13da967556fd27a6522f6676c7240fda367a39d3'),   # 0.1.16
+    'expected-xc2-jp-3.0.0.json': ('b56dbae2202b0ebe216dfe0aaf032d07b5166d9aac4991d26f29d8e5bd95b56c',
+                                   '282eca7cbf724753fcb7c120065611d3c40647353bb82f1d8ef780ac474420e8'),
+    'expected-xc2-jp-3.0.1.json': ('cab659f22619b5bd49c0065ab3d2f011494ca85479f0bf892d0936d2ed748e17',),
+}
 
 
 def remove(path):
@@ -438,7 +458,7 @@ class Check(Step):
             raise InstallError('check.release_incomplete', paths=missing[:5])
         if dest.exists() and not dest.is_dir():
             raise InstallError('check.dest_not_folder', path=str(dest))
-        own = (ctx.temp, *ctx.temp.parents)   # a temp folder inside the install folder (installer/cli.py) is ours
+        own = (dest / statefile.LOCK_NAME, ctx.temp, *ctx.temp.parents)   # a temp folder inside the install folder (installer/cli.py) is ours
         if ctx.mode == 'install' and dest.is_dir() and any(p not in own for p in dest.iterdir()):
             raise InstallError('check.dest_not_empty', path=str(dest))
         # The language: the one asked for, else the recorded one as this release names it (an earlier install's nl,
@@ -865,8 +885,23 @@ class Extract(Step):
     id = 'extract'
 
     def key(self, ctx):
-        # The output is whatever matches the expected hashes, whichever files and tools produced it.
-        return fingerprint('extract-1', ctx.layout.expected(game_version(ctx), game_region(ctx)))
+        # The output is whatever matches the expected hashes, whichever files and tools produced it: the code modules'
+        # and the RomFS image's. The rest of the expected file (its comment, the names, the files digest that knows the
+        # same data written from a .nup) can change without the output changing.
+        path = ctx.layout.expected(game_version(ctx), game_region(ctx))
+        if not path.is_file():   # a recorded version this release has no hashes for: the check stops with its message
+            return fingerprint('extract-2', path)
+        expected = json.loads(path.read_text(encoding='utf-8'))
+        output = {'exefs_sha256': expected['exefs_sha256'],
+                  'romfs': {'size': expected['romfs']['size'], 'sha256': expected['romfs']['sha256']}}
+        return fingerprint('extract-2', json.dumps(output, sort_keys=True))
+
+    def earlier_key(self, ctx, key):
+        # Up to 0.1.16 the key was fingerprint('extract-1', expected file), over the file's bytes, so the files digest
+        # 0.1.16 added to it made an update extract again, which needs the game files an update does not ask for.
+        # A key from the file one of those releases shipped for this version names the same hashes.
+        name = ctx.layout.expected(game_version(ctx), game_region(ctx)).name
+        return key in {fingerprint_of_file('extract-1', name, digest) for digest in EXTRACT_1_FILES.get(name, ())}
 
     def current(self, ctx, record):
         # Another update file than the recorded one extracts again; the check then identifies it.
@@ -885,7 +920,9 @@ class Extract(Step):
                 return False
         expected = expected_update(ctx)
         romfs = ctx.dest / 'romfs'
-        verified = extract.romfs_verified if uses_nup(ctx) else merged_romfs_verified
+        # A destination-only resume can reuse either verified layout. An explicit NSP/XCI still requires a merge.
+        resume = not getattr(ctx.options, 'base', None) and not update
+        verified = extract.romfs_verified if resume or uses_nup(ctx) else merged_romfs_verified
         if extract.exefs_problems(ctx.dest / 'exefs', expected) or not verified(romfs, expected):
             return False
         st = (romfs / 'romfs.bin').stat()

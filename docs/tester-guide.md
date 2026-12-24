@@ -88,6 +88,9 @@ limit. These are starting points, not measurements. What helps most:
 `device_profile = desktop` in `xc2.ini` turns the profile off; `deck` turns it on elsewhere, to try the Deck's
 settings on a PC.
 
+On Linux the game keeps the vkBasalt layer from loading into it: with the layer the game stopped while it made its
+window's swapchain (issue 444). `XC2_VKBASALT=1` keeps the layer.
+
 ## Compare command buffer sizes
 
 For a repeatable gameplay route, warm the shader cache and set `XC2_TRACE=perf`, `XC2_AB=5` and
@@ -119,6 +122,11 @@ opening cloud volumes. Try it when clouds or menus look wrong on a GPU whose log
 To check the opening clouds, compare the title screen at 1280×720 with the default setting and with the repair
 off. Look below the button prompt and along the edges of the moving clouds during the opening credits.
 With the repair on, the block pattern should disappear while the rain stays visible.
+
+On RADV with fragment shader barycentrics (the Steam Deck and other RDNA 2 or newer GPUs under Mesa), the opening
+cloud volumes stay unrepaired, because the repair broke them into separately mapped triangles there (issue 444);
+the log line ends in `cloud volume composite unrepaired`. `XC2_VARYING_REPAIR=geometry` repairs them through a
+geometry stage instead, which has been checked on an older RADV card only.
 
 ## Isolate a shader in a graphics report
 

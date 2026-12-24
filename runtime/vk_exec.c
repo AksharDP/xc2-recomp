@@ -460,10 +460,13 @@ static void free_views(void *arg) {   // completion thread, once the submission 
 
 // ---- target history
 // The presented frame (gfx_counters.frames + 1; 0: never) each target subresource was last rendered into, and the one
-// before. prepare_draw lets a draw into a target the previous frame did not render (a one-shot draw: a volume or LUT
-// generated once) wait for its shaders and pipeline instead of skipping it. Per subresource, not per image: a volume
+// before. prepare_draw lets a draw into a target the previous TFR_FRAMES frames did not render (a one-shot draw: a
+// volume or LUT generated once) wait for its shaders and pipeline instead of skipping it. Two frames, because XC2
+// alternates between two sets of targets: each scene depth buffer is rendered every second frame, and with one frame
+// every new shader in the scene stopped the picture until it was translated. Per subresource, not per image: a volume
 // may be generated a few slices per frame. Direct-mapped: a slot another subresource took reads as not rendered, so a
 // collision makes a draw wait rather than skip.
+#define TFR_FRAMES 2
 typedef struct { VkImage image; uint32_t level, layer; uint64_t last, prev; } TargetFrames;
 static TargetFrames tfr[1024];
 
@@ -483,9 +486,47 @@ static void tfr_note(const VkExecTarget *t, uint64_t stamp) {
     if (e->last != stamp) e->prev = e->last, e->last = stamp;
 }
 
+static int tfr_within(uint64_t last, uint64_t prev, uint64_t stamp) {
+    uint64_t before = last == stamp ? prev : last;
+    return before && before < stamp && stamp - before <= TFR_FRAMES;
+}
+
 static int tfr_recent(const VkExecTarget *t, uint64_t stamp) {
     const TargetFrames *e = tfr_slot(t);
-    return tfr_match(e, t) && (e->last == stamp ? e->prev : e->last) == stamp - 1;
+    if (!tfr_match(e, t)) return 0;
+    return tfr_within(e->last, e->prev, stamp);
+}
+
+// The same history by format and extent for depth-stencil targets. The game also makes its scene depth buffer anew
+// during play, and the new image has no history of its own although every frame renders one like it. Only targets with
+// a stencil: a shadow map has none and may be rendered once and kept, and volumes and copies of the picture have no
+// depth at all. Those still wait.
+typedef struct { VkFormat format; uint32_t w, h; uint64_t last, prev; } DepthShape;
+static DepthShape shapes[8];   // the oldest makes room
+
+static DepthShape *shape_find(const VkExecTarget *d) {
+    for (size_t i = 0; i < sizeof shapes / sizeof *shapes; i++)
+        if (shapes[i].last && shapes[i].format == d->format && shapes[i].w == d->width && shapes[i].h == d->height)
+            return &shapes[i];
+    return NULL;
+}
+
+static void shape_note(const VkExecTarget *d, uint64_t stamp) {
+    if (!(d->aspect & VK_IMAGE_ASPECT_STENCIL_BIT)) return;
+    DepthShape *s = shape_find(d);
+    if (!s) {
+        s = &shapes[0];
+        for (size_t i = 1; i < sizeof shapes / sizeof *shapes; i++)
+            if (shapes[i].last < s->last) s = &shapes[i];
+        *s = (DepthShape){d->format, d->width, d->height, 0, 0};
+    }
+    if (s->last != stamp) s->prev = s->last, s->last = stamp;
+}
+
+static int shape_recent(const VkExecTarget *d, uint64_t stamp) {
+    if (!d->image || !(d->aspect & VK_IMAGE_ASPECT_STENCIL_BIT)) return 0;
+    const DepthShape *s = shape_find(d);
+    return s && tfr_within(s->last, s->prev, stamp);
 }
 
 int vk_exec_targets_recent(VkExec *ex, int any) {
@@ -499,7 +540,7 @@ int vk_exec_targets_recent(VkExec *ex, int any) {
         if (tfr_recent(t, stamp)) recent++;
         else if (!any) return 0;
     }
-    return any ? recent > 0 : n > 0;
+    return any ? recent > 0 || shape_recent(&ex->depth, stamp) : n > 0;
 }
 
 // One line naming each target of the current pass: format, extent, layer and the two frames it was last rendered in
@@ -646,7 +687,7 @@ void vk_exec_pass_end(VkExec *ex) {
     uint64_t stamp = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) + 1;
     for (int i = 0; i < 8; i++)
         if (ex->color[i].image) vk_texture_gpu_written(ex->color[i].tex), tfr_note(&ex->color[i], stamp);
-    if (ex->depth.image) vk_texture_gpu_written(ex->depth.tex), tfr_note(&ex->depth, stamp);
+    if (ex->depth.image) vk_texture_gpu_written(ex->depth.tex), tfr_note(&ex->depth, stamp), shape_note(&ex->depth, stamp);
     if (ex->fsr3_armed) vk_fsr3_resolve(ex);
     vk_exec_oq_after_pass(ex);
 }

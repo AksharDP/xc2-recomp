@@ -23,6 +23,8 @@ int64_t frame_step_world_us(void) { return 0; }
 uint64_t frame_step_ticks(void) { return 0; }
 int ikb_foreground(void) { return 1; }
 int ikb_down(int key) { return key == KEY_E || key == KEY_W; }
+int ikb_take(int key) { return ikb_down(key); }
+void ikb_clear_taps(void) {}
 int ikb_captured(void) { return input_cursor_allowed(); }
 void ikb_mouse_take(int32_t *x, int32_t *y) { *x = *y = 0; }
 void ikb_cursor_update(void) {}

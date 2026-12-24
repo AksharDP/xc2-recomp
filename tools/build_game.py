@@ -261,11 +261,11 @@ def vma_include():
 LLVM_LINK_LIBS = ['-lpsapi', '-lbcrypt', '-luser32', '-lgdi32', '-ldwmapi', '-lwinmm', '-lvulkan-1', '-lSDL3', '-lopus',
                   '-l:libvpx.a', '-l:libzstd.a', '-l:libc++.a', '-l:libc++abi.a', '-l:libunwind.a', '-l:libwinpthread.a']
 DEFAULT_DEPS = ROOT / 'toolchain' / 'deps-mingw'
-# Runtime sources compiled per install, not in the library: romfs.c includes romfs_config.h; patches.c, ov_zstd.c and
-# ov_inflate.c include the patches.h of the player's game version (its patch page is the page after that version's
-# main; the host functions of ov_zstd.c and ov_inflate.c sit on it); cpu_check.c takes the install's processor level
+# Runtime sources compiled per install, not in the library: romfs.c includes romfs_config.h; patches.c, ov_zstd.c,
+# ov_inflate.c and ov_batch.c include the patches.h of the player's game version (its patch page is the page after that
+# version's main; the host functions of the ov_ files sit on it); cpu_check.c takes the install's processor level
 # and checks that the library is of the same one.
-INSTALL_SIDE = {'romfs.c', 'patches.c', 'ov_zstd.c', 'ov_inflate.c', 'cpu_check.c'}
+INSTALL_SIDE = {'romfs.c', 'patches.c', 'ov_zstd.c', 'ov_inflate.c', 'ov_batch.c', 'cpu_check.c'}
 LIB_NAME = 'libxc2rt.a'   # --cpu v2: libxc2rt-v2.a (lib_name), so both levels' libraries can sit side by side
 
 

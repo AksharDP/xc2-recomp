@@ -66,10 +66,11 @@ typedef struct {
     int amd;                           // an AMD GPU (vendor 0x1002), any driver
     int amd_sc;                        // AMD's Windows driver branch for RDNA 1 and 2 ("AMD proprietary shader compiler")
     int nvidia;                        // an NVIDIA GPU (vendor 0x10de), any driver
+    int radv;                          // Mesa's RADV driver (VK_DRIVER_ID_MESA_RADV), any AMD GPU
     int geometry;                      // geometryShader enabled; 0: draws with a geometry stage are skipped
 } VkCaps;
 extern VkCaps vk_caps;
-void vk_caps_driver(VkPhysicalDevice p);             // first, before vkCreateDevice: vk_caps.amd, amd_sc, nvidia
+void vk_caps_driver(VkPhysicalDevice p);             // first, before vkCreateDevice: vk_caps.amd, amd_sc, nvidia, radv
 void vk_caps_features(VkPhysicalDeviceFeatures *f);   // before vkCreateDevice (XC2_VK_NO_FLOAT64 clears shaderFloat64)
 // Before vkCreateDevice, with the driver's graphics pipeline library feature and properties: sets vk_caps.gpl,
 // 1 = enable the extensions (VK_KHR_pipeline_library, VK_EXT_graphics_pipeline_library) and the feature.
@@ -154,8 +155,9 @@ int vk_fsr3_frame_get(VkFsrFrame *out);
 // two frames and presents both. Off, every function below is the plain Vulkan call. Where that library cannot run, the
 // interpolation built into the game (vk_ffx.cpp) does the same on our swapchain (vk_fg_own_wanted, vk_fg_generate).
 int vk_fg_wanted(void);      // the setting is on and the library usable (it needs XC2_FSR3 for its inputs)
-// The menu's check: bit 0 AMD's frame generation loads (running: it is at work already), bit 1 the built-in one.
-int vk_fg_check(VkCtx *c, int running);
+// The menu's check: bit 0 AMD's frame generation loads (running: it is at work already), bit 1 the built-in one. load 0:
+// what is there to load answers, and no context is made.
+int vk_fg_check(VkCtx *c, int running, int load);
 int vk_fg_loads(int check);  // whether what it found is still to be had (present thread)
 int vk_fg_active(void);      // the live swapchain is the library's
 // 1: *sc is the library's swapchain. 0: not installed, *sc is untouched. -1: not installed and the swapchain *sc held is
@@ -325,6 +327,7 @@ void vk_headroom_start(void);
 void vk_headroom_try_release(const VkCtx *c);   // after mem_request_trim, before retrying an allocation
 void vk_headroom_stop(void);   // before vmaDestroyAllocator
 int vk_mem_resolve(uint64_t addr, uint64_t size, VkMemSpan *out);   // 1 when all of [addr, addr+size) is backed
+int vk_mem_resolve_selftest(void);   // probe-vkmem: no stale resolve across a 32 MiB chunk boundary; 0 on success
 extern volatile int vk_capture_on;                       // XC2_CAPTURE: the measured frame is being replayed (vk_capture.c)
 void vk_capture_note(uint64_t addr, uint64_t size);       // notes a range the measured frame reads
 void vk_capture_frame(uint64_t presented);               // arms or reports the XC2_CAPTURE measurement at a present
