@@ -23,6 +23,7 @@
 #include "ui/option_rows.h"
 
 extern "C" {
+#include "audio_output.h"
 #include "cfg.h"
 #include "fsr_state.h"
 #include "input.h"
@@ -423,10 +424,11 @@ static void list_gpus(VkInstance inst) {
     g_gpu_n = (int)n;
 }
 
-// Window sizes: the common 16:9 sizes, then the 21:9 and 32:9 ones of the game resolution (row_output_res), each when
+// Window sizes: the common 16:9 sizes, then the 21:9, 32:9 and 48:9 sizes of the game resolution (row_output_res), each when
 // it fits the monitor; the 1920x1080 default and the current size always.
 static const int kSizes[][2] = {{1280, 720},  {1366, 768},  {1600, 900},  {1920, 1080}, {2560, 1440}, {3200, 1800},
-                                {3840, 2160}, {2560, 1080}, {3440, 1440}, {3840, 1600}, {3840, 1080}, {5120, 1440}};
+                                {3840, 2160}, {2560, 1080}, {3440, 1440}, {3840, 1600}, {3840, 1080}, {5120, 1440},
+                                {3840, 720},  {5120, 960},  {5760, 1080}, {7680, 1440}};
 enum { MAX_SIZES = sizeof kSizes / sizeof *kSizes + 1 };
 
 static void row_window_size(void) {
@@ -458,13 +460,14 @@ static void row_window_size(void) {
     opt_choice_list("XC2_WINDOW_SIZE", UI_MENU_WINDOW_SIZE, pv, pn, n, UI_MENU_WINDOW_SIZE_DESC);
 }
 
-// The game resolution (resolution.c): 16:9 sizes from the game's own 1280x720 up, then the common 21:9 and 32:9
+// The game resolution (resolution.c): 16:9 sizes from the game's own 1280x720 up, then common 21:9, 32:9 and 48:9
 // monitor sizes (the scene widens; the interface keeps a 16:9 area at the left unless the next row, XC2_HUD_CENTER,
 // fits it to the frame: resolution.c wide_hud); another value set in xc2.ini shows as it is.
 static void row_output_res(void) {
     // 1280x720: XC2's own, also the Steam Deck's (letterboxed in its 1280x800 screen, XC2_PICTURE_FIT)
     static const char *const vals[] = {"1280x720",  "1600x900",  "1920x1080", "2560x1440", "3200x1800", "3840x2160",
-                                       "2560x1080", "3440x1440", "3840x1600", "3840x1080", "5120x1440"};
+                                       "2560x1080", "3440x1440", "3840x1600", "3840x1080", "5120x1440",
+                                       "3840x720",  "5120x960",  "5760x1080", "7680x1440"};
     enum { N = sizeof vals / sizeof *vals };
     char shown[N][32];
     const char *names[N];
@@ -478,7 +481,7 @@ static void row_output_res(void) {
 }
 
 static void row_render_scale(void) {
-    static const char *const vals[] = {"game", "50", "67", "75", "100"};
+    static const char *const vals[] = {"game", "50", "67", "75", "100", "125", "150", "200"};
     enum { N = sizeof vals / sizeof *vals };
     char shown[N][32];
     const char *names[N];
@@ -585,6 +588,11 @@ static void rows_fsr(void) {
     if (vk_fsr3_shown(ver, sizeof ver)) snprintf(note, sizeof note, menu_text(UI_MENU_FMT_FSR_RUNNING), ver);
     else snprintf(note, sizeof note, "%s", menu_text(UI_MENU_NOT_RUNNING));
     opt_toggle("XC2_FSR3", UI_MENU_FSR3, UI_MENU_FSR3_DESC, false, on ? note : NULL);
+    if (on || cfg_bool("XC2_RTAO") || cfg_bool("XC2_RT_REFLECTIONS") || cfg_bool("XC2_RT_GI")) {
+        opt_toggle("XC2_RTAO", UI_MENU_RTAO, UI_MENU_RTAO_DESC);
+        opt_toggle("XC2_RT_REFLECTIONS", UI_MENU_RT_REFLECTIONS, UI_MENU_RT_REFLECTIONS_DESC);
+        opt_toggle("XC2_RT_GI", UI_MENU_RT_GI, UI_MENU_RT_GI_DESC);
+    }
     if (vk_fsr3_version4()) {
         static const UiTextId names[] = {UI_MENU_FSR_VERSION_AUTO, UI_MENU_FSR_VERSION_4, UI_MENU_FSR_VERSION_3};
         opt_choice("XC2_FSR_VERSION", UI_MENU_FSR_VERSION, names, 3, UI_MENU_FSR_VERSION_DESC);
@@ -614,7 +622,14 @@ static void tab_screen(float scale) {
     row_output_res();
     opt_toggle("XC2_HUD_CENTER", UI_MENU_HUD_CENTER, UI_MENU_HUD_CENTER_DESC);   // resolution.c wide_hud
     row_render_scale();
+    static const char *const af_values[] = {"0", "1", "2", "4", "8", "16"};
+    const char *af_names[] = {menu_text(UI_MENU_AUTO), menu_text(UI_MENU_OFF), "2×", "4×", "8×", "16×"};
+    opt_choice_list("XC2_ANISOTROPY", UI_MENU_ANISOTROPY, af_values, af_names, 6, UI_MENU_ANISOTROPY_DESC);
+    opt_slider("XC2_MATERIAL_LOD_BIAS", UI_MENU_MATERIAL_LOD_BIAS, -2, 2, UI_MENU_MATERIAL_LOD_BIAS_DESC, 0.25f, "%.2f");
     opt_toggle("XC2_GAME_TAA", UI_MENU_GAME_TAA, UI_MENU_GAME_TAA_DESC);
+    int shadow_patch = rt_patch_set("xc2halfshadow");
+    if (shadow_patch >= 0 && !rt_patch_held(shadow_patch))
+        opt_toggle("XC2_HALF_SHADOWS", UI_MENU_HALF_SHADOWS, UI_MENU_HALF_SHADOWS_DESC);
     int sharpen_patch = rt_patch_set("xc2nosh");
     if (sharpen_patch >= 0 && !rt_patch_held(sharpen_patch))
         opt_toggle("XC2_NO_GAME_SHARPEN", UI_MENU_NO_GAME_SHARPEN, UI_MENU_NO_GAME_SHARPEN_DESC);
@@ -643,9 +658,18 @@ static void tab_game(float scale) {
     opt_end();
 }
 
+static int output_count = -1;
 static void tab_sound(float scale) {
     opt_begin("##sound", scale);
     opt_slider("XC2_VOLUME", UI_MENU_VOLUME, 0, 100, UI_MENU_VOLUME_DESC, 5, "%.0f %%");
+    static char outputs[AUDIO_OUTPUT_MAX][AUDIO_OUTPUT_NAME];
+    if (output_count < 0) output_count = audio_output_names(outputs);
+    const char *values[AUDIO_OUTPUT_MAX+1] = {"default"};
+    const char *names[AUDIO_OUTPUT_MAX+1] = {menu_text(UI_MENU_SYSTEM_OUTPUT)};
+    for (int i = 0; i < output_count; ++i) values[i+1] = names[i+1] = outputs[i];
+    static const UiTextId speakers[] = {UI_MENU_AUTO, UI_MENU_STEREO, UI_MENU_SURROUND};
+    opt_choice("XC2_AUDIO_CHANNELS", UI_MENU_SPEAKERS, speakers, 3, UI_MENU_SPEAKERS_DESC);
+    opt_choice_list("XC2_AUDIO_DEVICE", UI_MENU_AUDIO_DEVICE, values, names, output_count+1, UI_MENU_AUDIO_DEVICE_DESC);
     opt_end();
 }
 
@@ -698,10 +722,21 @@ static void tab_controls(float scale) {
     opt_begin("##controls", scale);
     static const UiTextId layout[] = {UI_MENU_PAD_LAYOUT_AUTO, UI_MENU_PAD_LAYOUT_NINTENDO, UI_MENU_PAD_LAYOUT_XBOX};
     opt_choice("XC2_PAD_LAYOUT", UI_MENU_PAD_LAYOUT, layout, 3, UI_MENU_PAD_LAYOUT_DESC, pad_layout_note());
+    opt_toggle("XC2_GAMEPAD_ONLY", UI_MENU_GAMEPAD_ONLY, UI_MENU_GAMEPAD_ONLY_DESC);
     static const UiTextId prompts[] = {UI_MENU_PROMPTS_AUTO, UI_MENU_PROMPTS_SWITCH, UI_MENU_PROMPTS_XBOX,
                                        UI_MENU_PROMPTS_PLAYSTATION, UI_MENU_PROMPTS_KEYBOARD};
     opt_choice("XC2_PROMPTS", UI_MENU_PROMPTS, prompts, 5, UI_MENU_PROMPTS_DESC);
     opt_toggle("XC2_MOTION", UI_MENU_MOTION, UI_MENU_MOTION_DESC);
+    opt_toggle("XC2_GYRO_CALIBRATION", UI_MENU_GYRO_CALIBRATION, UI_MENU_GYRO_CALIBRATION_DESC);
+    if (cfg_bool("XC2_GYRO_CALIBRATION") && input_motion_enabled()) {
+        static const UiTextId labels[] = {UI_MENU_GYRO_MEASURING, UI_MENU_GYRO_READY, UI_MENU_GYRO_MOVED,
+                                          UI_MENU_GYRO_MISSING, UI_MENU_GYRO_UNSAVED, UI_MENU_GYRO_OVERRIDE};
+        int status = input_gyro_status();
+        const char *note = status == GYRO_IDLE ? "" : menu_text(labels[status - 1]);
+        if (opt_button("##gyro_calibrate", UI_MENU_GYRO_CALIBRATE, UI_MENU_GYRO_CALIBRATE_DESC, note))
+            input_gyro_calibrate();
+    }
+    opt_toggle("XC2_GYRO_AUTO_BIAS", UI_MENU_GYRO_AUTO_BIAS, UI_MENU_GYRO_AUTO_BIAS_DESC);
     opt_slider("XC2_RUMBLE_STRENGTH", UI_MENU_RUMBLE_STRENGTH, 0, 300, UI_MENU_RUMBLE_STRENGTH_DESC, 10, "%.0f %%");
     opt_slider("XC2_RUMBLE_CURVE", UI_MENU_RUMBLE_CURVE, 0.2f, 1.5f, UI_MENU_RUMBLE_CURVE_DESC, 0.05f, "%.2f");
     opt_toggle("XC2_RUMBLE_TRIGGERS", UI_MENU_RUMBLE_TRIGGERS, UI_MENU_RUMBLE_TRIGGERS_DESC);
@@ -716,6 +751,7 @@ static void tab_controls(float scale) {
                pad ? stick_note[0] : nullptr, "XC2_STICK_DEADZONE");
     opt_slider("XC2_RSTICK_DEADZONE", UI_MENU_RSTICK_DEADZONE, 0, 50, UI_MENU_STICK_DEADZONE_DESC, 1, "%.0f %%",
                pad ? stick_note[1] : nullptr, "XC2_STICK_DEADZONE");
+    opt_slider("XC2_STICK_SENS", UI_MENU_STICK_SENS, 0.1f, 3, UI_MENU_STICK_SENS_DESC, 0.1f, "%.1fx");
     opt_slider("XC2_MOUSE_SENS", UI_MENU_MOUSE_SENS, 0, 10, UI_MENU_MOUSE_SENS_DESC, 0.1f, "%.1f");
     row_walk_key();
     opt_slider("XC2_WALK_SCALE", UI_MENU_WALK_SCALE, 0.2f, 0.9f, UI_MENU_WALK_SCALE_DESC, 0.01f, "%.2f");
@@ -840,6 +876,7 @@ static void tab_advanced(float scale) {
     opt_toggle("XC2_LIB_PREBUILD", UI_MENU_LIB_PREBUILD, UI_MENU_LIB_PREBUILD_DESC);
     row_threads("XC2_LIB_PREBUILD_THREADS", UI_MENU_LIB_PREBUILD_THREADS, UI_MENU_LIB_PREBUILD_THREADS_DESC);
     opt_toggle("XC2_PIPE_PREBUILD", UI_MENU_PIPE_PREBUILD, UI_MENU_PIPE_PREBUILD_DESC);
+    opt_toggle("XC2_PIPE_SAVE_QUIET", UI_MENU_PIPE_SAVE_QUIET, UI_MENU_PIPE_SAVE_QUIET_DESC);
     row_threads("XC2_PREWARM_XLATE", UI_MENU_PREWARM_XLATE, UI_MENU_PREWARM_XLATE_DESC);
     opt_toggle("XC2_GPL", UI_MENU_GPL, UI_MENU_GPL_DESC);
 
@@ -850,6 +887,9 @@ static void tab_advanced(float scale) {
                                    UI_MENU_MEMORY_VERIFY};
     opt_choice("XC2_MEMORY", UI_MENU_MEMORY, mem, 4, UI_MENU_MEMORY_DESC);
     opt_toggle("XC2_TEX_ALIAS", UI_MENU_TEX_ALIAS, UI_MENU_TEX_ALIAS_DESC);
+    opt_block_mib("XC2_TEX_BLOCK_MIB", UI_MENU_TEX_BLOCK, UI_MENU_TEX_BLOCK_DESC);
+    opt_toggle("XC2_LOW_TEXTURE_CACHE", UI_MENU_LOW_TEXTURE_CACHE, UI_MENU_LOW_TEXTURE_CACHE_DESC);
+    opt_block_mib("XC2_VMA_BLOCK_MIB", UI_MENU_VMA_BLOCK, UI_MENU_VMA_BLOCK_DESC);
 
     opt_group(UI_MENU_GROUP_FIXES);
     opt_toggle("XC2_LOD_GUARD", UI_MENU_LOD_GUARD, UI_MENU_LOD_GUARD_DESC);
@@ -1396,6 +1436,7 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
     list_gpus(t->instance);
     ImGuiIO &io = ImGui::GetIO();
     int reset = g_reset.exchange(0);
+    if (reset) output_count = -1;
     if (reset) {
         io.ClearInputKeys();
         io.ClearInputMouse();

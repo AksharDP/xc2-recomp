@@ -49,7 +49,7 @@
 
 #ifdef OV_INFLATE_KERNEL
 
-#define GUEST_INFLATE_FAST 0x70008acf00ull   // 3.0.1 main: inflate_fast (only 3.0.1 and 3.0.0 JP have the patch site)
+#define GUEST_INFLATE_FAST 0x70008acf00ull   // 3.0.1 main: inflate_fast (Western 3.0.1, Japanese 3.0.0/3.0.1)
 #define HOST_INFLATE_FAST (RT_PATCH_PAGE + 0xfd0)
 #define MSG_BAD_LITLEN 0x70009b0eedull       // "invalid literal/length code"
 #define MSG_BAD_DIST 0x70009b0f09ull         // "invalid distance code"

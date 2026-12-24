@@ -7,12 +7,24 @@
 #include <string.h>
 
 #include "cfg.h"
+#include "block_mib.h"
 #include "host.h"
 #include "vk.h"
+#include "vk_block.h"
 #include "vk_require.h"
+#include "vk_rtao_device.h"
 #include "platform/platform.h"
 
 static VkCtx g_vk;
+static int rtao_enabled;
+static unsigned ray_effects;
+
+static unsigned requested_effects(void) {
+    return (cfg_bool("XC2_RTAO") ? 1u : 0u) | (cfg_bool("XC2_RT_REFLECTIONS") ? 2u : 0u) |
+           (cfg_bool("XC2_RT_GI") ? 4u : 0u);
+}
+
+unsigned vk_ray_effects(void) { return rtao_enabled ? ray_effects : 0; }
 static int g_ready;
 static PlatMutex g_lock = PLAT_MUTEX_INIT;
 
@@ -55,8 +67,29 @@ static void mesa_cache_beside_exe(void) {
     plat_setenv("MESA_SHADER_CACHE_DIR", dir);
 }
 
+// vkBasalt is a post-processing layer that the Vulkan loader adds to a program by itself, usually because
+// ENABLE_VKBASALT=1 is set for all games. On a Steam Deck the game aborted inside it while making its first swapchain
+// (issue 444). The game has its own sharpening and anti-aliasing, so the layer is off for this process: the loader skips
+// it when DISABLE_VKBASALT is set at vkCreateInstance. That is set without looking at ENABLE_VKBASALT, because an
+// installed layer manifest may not ask for that variable. XC2_VKBASALT=1 keeps the layer.
+static void vkbasalt_off(void) {
+#ifndef _WIN32
+    char v[16];
+    if (plat_getenv("DISABLE_VKBASALT", v, sizeof v)) return;
+    const char *keep = cfg_get("XC2_VKBASALT");
+    if (keep && *keep && strcmp(keep, "0")) {
+        rt_log("vk: vkBasalt layer kept (XC2_VKBASALT=%s)", keep);
+        return;
+    }
+    plat_setenv("DISABLE_VKBASALT", "1");
+    rt_log("vk: vkBasalt layer off for the game if installed (ENABLE_VKBASALT %s; XC2_VKBASALT=1 keeps it)",
+           plat_getenv("ENABLE_VKBASALT", v, sizeof v) ? v : "not set");
+#endif
+}
+
 static int create_instance(void) {
     mesa_cache_beside_exe();
+    vkbasalt_off();
     const char *ext[10];
     uint32_t n_ext = (uint32_t)gfx_window_vk_extensions(ext, 7);
     const char *layers[] = {"VK_LAYER_KHRONOS_validation"};
@@ -154,6 +187,17 @@ static int name_has(const char *s, const char *sub) {
     return 0;
 }
 
+static int ray_capable(VkPhysicalDevice pd) {
+    uint32_t n = 0;
+    if (dev_exts(pd, NULL, &n, NULL) != VK_SUCCESS || !n) return 0;
+    VkExtensionProperties *ep = calloc(n, sizeof *ep);
+    if (!ep) return 0;
+    int supported = dev_exts(pd, NULL, &n, ep) == VK_SUCCESS && rtao_extensions(ep, n);
+    free(ep);
+    return supported && rtao_features(pd);
+}
+
+// With temporal FSR and RTAO selected, prefer a usable GPU with ray queries before ranking by type.
 // First discrete GPU that meets vk_require.h (Vulkan 1.3, the required extensions and features) and has a
 // graphics+present queue; XC2_GPU_INDEX (index) or XC2_GPU_NAME (case-insensitive part of the name) overrides. The
 // features are checked here too, not only at device creation, so a laptop whose discrete GPU lacks one plays on its
@@ -167,6 +211,7 @@ static int pick_device(void) {
     const char *e = cfg_get("XC2_GPU_INDEX");   // no fixed default: the best device when unset
     int want = e && *e ? atoi(e) : -1;
     const char *name = cfg_get("XC2_GPU_NAME");
+    int prefer_ray = want < 0 && (!name || !*name) && requested_effects() && cfg_bool("XC2_FSR3");
     int best = -1, best_score = -1, best_import = 0;
     for (uint32_t i = 0; i < n; i++) {
         VkPhysicalDeviceProperties p;
@@ -194,8 +239,9 @@ static int pick_device(void) {
         uint32_t fam = find_gfx_family(pd[i], qp, nq);
         free(qp);
         if (fam == UINT32_MAX) { rt_log("vk: gpu %u skipped: no graphics+compute+present queue family", i); continue; }
-        int score = (int)i == want ? 100 : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 3
-                  : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 2 : 1;
+        int capable = prefer_ray && ray_capable(pd[i]);
+        if (prefer_ray) rt_log("vk: gpu %u (%s): Vulkan ray queries %s", i, p.deviceName, capable ? "available" : "unavailable");
+        int score = rtao_score(p.deviceType, prefer_ray, capable);
         if (score > best_score) { best_score = score; best = (int)i; best_import = req.host_import; }
     }
     if (best < 0) {
@@ -310,7 +356,7 @@ static int create_device(void) {
     dev_exts(g_vk.phys, NULL, &ne, NULL);
     VkExtensionProperties *ep = calloc(ne ? ne : 1, sizeof *ep);
     dev_exts(g_vk.phys, NULL, &ne, ep);
-    const char *ext[40];   // the required ones and every optional one below
+    const char *ext[43];   // the required ones and every optional one below
     uint32_t n_ext = 0;
     for (int i = 0; i < VK_REQUIRE_EXT_COUNT; i++) ext[n_ext++] = vk_require_ext[i];
     // Optional (vk_require.h): without it the CPU-visible pools get shadow storage (vk_memory.c mirror_mode)
@@ -392,6 +438,9 @@ static int create_device(void) {
         gpl_link = tail;
         CHAIN(gpl, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT);
     }
+    ray_effects = requested_effects();
+    int want_ao = ray_effects != 0;
+    int ray_ext = want_ao && rtao_extensions(ep, ne);
     free(ep);
 
     // The driver fills the chain with what it supports; the same chain then enables all of it (robustBufferAccess
@@ -449,7 +498,9 @@ static int create_device(void) {
     }
     VkDeviceCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &c->f2, .queueCreateInfoCount = nqi,
                              .pQueueCreateInfos = qi, .enabledExtensionCount = n_ext, .ppEnabledExtensionNames = ext};
-    VkResult r = vkCreateDevice(g_vk.phys, &di, NULL, &g_vk.device);
+    VkResult r = rtao_create_device(g_vk.phys, &di, &c->f2, ext, ray_ext && g_vk.has_buffer_device_address,
+                                    &g_vk.device, &rtao_enabled);
+    if (want_ao) rt_log("vk: ray tracing %s", rtao_enabled ? "available during FSR temporal upscale" : "off, ray queries unavailable");
     free(c);
     if (r != VK_SUCCESS) { rt_log("vk: vkCreateDevice failed (%d)", (int)r); return 0; }
     vkGetDeviceQueue(g_vk.device, g_vk.gfx_family, 0, &g_vk.gfx_queue);
@@ -464,13 +515,19 @@ static int create_device(void) {
     }
     vk_caps_init(&g_vk);
 
+    g_vk.vma_block = vk_large_heap_block(cfg_get("XC2_VMA_BLOCK_MIB"), cfg_compact());
+    // An integrated GPU shares the machine's memory. VMA's 256 MiB blocks, and the spare one vk_headroom.c keeps for
+    // each memory type, held 1.1 GiB more there than 64 MiB blocks (Iris Xe, Goldmouth), at the same frame rate.
+    if (!g_vk.vma_block && g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) g_vk.vma_block = 64ull << 20;
     VmaAllocatorCreateInfo ai = {.physicalDevice = g_vk.phys, .device = g_vk.device, .instance = g_vk.instance,
+                                 .preferredLargeHeapBlockSize = g_vk.vma_block,
                                  .vulkanApiVersion = VK_API_VERSION_1_3,
                                  .flags = (g_vk.has_buffer_device_address ? VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT : 0) |
                                           (g_vk.has_memory_budget ? VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT : 0),
                                  .pDeviceMemoryCallbacks = vk_headroom_callbacks()};
     if ((r = vmaCreateAllocator(&ai, &g_vk.vma)) != VK_SUCCESS) { rt_log("vk: vmaCreateAllocator failed (%d)", (int)r); return 0; }
     vram_limit();
+    g_vk.texture_block = (VkDeviceSize)block_mib(cfg_get("XC2_TEX_BLOCK_MIB")) << 20;
 
     VkSemaphoreTypeCreateInfo st = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
                                     .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE, .initialValue = 0};
@@ -487,7 +544,11 @@ static long g_errors_total;     // outlives the device so the probe can print it
 
 static void destroy_all(void) {
     gfx_window_release_vk();
-    if (g_vk.device) vkDeviceWaitIdle(g_vk.device);
+    if (g_vk.device) {
+        vk_queue_lock();
+        vkDeviceWaitIdle(g_vk.device);
+        vk_queue_unlock();
+    }
     if (g_vk.device) vk_astc_release();
     if (g_vk.device) vk_crumbs_release();
     if (g_vk.timeline) vkDestroySemaphore(g_vk.device, g_vk.timeline, NULL);
@@ -541,11 +602,33 @@ static const char *fault_address_type(VkDeviceFaultAddressTypeEXT t) {
     }
 }
 
+// What the heaps and the system hold when the driver runs out of memory, once per process. AMD's Windows driver returns
+// VK_ERROR_UNKNOWN for the submits after the one that failed, so that result is reported too.
+static void out_of_memory_report(VkResult r) {
+    static volatile int32_t done;
+    VkCtx *c = vk_ctx();
+    if (!c || plat_inc32(&done) != 1) return;
+    float used, total, proc;
+    plat_mem_info(&used, &total, &proc);
+    rt_log("vk: submit or wait failed (%d): system memory %.0f of %.0f MiB in use, the game %.0f MiB", (int)r, used, total,
+           proc);
+    if (!c->has_memory_budget) return;
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT b = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+    VkPhysicalDeviceMemoryProperties2 p = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, .pNext = &b};
+    vkGetPhysicalDeviceMemoryProperties2(c->phys, &p);
+    for (uint32_t h = 0; h < p.memoryProperties.memoryHeapCount; h++)
+        rt_log("vk:   heap %u%s: %.0f MiB in use, budget %.0f of %.0f MiB", h,
+               p.memoryProperties.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT ? " (device-local)" : "",
+               b.heapUsage[h] / 1048576.0, b.heapBudget[h] / 1048576.0, p.memoryProperties.memoryHeaps[h].size / 1048576.0);
+}
+
 // The query runs once per process. Threads that hit the loss at the same time wait on the lock until it is logged, so
 // none of them reaches its rt_fatal and ends the process before the report is written.
 void vk_device_fault_report(VkResult r) {
     static PlatMutex lock = PLAT_MUTEX_INIT;
     static int done;
+    if (r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY || r == VK_ERROR_UNKNOWN)
+        out_of_memory_report(r);
     if (r != VK_ERROR_DEVICE_LOST) return;
     plat_mutex_lock(&lock);
     if (done) { plat_mutex_unlock(&lock); return; }
@@ -617,6 +700,8 @@ int probe_vkdevice(void) {
     VkCtx *c = vk_ctx();
     if (rc || !c) { printf("probe-vkdevice: FAILED (selftest %d)\n", rc ? rc : 1); vk_shutdown(); return 1; }
     uint32_t v = c->props.apiVersion;
+    printf("probe-vkdevice: preferred large heap block %llu MiB (0 uses VMA default)\n",
+           (unsigned long long)(c->vma_block >> 20));
     printf("probe-vkdevice: device %d \"%s\" api %u.%u.%u, gfx queue family %u, transfer family %u%s, host import alignment %#x\n",
            c->device_index, c->props.deviceName, VK_API_VERSION_MAJOR(v), VK_API_VERSION_MINOR(v), VK_API_VERSION_PATCH(v),
            c->gfx_family, c->xfer_family, c->xfer_shared ? " (shared queue)" : "", c->min_imported_host_alignment);

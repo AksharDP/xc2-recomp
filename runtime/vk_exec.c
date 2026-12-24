@@ -460,10 +460,13 @@ static void free_views(void *arg) {   // completion thread, once the submission 
 
 // ---- target history
 // The presented frame (gfx_counters.frames + 1; 0: never) each target subresource was last rendered into, and the one
-// before. prepare_draw lets a draw into a target the previous frame did not render (a one-shot draw: a volume or LUT
-// generated once) wait for its shaders and pipeline instead of skipping it. Per subresource, not per image: a volume
+// before. prepare_draw lets a draw into a target the previous TFR_FRAMES frames did not render (a one-shot draw: a
+// volume or LUT generated once) wait for its shaders and pipeline instead of skipping it. Two frames, because XC2
+// alternates between two sets of targets: each scene depth buffer is rendered every second frame, and with one frame
+// every new shader in the scene stopped the picture until it was translated. Per subresource, not per image: a volume
 // may be generated a few slices per frame. Direct-mapped: a slot another subresource took reads as not rendered, so a
 // collision makes a draw wait rather than skip.
+#define TFR_FRAMES 2
 typedef struct { VkImage image; uint32_t level, layer; uint64_t last, prev; } TargetFrames;
 static TargetFrames tfr[1024];
 
@@ -483,9 +486,47 @@ static void tfr_note(const VkExecTarget *t, uint64_t stamp) {
     if (e->last != stamp) e->prev = e->last, e->last = stamp;
 }
 
+static int tfr_within(uint64_t last, uint64_t prev, uint64_t stamp) {
+    uint64_t before = last == stamp ? prev : last;
+    return before && before < stamp && stamp - before <= TFR_FRAMES;
+}
+
 static int tfr_recent(const VkExecTarget *t, uint64_t stamp) {
     const TargetFrames *e = tfr_slot(t);
-    return tfr_match(e, t) && (e->last == stamp ? e->prev : e->last) == stamp - 1;
+    if (!tfr_match(e, t)) return 0;
+    return tfr_within(e->last, e->prev, stamp);
+}
+
+// The same history by format and extent for depth-stencil targets. The game also makes its scene depth buffer anew
+// during play, and the new image has no history of its own although every frame renders one like it. Only targets with
+// a stencil: a shadow map has none and may be rendered once and kept, and volumes and copies of the picture have no
+// depth at all. Those still wait.
+typedef struct { VkFormat format; uint32_t w, h; uint64_t last, prev; } DepthShape;
+static DepthShape shapes[8];   // the oldest makes room
+
+static DepthShape *shape_find(const VkExecTarget *d) {
+    for (size_t i = 0; i < sizeof shapes / sizeof *shapes; i++)
+        if (shapes[i].last && shapes[i].format == d->format && shapes[i].w == d->width && shapes[i].h == d->height)
+            return &shapes[i];
+    return NULL;
+}
+
+static void shape_note(const VkExecTarget *d, uint64_t stamp) {
+    if (!(d->aspect & VK_IMAGE_ASPECT_STENCIL_BIT)) return;
+    DepthShape *s = shape_find(d);
+    if (!s) {
+        s = &shapes[0];
+        for (size_t i = 1; i < sizeof shapes / sizeof *shapes; i++)
+            if (shapes[i].last < s->last) s = &shapes[i];
+        *s = (DepthShape){d->format, d->width, d->height, 0, 0};
+    }
+    if (s->last != stamp) s->prev = s->last, s->last = stamp;
+}
+
+static int shape_recent(const VkExecTarget *d, uint64_t stamp) {
+    if (!d->image || !(d->aspect & VK_IMAGE_ASPECT_STENCIL_BIT)) return 0;
+    const DepthShape *s = shape_find(d);
+    return s && tfr_within(s->last, s->prev, stamp);
 }
 
 int vk_exec_targets_recent(VkExec *ex, int any) {
@@ -499,7 +540,7 @@ int vk_exec_targets_recent(VkExec *ex, int any) {
         if (tfr_recent(t, stamp)) recent++;
         else if (!any) return 0;
     }
-    return any ? recent > 0 : n > 0;
+    return any ? recent > 0 || shape_recent(&ex->depth, stamp) : n > 0;
 }
 
 // One line naming each target of the current pass: format, extent, layer and the two frames it was last rendered in
@@ -646,7 +687,7 @@ void vk_exec_pass_end(VkExec *ex) {
     uint64_t stamp = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) + 1;
     for (int i = 0; i < 8; i++)
         if (ex->color[i].image) vk_texture_gpu_written(ex->color[i].tex), tfr_note(&ex->color[i], stamp);
-    if (ex->depth.image) vk_texture_gpu_written(ex->depth.tex), tfr_note(&ex->depth, stamp);
+    if (ex->depth.image) vk_texture_gpu_written(ex->depth.tex), tfr_note(&ex->depth, stamp), shape_note(&ex->depth, stamp);
     if (ex->fsr3_armed) vk_fsr3_resolve(ex);
     vk_exec_oq_after_pass(ex);
 }
@@ -898,25 +939,41 @@ static void set_rt(VkExec *ex, const p_set_rt *r) {
 // A part also spans at least XC2_SPLIT_US (1000) of replay time: a split costs about 40 us of the render thread
 // (vkQueueSubmit2, a command buffer, the mirror prologue), and a fight frame of 2,000 draws made 15 parts on the 7900X;
 // a millisecond of recording is a fraction of a millisecond of GPU work, so the GPU still starts early.
-static int split_n = -1, split_draws, part_start;
-static uint64_t split_ns, part_t0;
+typedef struct { int draws; uint64_t ns; } SplitPolicy;
+static SplitPolicy split;
+static int split_draws, part_start;
+static uint64_t part_t0;
 static uint64_t n_parts, n_subs;
 
-static void maybe_split(VkExec *ex) {
-    if (split_n < 0) {
-        split_n = cfg_int("XC2_SPLIT_DRAWS");
+// Pick once per submission. Even a long replay crossing an A/B boundary uses one pair of thresholds.
+static void split_begin(void) {
+    static int mode = -1;
+    static SplitPolicy normal, alternate;
+    if (mode < 0) {
+        int split_n = cfg_int("XC2_SPLIT_DRAWS");
         // With shadow-storage captures the replay has a thread of its own, and each part is a submit ioctl on its
         // time: on the Steam Deck (RADV) a quarter of the replay thread was in ioctl, and one part per submission gave
         // 57.5 fps against 55.5 over a moving camera in town, with no worse frames. Set XC2_SPLIT_DRAWS to split anyway.
         if (!cfg_is_set("XC2_SPLIT_DRAWS") && vk_mem_shadow_captures()) split_n = 0;
         if (split_n < 0) split_n = 0;
         int us = cfg_int("XC2_SPLIT_US");
-        split_ns = us > 0 ? (uint64_t)us * 1000 : 0;
+        normal = (SplitPolicy){split_n, us > 0 ? (uint64_t)us * 1000 : 0};
         rt_log("vk: replay command buffer split every %d draws between passes, parts of at least %d us%s", split_n,
                us > 0 ? us : 0, split_n ? "" : " (off)");
+        mode = rt_knob("SPLIT_ALT", "0");
+        if (mode) {
+            int draws = cfg_int("XC2_SPLIT_ALT_DRAWS"), delay = cfg_int("XC2_SPLIT_ALT_US");
+            alternate = (SplitPolicy){draws > 0 ? draws : 0, delay > 0 ? (uint64_t)delay * 1000 : 0};
+            rt_log("vk: alternate replay split (%s): %d draws, minimum %d us%s", mode == 2 ? "ab" : "always",
+                   alternate.draws, delay > 0 ? delay : 0, alternate.draws ? "" : " (off)");
+        }
     }
-    if (!split_n || ex->in_pass || split_draws < split_n) return;
-    if (split_ns && kern_now_ns() - part_t0 < split_ns) return;   // split_draws stays: the next draw asks again
+    split = RT_KNOB_ON(mode) ? alternate : normal;
+}
+
+static void maybe_split(VkExec *ex) {
+    if (ex->in_pass) return;
+    if (split.ns && kern_now_ns() - part_t0 < split.ns) return;   // split_draws stays: the next draw asks again
     split_draws = 0;
     if (ex->recorded == part_start) return;
     ex->cb = vk_sync_split();
@@ -1021,7 +1078,7 @@ static void walk(VkExec *ex, const op_hdr *h, int depth) {
             break;
         default: rt_fatal("vk: op %s has no replay handler", nvn_op_name(h->op));
         }
-        if (split_draws >= split_n) maybe_split(ex);
+        if (split.draws && split_draws >= split.draws) maybe_split(ex);
         h = nvn_op_next(h);
     }
 }
@@ -1054,6 +1111,7 @@ int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t 
     ex->barrier_at = -1;
     ex->nfbl = 0;   // the previous command buffer ended with a full barrier: every image is in GENERAL
     vk_exec_frame.submits++;
+    split_begin();
     split_draws = part_start = 0;
     part_t0 = kern_now_ns();
     x_here = 1;

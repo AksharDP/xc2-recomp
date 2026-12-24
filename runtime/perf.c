@@ -14,7 +14,7 @@
 #include "prof.h"
 #include "platform/platform.h"
 
-volatile uint32_t prof_render_tid, prof_main_tid, prof_replay_tid;
+volatile uint32_t prof_render_tid, prof_main_tid, prof_replay_tid, prof_present_tid;
 
 __attribute__((weak)) int prof_sampler_start(void) {
     if (cfg_get("XC2_PROFILE")) rt_log("prof: XC2_PROFILE: no sampling profiler on this OS");
@@ -112,6 +112,7 @@ uint64_t perf_begin(void) { return kern_now_ns(); }
 
 void perf_replay_thread(void) { prof_replay_tid = plat_thread_id(); }
 void perf_main_thread(void) { prof_main_tid = plat_thread_id(); }
+void perf_present_thread(void) { prof_present_tid = plat_thread_id(); }
 
 void perf_end(int kind, uint64_t t0) {
     if (!t0) return;
@@ -267,8 +268,11 @@ static uint64_t ft_frame(uint64_t frame, uint64_t now, uint64_t d) {
     // seen (its start-up stalls are seconds long, and the game shows no title until it is over). Without the XC2 build
     // (kind -1) nothing is left out. The first present counts as a sighting too.
     static int title_seen;
-    int kind = frame_menu_kind();
-    if (kind == 1) title_seen = 1;
+    // Continue can leave the title before its backdrop reaches state 2. The screen
+    // still marks the end of boot even when an event is playing over it.
+    int title_up;
+    int kind = frame_menu_kind(&title_up);
+    if (title_up) title_seen = 1;
     if (!summary_t0) {   // the first present starts the period; there is no interval yet
         summary_t0 = now;
         ft.t0 = now;

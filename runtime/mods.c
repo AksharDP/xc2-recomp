@@ -33,6 +33,7 @@
 // build-cache/exefs.data, stored into the loaded main before the game runs (mods_exefs_data), as emulators apply a patch
 // file to the module before its dynamic linker runs.
 #include <ctype.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -346,6 +347,18 @@ typedef struct {
     int unsupported;
 } ExefsWalk;
 
+// Keep ownership for every file counted in data_bytes. Grow in blocks so
+// large mods do not need a separate allocation per patch.
+static void add_patch_key(uint32_t **keys, int *n, const char *key) {
+    if (*n == INT_MAX) rt_fatal("mods: too many patches");
+    if (*n % 16 == 0) {
+        uint32_t *p = realloc(*keys, ((size_t)*n + 16) * sizeof *p);
+        if (!p) rt_fatal("mods: out of memory");
+        *keys = p;
+    }
+    (*keys)[(*n)++] = (uint32_t)strtoul(key, NULL, 16);
+}
+
 // One file of an exefs folder: its build, then its status line.
 static int exefs_file_cb(const char *leaf, int kind, uint64_t size, void *ctx) {
     (void)size;
@@ -395,12 +408,12 @@ static int exefs_file_cb(const char *leaf, int kind, uint64_t size, void *ctx) {
     if (!strcmp(kind_s, "unsupported")) {
         if (!w->unsupported) snprintf(m->note, sizeof m->note, "%s: %s", leaf, note);
         w->unsupported = 1;
-    } else if (!strcmp(kind_s, "code") && m->nsets < (int)(sizeof m->sets / sizeof *m->sets)) {
-        m->sets[m->nsets++] = (uint32_t)strtoul(key, NULL, 16);
+    } else if (!strcmp(kind_s, "code")) {
+        add_patch_key(&m->sets, &m->nsets, key);
         size_t k = strlen(m->overrides);
         if (*over) snprintf(m->overrides + k, sizeof m->overrides - k, "%s%s", k ? "," : "", over);
-    } else if (!strcmp(kind_s, "data") && m->ndata < (int)(sizeof m->data / sizeof *m->data)) {
-        m->data[m->ndata++] = (uint32_t)strtoul(key, NULL, 16);
+    } else if (!strcmp(kind_s, "data")) {
+        add_patch_key(&m->data, &m->ndata, key);
     } else if (!strcmp(kind_s, "other")) {
         m->other_version++;
     }
@@ -680,6 +693,10 @@ void mods_probe_cache(const char *status, const char *data) {
 
 void mods_rescan(void) {
     aoc_free();
+    for (int i = 0; i < nmods; i++) {
+        free(mods[i].sets);
+        free(mods[i].data);
+    }
     free(mods);
     mods = NULL;
     nmods = 0;

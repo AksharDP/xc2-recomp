@@ -83,9 +83,10 @@ class TitlesTest(unittest.TestCase):
     def test_patch_tables(self):
         self.assertEqual(US.patch_table('3.0.1'), 'patches-v301.txt')
         self.assertEqual(JP.patch_table('3.0.0'), 'patches-v301.txt')
-        self.assertEqual(JP.patch_table('3.0.1'), 'patches-v301jp.txt')   # no such update: no table is shared
-        self.assertTrue(JP.expected('3.0.0').is_file())
-        self.assertTrue((ROOT / 'recomp' / JP.patch_table('3.0.0')).is_file())
+        self.assertEqual(JP.patch_table('3.0.1'), 'patches-v301.txt')
+        self.assertEqual(JP.patch_table('3.0.2'), 'patches-v302jp.txt')   # any other update has its own
+        self.assertTrue(JP.expected('3.0.0').is_file() and JP.expected('3.0.1').is_file())
+        self.assertTrue((ROOT / 'recomp' / JP.patch_table('3.0.1')).is_file())
 
 
 class SelectTest(unittest.TestCase):

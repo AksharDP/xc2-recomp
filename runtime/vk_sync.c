@@ -41,7 +41,7 @@ static uint64_t cur_fence;    // the value of the submission being recorded
 static PlatMutex st_lock = PLAT_MUTEX_INIT;
 static PlatCond cv_work = PLAT_COND_INIT;   // a submission, a callback or stop
 static PlatCond cv_done = PLAT_COND_INIT;   // done advanced
-static uint64_t issued, done;     // newest submitted value; newest value whose side effects ran
+static uint64_t issued, done;     // newest value committed to queue order; newest value whose side effects ran
 static uint64_t reserved;         // asynchronous replay: newest value handed out before its submission (>= issued)
 static int stop;
 static Pending *queue;            // side effects in the order they were added
@@ -305,32 +305,33 @@ static VkCommandBuffer prologue(VkCtx *c, uint64_t fence) {
     return cb;
 }
 
+// sub_lock held. Starting the recorder first queues the begin, marker and timestamp commands
+// in that order. By default all three still run on the submitting thread before recording.
+static void start_part(VkCommandBuffer cb, uint64_t fence) {
+    static int mode = -1;
+    if (mode < 0) {
+        mode = rt_knob("REC_BEGIN", "0");
+        if (mode) rt_log("vk_rec: queue the begin of recorded parts (XC2_REC_BEGIN=%d)", mode);
+    }
+    int early = RT_KNOB_ON(mode);
+    if (early) rec_begin(cb);
+    rec_begin_cb(cb, fence);
+    ts_begin(cb);
+    if (!early) rec_begin(cb);
+}
+
 VkCommandBuffer vk_sync_split(void) {
     VkCtx *c = vk_ctx();
     VkCommandBuffer cb = slots[cur_slot].cb;
     ts_end(cb, cur_fence);
-    if (!rec_end_cb(cb, 0, 0)) vkEndCommandBuffer(cb);   // every command of the part is in cb, ended by its recorder
+    int owned = rec_end_cb(cb, 0, 0);
+    if (!owned) vkEndCommandBuffer(cb);   // every command of the part is in cb, ended by its recorder
     vk_upload_flush(0);   // the uploads this part asked for precede it in queue order
     VkCommandBuffer pro = prologue(c, cur_fence);
-    VkCommandBufferSubmitInfo cbi[2] = {{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = pro},
-                                        {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = cb}};
-    VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .commandBufferInfoCount = pro ? 2 : 1,
-                        .pCommandBufferInfos = pro ? cbi : cbi + 1};
-    vk_queue_lock();
-    VkResult r = vkQueueSubmit2(c->gfx_queue, 1, &si, VK_NULL_HANDLE);
-    vk_queue_unlock();
-    if (r != VK_SUCCESS) {
-        vk_device_fault_report(r);
-        rt_fatal("vk: vkQueueSubmit2 of a part of value %llu failed (%d)", (unsigned long long)cur_fence, (int)r);
-    }
+    rec_submit(c->gfx_queue, pro, cb, VK_NULL_HANDLE, cur_fence, owned);
     vk_mem_note_submit(cur_fence);   // objects destroyed from here on may be in use by the part just submitted
     CmdSlot *s = take_slot(c, cur_fence);   // the submitted part keeps its slot until the value is reached
-    VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-                                   .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
-    vkBeginCommandBuffer(s->cb, &bi);
-    vk_crumb(s->cb, VK_CRUMB_SUBMIT, cur_fence);
-    ts_begin(s->cb);
-    rec_begin(s->cb);
+    start_part(s->cb, cur_fence);
     return s->cb;
 }
 
@@ -353,39 +354,21 @@ uint64_t vk_sync_submit(const uint64_t *handles, int n) {
     uint64_t fence = __atomic_load_n(&issued, __ATOMIC_ACQUIRE) + 1;
     cur_fence = fence;
     CmdSlot *s = take_slot(c, fence);
-    VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-                                   .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     uint64_t t0 = perf_begin();
-    vkBeginCommandBuffer(s->cb, &bi);
-    vk_crumb(s->cb, VK_CRUMB_SUBMIT, fence);
-    ts_begin(s->cb);
-    rec_begin(s->cb);
+    start_part(s->cb, fence);
     int recorded = vk_exec_record(s->cb, handles, n, fence);
     s = &slots[cur_slot];   // the last part (vk_sync_split)
     if (recorded) ts_end(s->cb, fence);
     else ts_drop();
     // The recorder is done with the part: the end-of-submission crumb, then the end, by the recorder when it records.
-    if (!rec_end_cb(s->cb, VK_CRUMB_SUBMIT_END, fence)) vkEndCommandBuffer(s->cb);
+    int owned = rec_end_cb(s->cb, VK_CRUMB_SUBMIT_END, fence);
+    if (!owned) vkEndCommandBuffer(s->cb);
     perf_replay(t0);
     // After the recording: the uploads it asked for (and every earlier one) precede it in queue order.
     vk_upload_flush(0);
     VkCommandBuffer pro = prologue(c, fence);
     s = &slots[cur_slot];
-    VkCommandBufferSubmitInfo cbi[2] = {{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = pro},
-                                        {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = s->cb}};
-    VkSemaphoreSubmitInfo sig = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = c->timeline,
-                                 .value = fence, .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
-    VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
-                        .commandBufferInfoCount = (pro ? 1u : 0u) + (recorded ? 1u : 0u),
-                        .pCommandBufferInfos = pro ? cbi : cbi + 1, .signalSemaphoreInfoCount = 1,
-                        .pSignalSemaphoreInfos = &sig};
-    vk_queue_lock();
-    VkResult r = vkQueueSubmit2(c->gfx_queue, 1, &si, VK_NULL_HANDLE);
-    vk_queue_unlock();
-    if (r != VK_SUCCESS) {
-        vk_device_fault_report(r);
-        rt_fatal("vk: vkQueueSubmit2 of value %llu failed (%d)", (unsigned long long)fence, (int)r);
-    }
+    rec_submit(c->gfx_queue, pro, recorded ? s->cb : VK_NULL_HANDLE, c->timeline, fence, owned);
     s->fence = recorded ? fence : 0;
     vk_mem_note_submit(fence);
     plat_mutex_lock(&st_lock);
@@ -396,6 +379,14 @@ uint64_t vk_sync_submit(const uint64_t *handles, int n) {
     if (++subs % 4096 == 0) rec_stats_log();
     plat_mutex_unlock(&sub_lock);
     return fence;
+}
+
+// A release can evict images and views referenced by recorded, unsubmitted draws.
+// Hold the submit lock until defer can see the timeline value of those draws.
+void vk_sync_texture_release(const tex_t *t) {
+    plat_mutex_lock(&sub_lock);
+    vk_texture_release(t);
+    plat_mutex_unlock(&sub_lock);
 }
 
 void vk_completion_add(uint64_t fence, void (*fn)(void *), void *arg) {
@@ -518,6 +509,8 @@ void vk_sync_shutdown(void) {
         for (int i = 0; i < nleft; i++) left[i].fn(left[i].arg);
         free(left);
         plat_mutex_lock(&sub_lock);
+        // A timeline signal can be observed before the submitting driver call has returned.
+        rec_drain();
         VkCtx *c = vk_ctx();
         if (c && cmd_pool) vkDestroyCommandPool(c->device, cmd_pool, NULL);
         perf_gpu_stats = NULL;

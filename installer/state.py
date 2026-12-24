@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 
+LOCK_NAME = '.xc2-install.lock'
 NAME = 'xc2-install.json'
 LEGACY = 'xcx-install.json'   # the name before the rename to XC2; load renames it when NAME is absent
 FORMAT = 1
@@ -25,6 +26,30 @@ class StateError(Exception):
     def __init__(self, id, path):
         super().__init__(id)
         self.id, self.path = id, path
+
+
+def lock_destination(dest):
+    """Return an open lock held through the last state save, independent of the chosen temp folder."""
+    if dest.exists() and not dest.is_dir():
+        raise StateError('check.dest_not_folder', dest)
+    try:
+        dest.mkdir(parents=True, exist_ok=True)
+        # Never unlink the file. Another installer could still have its inode open.
+        lock = (dest / LOCK_NAME).open('a+b')
+    except OSError as e:
+        raise StateError('check.dest_unreachable', dest) from e
+    try:
+        if os.name == 'nt':
+            import msvcrt
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as e:
+        lock.close()
+        raise StateError('check.dest_locked', dest) from e
+    return lock
 
 
 def empty(release):

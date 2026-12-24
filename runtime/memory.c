@@ -16,6 +16,7 @@
 #include "cfg.h"
 #include "flight.h"
 #include "host.h"
+#include "memory_pressure.h"
 #include "platform/platform.h"
 #include "replay.h"
 
@@ -52,6 +53,14 @@ static RtGuestLayout L;
 static uint64_t mods_lo, mods_hi;   // fixed module window
 static PlatMutex lock = PLAT_MUTEX_INIT;
 static uint64_t heap_size, alias_bytes;
+// SetHeapSize changes the guest-visible size in 2 MiB steps. Back each half independently.
+#define HEAP_UNIT (1ull << 20)
+static int lazy_heap;
+static uint8_t backed[HEAP_CAP / HEAP_UNIT];
+static uint64_t backed_bytes, heap_faults, heap_fault_ns;
+// A fault may come from a copy already under lock. Never acquire lock from this mutex.
+// Mapping operations take frz_lock inside heap_lock, never the reverse.
+static PlatMutex heap_lock = PLAT_MUTEX_INIT;
 static uint8_t *alias_pages;        // 1 per mapped 4 KiB page of the alias region
 typedef struct { uint64_t dst, src, size; } StackMap;
 static StackMap stack_maps[MAX_STACK_MAPS];
@@ -253,6 +262,7 @@ static void read_busy_locked(uint64_t a, uint64_t n, int delta) {
 }
 
 void mem_read_begin(uint64_t a, uint64_t n) {
+    mem_heap_prepare(a, n);
     if (frz_read_hold < 0) {
         const char *e = cfg_get("XC2_FRZ_READ");
         frz_read_hold = e && !strcmp(e, "hold");
@@ -327,8 +337,13 @@ void mem_freeze_stats(uint64_t *frozen, uint64_t *freezes, uint64_t *fault_thaws
 
 // The first write into a frozen region thaws it and retries. A fault in a region another thread thawed meanwhile
 // retries too; any other fault goes on to the crash handler.
+static int heap_fault(uint64_t a);
+
 // The platform's write-fault hook (plat_mem_fault_hook): 1 retries the write.
 static int thaw_fault(uint64_t a) {
+    if (lazy_heap && a >= L.heap.base && a - L.heap.base < mem_heap_committed() &&
+        !__atomic_load_n(&backed[(a - L.heap.base) / HEAP_UNIT], __ATOMIC_ACQUIRE))
+        return heap_fault(a);
     if (a >= RT_ADDRESS_LIMIT || !watched(a, 1)) return 0;
     plat_mutex_lock(&frz_lock);
     int was = frz[a >> FRZ_SHIFT];
@@ -339,14 +354,39 @@ static int thaw_fault(uint64_t a) {
     return plat_mem_state(a & ~(PAGE - 1), (a & ~(PAGE - 1)) + PAGE, &end) == PLAT_PROT_RW;
 }
 
+uint32_t mem_trim_pending;
+
 // Mapping changes thaw the regions they touch and run under frz_lock, so no freeze sees them half done.
-static void commit(uint64_t a, uint64_t n, const char *what) {
+static int commit_once(uint64_t a, uint64_t n) {
     plat_mutex_lock(&frz_lock);
     thaw_range_locked(a, n, 3);
-    int ok = !n || plat_mem_commit(a, n);
-    if (ok) rec_note_commit(a, n);   // replay.h: a replay commits the same pages, whether or not the CPU writes them
+    int status = n ? plat_mem_commit_status(a, n) : 1;
+    if (status == 1) rec_note_commit(a, n);   // only the successful mapping belongs in the replay
     plat_mutex_unlock(&frz_lock);
-    if (!ok) rt_fatal("memory: commit %s %#llx+%#llx failed", what, (unsigned long long)a, (unsigned long long)n);
+    return status;
+}
+
+static void commit(uint64_t a, uint64_t n, const char *what) {
+    int status = commit_once(a, n);
+    if (status == 1) return;
+    if (status < 0) {
+        // Windows can temporarily refuse commits while growing a managed page file.
+        // Sleep outside frz_lock and thaw again in case a freeze intervened.
+        uint64_t start = plat_now_ms(), next_trim = 0;
+        for (;;) {
+            uint64_t elapsed = plat_now_ms() - start;
+            if (elapsed >= 30000) break;
+            if (elapsed >= next_trim) {
+                mem_request_trim();
+                next_trim = elapsed + 1000;
+            }
+            plat_sleep_ms(elapsed < 100 ? 10 : 100);
+            status = commit_once(a, n);
+            if (status == 1) return;
+            if (!status) break;
+        }
+    }
+    rt_fatal("memory: commit %s %#llx+%#llx failed", what, (unsigned long long)a, (unsigned long long)n);
 }
 
 static void decommit(uint64_t a, uint64_t n, const char *what) {
@@ -356,6 +396,71 @@ static void decommit(uint64_t a, uint64_t n, const char *what) {
     int ok = !n || plat_mem_decommit(a, n);
     plat_mutex_unlock(&frz_lock);
     if (!ok) rt_fatal("memory: decommit %s %#llx+%#llx failed", what, (unsigned long long)a, (unsigned long long)n);
+}
+
+// heap_lock held. Coalesce holes but never recommit a protected stack source.
+static void back_units(uint64_t first, uint64_t end) {
+    while (first < end) {
+        if (__atomic_load_n(&backed[first], __ATOMIC_RELAXED)) {
+            ++first;
+            continue;
+        }
+        uint64_t stop = first + 1;
+        while (stop < end && !__atomic_load_n(&backed[stop], __ATOMIC_RELAXED)) ++stop;
+        uint64_t bytes = (stop - first) * HEAP_UNIT;
+        commit(L.heap.base + first * HEAP_UNIT, bytes, "guest heap");
+        backed_bytes += bytes;
+        while (first < stop) __atomic_store_n(&backed[first++], 1, __ATOMIC_RELEASE);
+    }
+}
+
+void mem_heap_prepare(uint64_t a, uint64_t n) {
+    if (!lazy_heap || !n || n > UINT64_MAX - a) return;
+    uint64_t base = L.heap.base, end = a + n;
+    if (end <= base || a >= base + mem_heap_committed()) return;
+    uint64_t first = a <= base ? 0 : (a - base) / HEAP_UNIT;
+    uint64_t stop = (end - base - 1) / HEAP_UNIT + 1;
+    uint64_t limit = mem_heap_committed() / HEAP_UNIT;
+    if (stop > limit) stop = limit;
+    while (first < stop && __atomic_load_n(&backed[first], __ATOMIC_ACQUIRE)) ++first;
+    if (first >= stop) return;
+    plat_mutex_lock(&heap_lock);
+    limit = mem_heap_committed() / HEAP_UNIT;
+    back_units(first, stop < limit ? stop : limit);
+    plat_mutex_unlock(&heap_lock);
+}
+
+static int heap_fault(uint64_t a) {
+    uint64_t offset = a - L.heap.base;
+    if (offset >= mem_heap_committed()) return 0;
+    uint64_t start = plat_now_ns(), unit = offset / HEAP_UNIT;
+    plat_mutex_lock(&heap_lock);
+    int retry = 0;
+    if (offset < mem_heap_committed()) {
+        if (!__atomic_load_n(&backed[unit], __ATOMIC_RELAXED)) {
+            back_units(unit, unit + 1);
+            retry = 1;
+        } else {
+            // Another thread may have handled this fault. A moved stack remains inaccessible.
+            uint64_t end;
+            int state = plat_mem_state(a & ~(PAGE - 1), (a & ~(PAGE - 1)) + PAGE, &end);
+            retry = state == PLAT_PROT_RW || state == PLAT_PROT_READ;
+        }
+        heap_faults++;
+        heap_fault_ns += plat_now_ns() - start;
+    }
+    plat_mutex_unlock(&heap_lock);
+    return retry;
+}
+
+void mem_heap_report(void) {
+    if (!lazy_heap) return;
+    plat_mutex_lock(&heap_lock);
+    uint64_t size = mem_heap_committed(), bytes = backed_bytes, faults = heap_faults, ns = heap_fault_ns;
+    plat_mutex_unlock(&heap_lock);
+    rt_log("memory: lazy heap %llu of %llu MiB committed, %llu faults, %.2f ms total",
+           (unsigned long long)(bytes >> 20), (unsigned long long)(size >> 20),
+           (unsigned long long)faults, ns / 1e6);
 }
 
 static void protect(uint64_t a, uint64_t n, int prot, const char *what) {
@@ -415,6 +520,18 @@ void mem_init(void) {
         .pool = pool ? strtoull(pool, NULL, 0) : DEFAULT_POOL + res_heap_extra_bytes(),   // resolution.c
     };
     if (!L.pool) rt_fatal("memory: XC2_APP_POOL is 0");
+#ifdef _WIN32
+    if (cfg_bool("XC2_HEAP_LAZY")) {
+        if (cfg_get("XC2_RECORD")) {
+            rt_log("memory: recording requires eager heap backing");
+        } else if (plat_mem_read_hook(heap_fault)) {
+            lazy_heap = 1;
+            rt_log("memory: committing the guest heap on demand");
+        } else {
+            rt_log("memory: fault handler unavailable, keeping eager heap backing");
+        }
+    }
+#endif
 }
 
 const RtGuestLayout *mem_layout(void) { return &L; }
@@ -463,9 +580,15 @@ uint32_t mem_set_heap_size(uint64_t size, uint64_t *addr) {
                (unsigned long long)HEAP_CAP, (unsigned long long)image_bytes(), (unsigned long long)L.pool);
         return R_INVALID_STATE;
     }
-    if (size > heap_size) commit(L.heap.base + heap_size, size - heap_size, "heap");
+    if (lazy_heap) plat_mutex_lock(&heap_lock);
+    if (!lazy_heap && size > heap_size) commit(L.heap.base + heap_size, size - heap_size, "heap");
     if (size < heap_size) decommit(L.heap.base + size, heap_size - size, "heap");
+    if (lazy_heap) {
+        for (uint64_t i = size / HEAP_UNIT; i < heap_size / HEAP_UNIT; ++i)
+            if (__atomic_exchange_n(&backed[i], 0, __ATOMIC_RELEASE)) backed_bytes -= HEAP_UNIT;
+    }
     __atomic_store_n(&heap_size, size, __ATOMIC_RELEASE);
+    if (lazy_heap) plat_mutex_unlock(&heap_lock);
     plat_mutex_unlock(&lock);
     rt_logf("memory: SetHeapSize %#llx at %#llx\n", (unsigned long long)size, (unsigned long long)L.heap.base);
     if (addr) *addr = L.heap.base;
@@ -590,6 +713,7 @@ static uint32_t stack_move(int unmap, uint64_t dst, uint64_t src, uint64_t n) {
                 r = R_INVALID_REGION;
                 goto out;
             }
+        if (in_heap) mem_heap_prepare(src, n);
         commit(dst, n, "moved stack");
         memcpy((void *)(uintptr_t)dst, (const void *)(uintptr_t)src, n);
         protect(src, n, PLAT_PROT_NONE, "moved stack source");

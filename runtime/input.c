@@ -16,9 +16,16 @@
 
 #include "cfg.h"
 #include "dbgcon.h"
+#include "gyro_drift.h"
+#include "steam_motion.h"
+#include "gyro_calibration.h"
 #include "host.h"
 #include "input.h"
 #include "input_map.h"
+#ifdef __linux__
+#include "pad_background.h"
+static _Atomic int pad_requires_focus;
+#endif
 #include "input_script.h"
 #include "input_wsys.h"
 #include "nvn_api.h"
@@ -31,6 +38,7 @@ enum { STICK_MAX = 32767, STICK_DIR = 16384, TRIGGER_ON = 16384, RESCAN_MS = 100
 static PlatMutex lock = PLAT_MUTEX_INIT;
 static int state;                    // 0 not started, 1 running, -1 disabled or SDL failed
 static SDL_Gamepad *pad;
+static SteamMotion steam_motion;
 static uint64_t next_scan;
 static int pad_rumble;               // the open gamepad has rumble motors
 static volatile int32_t pad_labels[4];  // ... and the labels of its south, east, west, north buttons (PAD_LABEL_*), any thread
@@ -39,6 +47,24 @@ static int pad_layout = -1;          // PAD_LAYOUT_* in effect for the open game
 static unsigned pad_layout_seen;
 static volatile int32_t pad_layout_shown = -1;   // pad_layout for the menu (any thread), -1 without a gamepad
 static SDL_JoystickID sensor_pad;    // the gamepad whose sensors the motion thread set up, 0 none
+static uint64_t sensor_key;
+// SDL can deliver events on a different thread. Keep the device and both freshness bits
+// in one word so a report from a disconnected device cannot mark the next pad fresh.
+static uint64_t sensor_reports;
+static bool SDLCALL sensor_filter(void *unused, SDL_Event *event) {
+    (void)unused;
+    if (event->type != SDL_EVENT_GAMEPAD_SENSOR_UPDATE) return true;
+    const SDL_GamepadSensorEvent *s = &event->gsensor;
+    uint64_t bit = s->sensor == SDL_SENSOR_GYRO ? 1 : s->sensor == SDL_SENSOR_ACCEL ? 2 : 0;
+    uint64_t old = __atomic_load_n(&sensor_reports, __ATOMIC_RELAXED);
+    while (bit && (old >> 2) == s->which && !(old & bit)) {
+        if (__atomic_compare_exchange_n(&sensor_reports, &old, old | bit, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) break;
+    }
+    return false;   // Don't wake the SDL window thread for each motion sample.
+}
+static int tracking_reports;
+static GyroMeasure measurement;
+static int gyro_status;   // protected by lock, as are measurement and sensor_key
 static int sensor_ok;                // ... and it has both sensors, enabled
 static int motion_thread;            // 0 not started, 1 running, -1 off (XC2_MOTION=0, no SDL)
 
@@ -79,28 +105,27 @@ static void script_load(void) {
         char *h = strchr(line, '#');
         if (h) *h = 0;
         char name[32];
-        double at;
-        int off = 0, timed = line[0] == '@';
-        if (sscanf(line + timed, "%lf %31s%n", &at, name, &off) < 2 || at < 0) continue;
-        off += timed;
-        double unit = timed ? 1000.0 : 1.0;   // ms to us, or presents
-        ScriptEv e = {.at = (uint64_t)(at * unit + 0.5), .hold = timed ? 66667 : 4, .bit = -1, .timed = timed};
+        uint64_t at;
+        int timed;
+        const char *args = input_script_parse_head(line, ln == 1, &timed, &at, name);
+        if (!args) continue;
+        ScriptEv e = {.at = at, .bit = -1, .timed = timed};
         long a, b;
-        double c;
         if (!strcmp(name, "LSTICK") || !strcmp(name, "RSTICK")) {
-            int n = sscanf(line + off, "%ld %ld %lf", &a, &b, &c);
+            int off = 0;
+            int n = sscanf(args, "%ld %ld%n", &a, &b, &off);
             if (n < 2) { rt_log("input: script line %d: %s needs x y [hold]", ln, name); continue; }
             e.stick = name[0] == 'L' ? 1 : 2; e.x = (int32_t)a; e.y = (int32_t)b;
-            if (n >= 3 && c > 0) e.hold = (uint64_t)(c * unit + 0.5);
+            args += off;
             snprintf(e.text, sizeof e.text, "%s %d %d", name, e.x, e.y);
         } else {
             for (size_t i = 0; i < sizeof script_buttons / sizeof *script_buttons; i++)
                 if (!strcmp(name, script_buttons[i].name)) e.bit = script_buttons[i].bit;
             if (!strcmp(name, "CAPTURE")) e.bit = SCRIPT_CAPTURE;
             if (e.bit < 0) { rt_log("input: script line %d: unknown button %s", ln, name); continue; }
-            if (sscanf(line + off, "%lf", &c) == 1 && c > 0) e.hold = (uint64_t)(c * unit + 0.5);
             snprintf(e.text, sizeof e.text, "%s", name);
         }
+        if (!input_script_hold(args, timed, &e.hold)) continue;
         if (script_n == cap) {
             cap = cap ? cap * 2 : 32;
             script_ev = realloc(script_ev, (size_t)cap * sizeof *script_ev);
@@ -121,29 +146,32 @@ static void script_log(const ScriptEv *event, uint64_t frame, uint64_t tick, int
 
 // The debug console's hold command (dbgcon.c): button names of the input script, LSTICK x y and RSTICK x y, pressed
 // on top of everything else until it ends.
-static void dbgcon_apply(uint64_t *b, int32_t sl[2], int32_t sr[2]) {
+static int dbgcon_apply(uint64_t *b, int32_t sl[2], int32_t sr[2]) {
     char buf[256], *save = NULL;
-    if (!dbgcon_hold(buf, sizeof buf)) return;
+    if (!dbgcon_hold(buf, sizeof buf)) return 0;
+    int wrote_right = 0;
     for (char *t = strtok_r(buf, " \r\n", &save); t; t = strtok_r(NULL, " \r\n", &save)) {
         if (!strcmp(t, "LSTICK") || !strcmp(t, "RSTICK")) {
             char *x = strtok_r(NULL, " \r\n", &save), *y = x ? strtok_r(NULL, " \r\n", &save) : NULL;
             if (!y) break;
             int32_t *s = t[0] == 'L' ? sl : sr;
+            if (s == sr) wrote_right = 1;
             s[0] = (int32_t)strtol(x, NULL, 10), s[1] = (int32_t)strtol(y, NULL, 10);
             continue;
         }
         for (size_t i = 0; i < sizeof script_buttons / sizeof *script_buttons; i++)
             if (!strcmp(t, script_buttons[i].name)) *b |= 1ull << script_buttons[i].bit;
     }
+    return wrote_right;
 }
 
 // *capture is set while a CAPTURE event holds.
-static void script_apply(uint64_t *b, int32_t sl[2], int32_t sr[2], int *capture) {
+static int script_apply(uint64_t *b, int32_t sl[2], int32_t sr[2], int *capture) {
     if (!script_state) script_load();
-    if (!script_n) return;
+    if (!script_n) return 0;
     uint64_t frame = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
-    input_script_apply(script_ev, script_n, frame, frame_step_ticks(), frame_step_world_us(),
-                       b, sl, sr, capture, script_log);
+    return input_script_apply(script_ev, script_n, frame, frame_step_ticks(), frame_step_world_us(),
+                              b, sl, sr, capture, script_log);
 }
 
 // XC2_INPUT_RECORD=<file>: writes the merged input as XC2_INPUT_SCRIPT lines, one per button press and per stick
@@ -236,6 +264,19 @@ static void rec_apply(uint64_t b, const int32_t sl[2], const int32_t sr[2]) {
     if (wrote) fflush(rec);
 }
 
+// Under the input lock. Scale the camera step, keeping the stick axes and direction buttons intact.
+static float stick_sens_get(void) {
+    static unsigned seen;
+    static float speed;
+    unsigned ver = cfg_version();
+    if (!speed || seen != ver) {
+        double v = cfg_double("XC2_STICK_SENS");
+        speed = (float)(v < 0.1 ? 0.1 : v > 3 ? 3 : v);
+        seen = ver;
+    }
+    return speed;
+}
+
 static float mouse_sens = -1;              // XC2_MOUSE_SENS, 0 = mouse camera off; live (cfg_version)
 static unsigned mouse_sens_seen;
 
@@ -299,18 +340,18 @@ static void walk_get(void) {
 // got there at any sensitivity, so the slider seemed to do nothing. The patch set xc2fps scales the camera's yaw and
 // pitch speeds by the patch page's +0x5c, which frame_rate.c writes as the frame step times this.
 #define MOUSE_BOOST_MAX 8.0f
-static _Atomic float mouse_boost = 1.0f;
+static _Atomic float camera_boost = 1.0f;
 
-float input_camera_boost(void) { return atomic_load_explicit(&mouse_boost, memory_order_relaxed); }
+float input_camera_boost(void) { return atomic_load_explicit(&camera_boost, memory_order_relaxed); }
 
 // The mouse camera as a right-stick sample, held for the whole presented frame. Under `lock`.
-static void mouse_camera(int32_t out[2]) {
+static float mouse_camera(int32_t out[2], int discard) {
     static uint64_t frame = ~0ull, t0;
     static int32_t held[2];
     static float boost = 1.0f;
     uint64_t now = plat_now_ns();
     int32_t dx, dy;
-    if (!ikb_captured()) {
+    if (discard || !ikb_captured()) {
         ikb_mouse_take(&dx, &dy);
         held[0] = held[1] = 0;
         boost = 1.0f;
@@ -330,9 +371,9 @@ static void mouse_camera(int32_t out[2]) {
             boost = 1.0f;
         }
     }
-    atomic_store_explicit(&mouse_boost, boost, memory_order_relaxed);
     out[0] = held[0];
     out[1] = held[1];
+    return boost;
 }
 
 static float stick_dead[2] = {-1, -1};     // input_pad_deadzone of the left and right stick; live (cfg_version)
@@ -357,14 +398,17 @@ static void stick(SDL_GamepadAxis ax, SDL_GamepadAxis ay, float dead, int32_t ou
 static void scan_pads(void) {
     if (pad && SDL_GamepadConnected(pad)) return;
     if (pad) {
+        motion_release(&steam_motion);
         SDL_CloseGamepad(pad); pad = NULL; sensor_pad = 0; sensor_ok = 0;
+        gyro_status = GYRO_IDLE;
         plat_xchg32(&pad_layout_shown, -1);
         for (int i = 0; i < 4; i++) plat_xchg32(&pad_labels[i], PAD_LABEL_NONE);
         rt_log("input: gamepad disconnected");
     }
     int n = 0;
     SDL_JoystickID *ids = SDL_GetGamepads(&n);
-    for (int i = 0; ids && i < n && !pad; i++) pad = SDL_OpenGamepad(ids[i]);
+    for (int i = 0; ids && i < n && !pad; i++)
+        if (!motion_hidden(&steam_motion, ids[i])) pad = SDL_OpenGamepad(ids[i]);
     SDL_free(ids);
     if (!pad) return;
     pad_rumble = SDL_GetBooleanProperty(SDL_GetGamepadProperties(pad), SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false);
@@ -404,12 +448,15 @@ static int pad_layout_get(void) {
 // The XC2_BIND_* values last applied, one per line; the tables are built again when one changes (the menu's remapping rows write
 // them while the game runs). Under lock.
 static unsigned binds_seen = ~0u;
+static int gamepad_only;
+static _Atomic int suppress_keyboard;
 static char binds_applied[4096];
 
 static void binds_refresh(void) {
     unsigned v = cfg_version();
     if (v == binds_seen) return;
     binds_seen = v;
+    gamepad_only = cfg_bool("XC2_GAMEPAD_ONLY");
     char now[sizeof binds_applied];
     size_t len = 0;
     for (int a = 0; a < ACTION_COUNT; a++) {
@@ -419,6 +466,7 @@ static void binds_refresh(void) {
         len += (size_t)snprintf(now + len, len < sizeof now ? sizeof now - len : 0, "%s\n", s ? s : "");
     }
     if (!strcmp(now, binds_applied)) return;
+    if (*binds_applied) ikb_clear_taps();
     memcpy(binds_applied, now, sizeof now);
     input_map_configure();
 }
@@ -458,8 +506,19 @@ static void start(void) {
     binds_refresh();
     const char *e = cfg_get("XC2_INPUT");
     if (e && !strcmp(e, "none")) { state = -1; rt_log("input: disabled (XC2_INPUT=none)"); return; }
+#ifdef __linux__
+    pad_requires_focus = pad_background_apply(cfg_value("XC2_PAD_BACKGROUND"));
+#endif
+    if (cfg_bool("XC2_STEAM_MOTION") && cfg_bool("XC2_MOTION")) {
+        const char *src = cfg_value("XC2_STEAM_MOTION_SOURCE");
+        if (SDL_strlen(src) < sizeof steam_motion.source) {
+            SDL_strlcpy(steam_motion.source, src, sizeof steam_motion.source);
+            motion_reveal(&steam_motion);
+        }
+    }
     if (!SDL_Init(SDL_INIT_GAMEPAD)) { state = -1; rt_log("input: SDL gamepad init failed (%s), keyboard only", SDL_GetError()); }
     else state = 1;
+    if (state == 1) SDL_SetEventFilter(sensor_filter, NULL);
     if (state == 1) test_pad_attach();
     if (state == 1) {
         scan_pads();
@@ -485,6 +544,10 @@ static int pad_physical(uint8_t pd[PAD_COUNT]) {
     if ((!pad || !SDL_GamepadConnected(pad)) && plat_now_ns() / 1000000u >= next_scan) { next_scan = plat_now_ns() / 1000000u + RESCAN_MS; scan_pads(); }
     SDL_UpdateGamepads();
     if (!pad || !SDL_GamepadConnected(pad)) return 0;
+#ifdef __linux__
+    // SDL can expose an initial axis sample even when background events are disabled.
+    if (pad_requires_focus && !ikb_foreground()) return 0;
+#endif
     for (int p = PAD_SOUTH; p < PAD_ZL; p++) pd[p] = SDL_GetGamepadButton(pad, pad_sdl[p]);
     pd[PAD_ZL] = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > TRIGGER_ON;
     pd[PAD_ZR] = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > TRIGGER_ON;
@@ -518,21 +581,35 @@ int input_pad_stick_percent(double pct[2]) {
     return ok;
 }
 
-static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
+static void poll_merged(int taps, uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
     uint64_t b = 0;
     int32_t sl[2] = {0, 0}, sr[2] = {0, 0};
     int capture = 0;   // the Capture button held: SDL's MISC1 (Switch Pro Controller and Joy-Con Capture, Xbox Series
                        // Share, DualSense microphone button), outside the npad bits and the bindings
     plat_mutex_lock(&lock);
     if (!state) start();
+    int32_t mouse[2] = {0};
+    float boost = 1.0f;
+    int cursor_changed = 0;
     if (state > 0) {
         binds_refresh();
-        if (state == 1 && pad_read(&b, sl, sr)) capture = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_MISC1);
-        if (ikb_foreground()) {
+        int connected = state == 1 && pad_read(&b, sl, sr);
+        if (connected) capture = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_MISC1);
+        // Decide on connection, including an idle pad. A failed scan immediately restores keyboard input.
+        int suppress = gamepad_only && connected;
+        static int was_captured;
+        if (suppress != atomic_load(&suppress_keyboard)) {
+            ikb_clear_taps();
+            atomic_store(&suppress_keyboard, suppress);
+            cursor_changed = 1;
+            was_captured = 0;
+            int32_t ignored[2];
+            mouse_camera(ignored, 1);   // discard motion and camera boost from the previous input mode
+        }
+        if (!suppress && ikb_foreground()) {
             uint8_t down[KEY_COUNT] = {0};
             // Mouse buttons count only while the cursor is captured, and a button already held when the capture began
             // (the click that refocused the window) is ignored until it is released.
-            static int was_captured;
             static uint8_t mouse_ignore[KEY_COUNT];
             int cap = ikb_captured();
             // Only the keys the result reads: the bound ones, the walk key and the mouse buttons. On Windows each
@@ -544,7 +621,7 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
             if (walk_key > 0 && walk_key < KEY_COUNT) want[walk_key] = 1;
             for (int k = KEY_MOUSE_L; k <= KEY_MOUSE_X2; k++) want[k] = 1;
             for (int k = 1; k < KEY_COUNT; k++) {
-                down[k] = want[k] && ikb_down(k);
+                down[k] = want[k] && (taps ? ikb_take(k) : ikb_down(k));
                 if (k < KEY_MOUSE_L || k > KEY_MOUSE_X2) continue;
                 if (cap && !was_captured) mouse_ignore[k] = down[k];
                 if (!down[k]) mouse_ignore[k] = 0;
@@ -560,12 +637,13 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
             input_map_stick(down, 1, k);
             if (walk) k[0] = (int32_t)(k[0] * walk_scale), k[1] = (int32_t)(k[1] * walk_scale);
             pick(&sr[0], &sr[1], k[0], k[1]);
-            mouse_camera(k);
-            pick(&sr[0], &sr[1], k[0], k[1]);
+            boost = mouse_camera(mouse, 0);
         }
     }
-    script_apply(&b, sl, sr, &capture);
-    dbgcon_apply(&b, sl, sr);
+    // A scripted right stick replaces even a full mouse deflection and its boost.
+    int override_right = script_apply(&b, sl, sr, &capture);
+    override_right |= dbgcon_apply(&b, sl, sr);
+    float speed = override_right ? stick_sens_get() : input_camera_merge(sr, stick_sens_get(), mouse, boost);
     rec_apply(b, sl, sr);
     // One screenshot per press of the Capture button. The game never sees the button, as on the Switch, where the
     // system takes the shot. Every poller (the game, the text entry) shares the latch, so a press counts once.
@@ -579,7 +657,9 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
     static int overlay_held;   // L3+R3 step the performance overlay (F10)
     int overlay = input_overlay_gate(&overlay_held, &b);
     sl[0] = st[0], sl[1] = st[1], sr[0] = st[2], sr[1] = st[3];
+    atomic_store_explicit(&camera_boost, sr[0] || sr[1] ? speed : 1.0f, memory_order_relaxed);
     plat_mutex_unlock(&lock);
+    if (cursor_changed) ikb_cursor_update();
     if (toggle) menu_toggle();
     if (overlay) menu_perf_cycle();
     if (shot) gfx_screenshot();
@@ -602,12 +682,14 @@ static volatile uint64_t g_block_closed, g_menu_closed;
 
 int input_cursor_allowed(void) {
     const char *in = cfg_get("XC2_INPUT");
-    return g_block != 1 && g_menu != 1 && mouse_sens_get() > 0 && !(in && !strcmp(in, "none"));
+    return !atomic_load(&suppress_keyboard) && g_block != 1 && g_menu != 1 &&
+           mouse_sens_get() > 0 && !(in && !strcmp(in, "none"));
 }
 
 void input_block(int on) {
     if (!on) __atomic_store_n(&g_block_closed, plat_now_ns(), __ATOMIC_RELEASE);
     plat_xchg32(&g_block, on ? 1 : 2);
+    ikb_clear_taps();
     ikb_cursor_update();
 }
 
@@ -616,6 +698,7 @@ void input_block(int on) {
 void input_menu(int open) {
     if (!open) __atomic_store_n(&g_menu_closed, plat_now_ns(), __ATOMIC_RELEASE);
     plat_xchg32(&g_menu, open ? 1 : 2);
+    ikb_clear_taps();
     if (!open) ikb_menu_closed();   // the capture before Esc comes back
     ikb_cursor_update();
 }
@@ -638,8 +721,10 @@ static int blocked(volatile int32_t *flag, volatile uint64_t *closed, const char
     return 0;
 }
 
-void input_poll(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
-    poll_merged(buttons, lx, ly, rx, ry);
+static void poll_game(int guest, uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
+    int taps = guest && !g_block && !g_menu;
+    if (guest && !taps) ikb_clear_taps();
+    poll_merged(taps, buttons, lx, ly, rx, ry);
     const int32_t axes[4] = {*lx, *ly, *rx, *ry};
     int text = blocked(&g_block, &g_block_closed, "text entry", *buttons, axes),
         menu = blocked(&g_menu, &g_menu_closed, "menu", *buttons, axes);
@@ -647,8 +732,16 @@ void input_poll(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_
     *buttons = 0; *lx = *ly = *rx = *ry = 0;
 }
 
+void input_poll(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
+    poll_game(1, buttons, lx, ly, rx, ry);
+}
+
+void input_poll_held(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
+    poll_game(0, buttons, lx, ly, rx, ry);
+}
+
 void input_poll_ui(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
-    poll_merged(buttons, lx, ly, rx, ry);
+    poll_merged(0, buttons, lx, ly, rx, ry);
 }
 
 int input_pad_read(uint64_t *buttons, int32_t *lx, int32_t *ly) {
@@ -758,26 +851,45 @@ void input_motion_axes(const float a[3], const float g[3], double acc[3], double
 }
 
 // Under lock: (re)enable the sensors when the open gamepad changed; 1 if it has both and they are on.
-static int sensors_ready(void) {
-    SDL_JoystickID id = SDL_GetGamepadID(pad);
+static int sensors_ready(SDL_Gamepad *source) {
+    SDL_JoystickID id = SDL_GetGamepadID(source);
     if (id == sensor_pad) return sensor_ok;
     sensor_pad = id;
-    // Nothing drains the SDL event queue: no event per sample (the data still updates, SDL_SendJoystickSensor)
+    gyro_status = GYRO_IDLE;
+    // Keep raw serials out of the ini. Identical models without serials can share a key.
+    char guid[33];
+    SDL_GUIDToString(SDL_GetGamepadGUIDForID(id), guid, sizeof guid);
+    const char *parts[] = {guid, SDL_GetGamepadName(source), SDL_GetGamepadSerial(source),
+                           SDL_GetGamepadSteamHandle(source) ? "steam" : "direct"};
+    sensor_key = UINT64_C(14695981039346656037);
+    for (unsigned i = 0; i < sizeof parts / sizeof *parts; ++i) {
+        for (const char *s = parts[i]; s && *s; ++s)
+            sensor_key = (sensor_key ^ (uint8_t)*s) * UINT64_C(1099511628211);
+        sensor_key *= UINT64_C(1099511628211);
+    }
+    tracking_reports = 0;
+    __atomic_store_n(&sensor_reports, 0, __ATOMIC_RELAXED);
     SDL_SetEventEnabled(SDL_EVENT_GAMEPAD_SENSOR_UPDATE, false);
-    sensor_ok =SDL_GamepadHasSensor(pad, SDL_SENSOR_GYRO) && SDL_GamepadHasSensor(pad, SDL_SENSOR_ACCEL) &&
-                SDL_SetGamepadSensorEnabled(pad, SDL_SENSOR_GYRO, true) &&
-                SDL_SetGamepadSensorEnabled(pad, SDL_SENSOR_ACCEL, true);
+    // motion_pick has already started both sensors for a separate controller.
+    sensor_ok = source == steam_motion.raw ||
+                (SDL_GamepadHasSensor(source, SDL_SENSOR_GYRO) && SDL_GamepadHasSensor(source, SDL_SENSOR_ACCEL) &&
+                 SDL_SetGamepadSensorEnabled(source, SDL_SENSOR_GYRO, true) &&
+                 SDL_SetGamepadSensorEnabled(source, SDL_SENSOR_ACCEL, true));
     if (sensor_ok) rt_log("input: motion sensors on (gyro %.0f Hz, accelerometer %.0f Hz)",
-                          (double)SDL_GetGamepadSensorDataRate(pad, SDL_SENSOR_GYRO),
-                          (double)SDL_GetGamepadSensorDataRate(pad, SDL_SENSOR_ACCEL));
+                          (double)SDL_GetGamepadSensorDataRate(source, SDL_SENSOR_GYRO),
+                          (double)SDL_GetGamepadSensorDataRate(source, SDL_SENSOR_ACCEL));
     else rt_log("input: \"%s\" has no gyro and accelerometer: the six-axis sensor reads a controller at rest",
-                SDL_GetGamepadName(pad));
+                SDL_GetGamepadName(source));
     return sensor_ok;
 }
 
 int input_motion_enabled(void) {
-    static int on = -1;
-    static unsigned seen;
+#ifdef __linux__
+    // Also gate six_fill, which can still see cached samples after focus loss.
+    if (pad_requires_focus && !ikb_foreground()) return 0;
+#endif
+    static _Thread_local int on = -1;
+    static _Thread_local unsigned seen;
     unsigned v = cfg_version();
     if (on < 0 || v != seen) {
         seen = v;
@@ -786,26 +898,145 @@ int input_motion_enabled(void) {
     return on;
 }
 
+void input_gyro_calibrate(void) {
+    input_motion_start();
+    plat_mutex_lock(&lock);
+    if (cfg_from_env("XC2_GYRO_BIAS")) gyro_status = GYRO_OVERRIDE;
+    else if (motion_thread != 1 || !pad || !SDL_GamepadConnected(pad) || !input_motion_enabled() ||
+             !cfg_bool("XC2_GYRO_CALIBRATION") || !sensors_ready(motion_pick(&steam_motion, pad))) gyro_status = GYRO_MISSING;
+    else {
+        __atomic_store_n(&sensor_reports, (uint64_t)sensor_pad << 2, __ATOMIC_RELAXED);
+        uint64_t now = kern_now_ns();
+        measurement = (GyroMeasure){.start = now, .last = now};
+        gyro_status = GYRO_MEASURING;
+    }
+    plat_mutex_unlock(&lock);
+}
+
+int input_gyro_status(void) {
+    plat_mutex_lock(&lock);
+    int status = gyro_status;
+    plat_mutex_unlock(&lock);
+    return status;
+}
+
+// SDL_GetGamepadSensorData can succeed for cached samples during radio silence.
+// Only collect sensor events while learning. Leave all other event types alone.
+static int fresh_pair(SDL_JoystickID id, int track) {
+    uint64_t device = (uint64_t)id << 2;
+    if (track != tracking_reports) {
+        __atomic_store_n(&sensor_reports, track ? device : 0, __ATOMIC_RELAXED);
+        SDL_SetEventEnabled(SDL_EVENT_GAMEPAD_SENSOR_UPDATE, track != 0);
+        tracking_reports = track;
+    }
+    uint64_t pair = device | 3;
+    return track && __atomic_compare_exchange_n(&sensor_reports, &pair, device, 0,
+                                                 __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+}
+
+// Called under lock. Do not keep polling a separate physical controller
+// after the player turns motion off in the menu.
+static int pad_sensor_read(float accel[3], float gyro[3]) {
+    int connected = pad && SDL_GamepadConnected(pad);
+    if (connected) SDL_UpdateGamepads();
+    if (!connected || !input_motion_enabled()) {
+        if (steam_motion.raw) {
+            motion_release(&steam_motion);
+            sensor_pad = 0;
+            sensor_ok = 0;
+        }
+        return 0;
+    }
+    SDL_Gamepad *source = motion_pick(&steam_motion, pad);
+    return sensors_ready(source) && SDL_GetGamepadSensorData(source, SDL_SENSOR_ACCEL, accel, 3) &&
+           SDL_GetGamepadSensorData(source, SDL_SENSOR_GYRO, gyro, 3);
+}
+
 // 250 Hz: the gamepads update (reports read, rumble expiry) and the newest gyro and accelerometer sample goes into the
 // fusion. Without a gamepad with sensors, or with motion off (XC2_MOTION=0, live), nothing is fed and the six-axis
 // sensor reads at rest.
 static void motion_main(void *arg) {
     (void)arg;
+    GyroDrift drift = {0};
+    SDL_JoystickID previous = 0;
+    double bias[3] = {0};
+    unsigned seen = 0;
+    int auto_bias = -1;
     for (;;) {
         plat_wait_ns(4000000);
         float a[3], g[3];
-        int have = 0;
         plat_mutex_lock(&lock);
-        if (pad && SDL_GamepadConnected(pad)) {
-            SDL_UpdateGamepads();
-            have = sensors_ready() && SDL_GetGamepadSensorData(pad, SDL_SENSOR_ACCEL, a, 3) &&
-                   SDL_GetGamepadSensorData(pad, SDL_SENSOR_GYRO, g, 3);
+        int have = pad_sensor_read(a, g);
+        SDL_JoystickID device = sensor_pad;
+        uint64_t key = sensor_key;
+        if (!have) {
+            // A sensorless fallback can reset gyro_status without ever producing
+            // a sample. Reload calibration even if the same device comes back.
+            previous = 0;
+            fresh_pair(device, 0);
+            if (gyro_status == GYRO_MEASURING) gyro_status = GYRO_MISSING;
+            plat_mutex_unlock(&lock);
+            if (drift.device) memset(&drift, 0, sizeof drift);
+            continue;
         }
-        plat_mutex_unlock(&lock);
-        if (!have || !input_motion_enabled()) continue;
+        unsigned version = cfg_version();
+        if (auto_bias < 0 || version != seen || previous != device) {
+            seen = version;
+            auto_bias = cfg_bool("XC2_GYRO_AUTO_BIAS");
+            int manual = cfg_bool("XC2_GYRO_CALIBRATION");
+            double saved[3] = {0};
+            int loaded = manual && gyro_decode(cfg_get("XC2_GYRO_BIAS"), key, saved);
+            if (!auto_bias || previous != device || memcmp(saved, bias, sizeof bias))
+                memset(&drift, 0, sizeof drift);
+            memcpy(bias, saved, sizeof bias);
+            previous = device;
+            if (!manual) gyro_status = GYRO_IDLE;
+            else if (gyro_status == GYRO_IDLE || gyro_status == GYRO_READY)
+                gyro_status = loaded ? GYRO_READY : GYRO_IDLE;
+        }
         double acc[3], gyro[3];
         input_motion_axes(a, g, acc, gyro);
-        motion_feed(motion_global(), acc, gyro, kern_now_ns());
+        if (!isfinite(acc[0]) || !isfinite(acc[1]) || !isfinite(acc[2]) ||
+            !isfinite(gyro[0]) || !isfinite(gyro[1]) || !isfinite(gyro[2])) {
+            if (gyro_status == GYRO_MEASURING) gyro_status = GYRO_MOVED;
+            plat_mutex_unlock(&lock);
+            continue;
+        }
+        uint64_t now = kern_now_ns();
+        int fresh = fresh_pair(device, auto_bias || gyro_status == GYRO_MEASURING);
+        if (!fresh && gyro_status == GYRO_MEASURING && now - measurement.last > 200000000ull)
+            gyro_status = GYRO_MISSING;
+        int save = 0;
+        if (fresh && gyro_status == GYRO_MEASURING) {
+            int ok = gyro_measure(&measurement, acc, gyro, now, bias);
+            if (ok < 0) gyro_status = GYRO_MOVED;
+            if (ok > 0) {
+                gyro_status = GYRO_READY;
+                save = 1;
+                memset(&drift, 0, sizeof drift);
+            }
+        }
+        plat_mutex_unlock(&lock);
+        if (save) {
+            char record[64];
+            gyro_encode(record, key, bias);
+            cfg_set("XC2_GYRO_BIAS", record);
+            if (!cfg_save()) {
+                plat_mutex_lock(&lock);
+                if (sensor_pad == device && gyro_status == GYRO_READY) gyro_status = GYRO_UNSAVED;
+                plat_mutex_unlock(&lock);
+            }
+        }
+        for (int i = 0; i < 3; ++i) gyro[i] -= bias[i];
+        if (auto_bias) {
+            if (fresh) {
+                if (!gyro_correct(&drift, device, now, acc, gyro)) continue;
+            } else {
+                if (drift.device && now - drift.last > 200000000ull) memset(&drift, 0, sizeof drift);
+                for (int i = 0; i < 3; ++i) gyro[i] -= drift.bias[i];
+            }
+        }
+        motion_feed(motion_global(), acc, gyro, now);
     }
 }
 

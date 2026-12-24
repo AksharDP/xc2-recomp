@@ -37,7 +37,7 @@ from . import layout as layouts
 from . import preferences
 from . import selfupdate
 from .guilogic import (DONE, FAILED, PENDING, RUNNING, SKIPPED, UI_LANGUAGES, Catalog, Form, LanguageProbe, Model,
-                       Process, amount, default_game_language, describe_event, parse_line, probe_inputs,
+                       Process, amount, available_sources, default_game_language, describe_event, parse_line, probe_inputs,
                        system_ui_language)
 
 POLL_MS = 100
@@ -81,7 +81,10 @@ class App:
         self.bound = []                  # (widget, option, id, params) retranslated on a language switch
         self.form_problems = []          # current form validation error ids, retranslated on switch
         self.preferences_path = preferences.config_path() if remember else None
-        saved = preferences.load(self.preferences_path) if remember else preferences.defaults()
+        original = preferences.load(self.preferences_path) if remember else preferences.defaults()
+        saved = available_sources(original)
+        # An unplugged drive should only affect the prefill. A write to a field supersedes its saved path.
+        self.omitted = {k: original[k] for k in ('base', 'update', 'keys', 'dlc') if saved[k] != original[k]}
         self.preference_save_after = None
         self.check_updates = saved['check_updates']
         self.update_check = None         # the selfupdate.Check running, or None
@@ -103,6 +106,8 @@ class App:
         self.probe_for = None            # the inputs the shown languages are of (guilogic.probe_inputs)
         self.probe_for_dest = None       # after a failed read: the install folder whose recorded languages show
         self.probe_after = None
+        self.probe_poll_after = None
+        root.bind('<Destroy>', self.stop_probe_timers, add='+')
         self.probe_status = ('ui.langs_hint', {})   # the line under the language box: (text id, params)
         self.probe_done_status = self.probe_status   # that line for probe_for, put back when its files are chosen again
         self.screen = None
@@ -145,7 +150,7 @@ class App:
         self.vars['lang'].set(self.lang_label(self.lang_code))
         if remember:
             for name in ('base', 'update', 'dlc', 'keys', 'dest'):
-                self.vars[name].trace_add('write', self.queue_preferences_save)
+                self.vars[name].trace_add('write', lambda *_, field=name: self.queue_preferences_save(field))
         self.vars['dest'].trace_add('write', lambda *_: self.refresh_form())
         for name in ('base', 'update', 'keys', 'dest'):   # dest: an install folder's recorded languages
             self.vars[name].trace_add('write', self.queue_probe)
@@ -382,41 +387,59 @@ class App:
 
     # ---- the languages of the game files ---------------------------------------------------------------------------
 
-    def queue_probe(self, *_):
+    def stop_probe_timers(self, event):
+        if event.widget is self.root:
+            self.cancel_probe_start()
+            self.cancel_probe_poll()
+
+    def cancel_probe_start(self):
         if self.probe_after is not None:
             self.root.after_cancel(self.probe_after)
+            self.probe_after = None
+
+    def cancel_probe_poll(self):
+        if self.probe_poll_after is not None:
+            self.root.after_cancel(self.probe_poll_after)
+            self.probe_poll_after = None
+
+    def queue_probe(self, *_):
+        self.cancel_probe_start()
         self.probe_after = self.root.after(PROBE_DELAY_MS, self.start_probe)
 
     def start_probe(self):
         """Read the languages of the chosen game files, unless they are the ones already shown or being read."""
-        self.probe_after = None
+        self.cancel_probe_start()
         inputs = self.current_inputs()
         if inputs is None:
+            self.cancel_probe_poll()
             self.probe, self.probe_for = None, None
             self.set_languages(self.recorded_languages(), ('ui.langs_hint', {}))
             self.probe_done_status = self.probe_status
             return
         dest = self.vars['dest'].get()
         if inputs == self.probe_for and self.probe_for_dest in (None, dest):
-            # back to the files shown: a read of other files started since is dropped
-            if self.probe is not None:
-                self.probe = None
-                self.probe_status = self.probe_done_status
-                self.fill_languages()
+            # The other read may already have finished and been discarded during the debounce.
+            self.cancel_probe_poll()
+            self.probe = None
+            self.probe_status = self.probe_done_status
+            self.fill_languages()
             return
         if self.probe and self.probe.inputs == inputs:
             return
         self.probe = LanguageProbe(self.layout.python, inputs, cwd=self.layout.root)
         self.probe_status = ('ui.langs_checking', {})
         self.fill_languages()
-        self.root.after(POLL_MS, self.poll_probe)
+        # An outstanding poll reads self.probe, so it will follow the replacement.
+        if self.probe_poll_after is None:
+            self.probe_poll_after = self.root.after(POLL_MS, self.poll_probe)
 
     def poll_probe(self):
+        self.cancel_probe_poll()
         probe = self.probe
         if probe is None:
             return
         if not probe.done():
-            self.root.after(POLL_MS, self.poll_probe)
+            self.probe_poll_after = self.root.after(POLL_MS, self.poll_probe)
             return
         self.probe = None
         if probe.inputs != self.current_inputs():   # the fields changed while it ran; their own read is queued
@@ -452,10 +475,11 @@ class App:
         self.fill_languages()
         self.fit()
 
-    def queue_preferences_save(self, *_):
+    def queue_preferences_save(self, field):
         """Debounce writes so editing a path does not sync the file on every keystroke."""
         if self.preference_save_after is not None:
             self.root.after_cancel(self.preference_save_after)
+        self.omitted.pop(field, None)
         self.preference_save_after = self.root.after(400, self.flush_preferences)
 
     def save_preferences(self):
@@ -483,6 +507,7 @@ class App:
             'keys': self.vars['keys'].get(),
             'dest': self.vars['dest'].get(),
             'check_updates': self.check_updates,
+            **self.omitted,
         }, self.preferences_path)
 
     def refresh_form(self):

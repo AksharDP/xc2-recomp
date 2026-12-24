@@ -24,6 +24,7 @@
 
 #include "cfg.h"
 #include "host.h"
+#include "memory_pressure.h"
 #include "nvn_api.h"
 #include "nvn_hmap.h"
 #include "vk.h"
@@ -113,6 +114,7 @@ static struct {
     VkPipeline pipe[2];                  // bound per bind point: 0 graphics, 1 compute
     VkPipeState st;                      // the state vk_pipeline_set_dynamic last recorded
     int st_valid;
+    const VkPipeInfo *last_ready;         // graphics pipeline matching st, invalidated on static state writes
     VkBuffer vb[17];                     // vertex buffers last bound
     VkDeviceSize vo[17], vsz[17], vstr[17];
     int vcls[17];                        // their pool class and pool record, for the census
@@ -236,6 +238,52 @@ static CbRes *cb_res(VkExec *ex) {
     return cur;
 }
 
+// Only cb_done returns chunks here. Detach the completed blocks before calling
+// the allocator so the completion thread can continue to return other chunks.
+static void release_spare_chunks(VmaAllocator vma) {
+    Chunk spare[SPARE_CHUNKS];
+    plat_mutex_lock(&spare_lock);
+    int count = nspare_chunk;
+    memcpy(spare, spare_chunk, count * sizeof *spare);
+    nspare_chunk = 0;
+    plat_mutex_unlock(&spare_lock);
+    for (int i = 0; i < count; i++) vmaDestroyBuffer(vma, spare[i].buf, spare[i].alloc);
+}
+
+static void acquire_chunk(Chunk *c, uint64_t n) {
+    for (unsigned attempt = 0; ; attempt++) {
+        if (n == CHUNK_BYTES) {
+            plat_mutex_lock(&spare_lock);
+            int reused = nspare_chunk != 0;
+            if (reused) *c = spare_chunk[--nspare_chunk];
+            plat_mutex_unlock(&spare_lock);
+            if (reused) {
+                c->used = 0;
+                return;
+            }
+        }
+        VmaAllocator vma = vk_ctx()->vma;
+        VkResult res = vk_try_host_buffer(vma, n,
+                VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
+                VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                "transient buffer", &c->buf, &c->alloc, &c->map);
+        if (res == VK_SUCCESS) {
+            c->size = n;
+            c->used = 0;
+            return;
+        }
+        if ((res != VK_ERROR_OUT_OF_DEVICE_MEMORY && res != VK_ERROR_OUT_OF_HOST_MEMORY) || attempt == 3)
+            rt_fatal("vk: transient buffer of %llu bytes failed (%d)", (unsigned long long)n, (int)res);
+        if (!attempt) mem_request_trim();
+        else plat_sleep_ms(1);
+        // Replay can hold the upload lock. Poll completed work here without
+        // submitting the open batch or waiting for the current recording.
+        vk_mem_collect();
+        if (n > CHUNK_BYTES) release_spare_chunks(vma);
+    }
+}
+
 static uint8_t *scratch(VkExec *ex, uint64_t size, VkBuffer *buf, VkDeviceSize *off) {
     CbRes *r = cb_res(ex);
     size = (size + 255) & ~255ull;
@@ -243,28 +291,7 @@ static uint8_t *scratch(VkExec *ex, uint64_t size, VkBuffer *buf, VkDeviceSize *
     if (!c || c->used + size > c->size) {
         if (r->nchunks == r->cchunks) r->chunks = grow(r->chunks, &r->cchunks, sizeof *r->chunks);
         c = &r->chunks[r->nchunks];
-        uint64_t n = size > CHUNK_BYTES ? size : CHUNK_BYTES;
-        int reused = 0;
-        if (n == CHUNK_BYTES) {
-            plat_mutex_lock(&spare_lock);
-            if (nspare_chunk) *c = spare_chunk[--nspare_chunk], reused = 1;
-            plat_mutex_unlock(&spare_lock);
-        }
-        if (reused) {
-            c->used = 0;
-            r->nchunks++;
-            *buf = c->buf;
-            *off = 0;
-            c->used = size;
-            return c->map;
-        }
-        // CPU writes go straight into these chunks without flushes, so they live in host-coherent memory.
-        c->map = vk_host_buffer(vk_ctx()->vma, n,
-                                VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-                                    VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
-                                    VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                                "transient buffer", &c->buf, &c->alloc);
-        c->size = n, c->used = 0;
+        acquire_chunk(c, size > CHUNK_BYTES ? size : CHUNK_BYTES);
         r->nchunks++;
     }
     *buf = c->buf;
@@ -2576,7 +2603,7 @@ static void bind_vertex_buffers(VkExec *ex) {
     ex->recorded++;
     for (int b = 0; b < 17; b++)
         if (vcls[b]) vk_mem_count(vcls[b], VK_MUSE_VB, vsz[b]);
-    if (rt_trace & RT_TRACE_PERF)
+    if (vk_mem_census_on)
         for (int b = 0; b < 17; b++)
             if (vpool[b]) vk_mem_bound_note(vpool[b]);
     memcpy(B.vb, vb, sizeof vb), memcpy(B.vo, vo, sizeof vo), memcpy(B.vsz, vsz, sizeof vsz), memcpy(B.vstr, vstr, sizeof vstr);
@@ -2584,10 +2611,11 @@ static void bind_vertex_buffers(VkExec *ex) {
 }
 
 // XC2_PIPE_SKIP: which draws are skipped, rather than waited for, while their shaders or pipeline build.
-// strict (0): only draws whose pass targets were all rendered in the previous presented frame; a pass with a target
-//   that was not counts as one-shot and waits.
-// any (1): also draws in a pass with at least one target rendered in the previous frame (a per-frame depth
-//   buffer or g-buffer with a colour target the frame before did not use: half-resolution effect buffers in fights).
+// strict (0): only draws whose pass targets were all rendered in the previous two presented frames (vk_exec.c,
+//   TFR_FRAMES); a pass with a target that was not counts as one-shot and waits.
+// any (1): also draws in a pass with at least one target rendered in those frames (a per-frame depth
+//   buffer or g-buffer with a colour target they did not use: half-resolution effect buffers in fights), or with a
+//   new depth-stencil target like one they rendered (vk_exec.c, shape_recent).
 //   Passes with none (volumes, LUTs, shadow layers seen for the first time) still wait.
 // fullscreen (2, default): as any, and full-screen draws into such passes are skipped instead of waiting from their
 //   budget. A full-screen pass whose stage libraries are cold in the driver cache took 86 ms on average (up to 194 ms)
@@ -2633,19 +2661,33 @@ typedef struct {
 typedef struct { int valid, has_fs; MemoKey k; const GfxShader *vs, *fs; } SmEnt;
 static struct { int on; SmEnt e[SM_N]; } SM = {-1};
 
-static void memo_key(const VkExec *ex, uint32_t gen, MemoKey *k, const uint64_t ptok_tex[2][32],
-                     const uint64_t ptok_img[2][32]) {
+// Snapshot before shader_for so a racing registration cannot hide a changed token.
+// Keep these same masks for validation. A first lookup may learn a narrower mask,
+// but an unknown stage conservatively captures every slot until the next fill.
+static void memo_tokens(const VkExec *ex, MemoKey *k) {
+    const int stages[2] = {NVN_STAGE_VS, NVN_STAGE_FS};
+    for (int s = 0; s < 2; s++) {
+        int st = stages[s];
+        SlotMask m = slot_mask_of(ex->prog->serial, st);
+        k->tmask[s] = m.m | m.texs;
+        k->imask[s] = m.m | m.imgs;
+        for (uint32_t bits = k->tmask[s]; bits; bits &= bits - 1) {
+            int i = __builtin_ctz(bits);
+            k->ttok[s][i] = token_of(ex->tex[st][i]);
+        }
+        for (uint32_t bits = k->imask[s]; bits; bits &= bits - 1) {
+            int i = __builtin_ctz(bits);
+            k->itok[s][i] = token_of(ex->img[st][i]);
+        }
+    }
+}
+
+static void memo_key(const VkExec *ex, uint32_t gen, MemoKey *k) {
     k->prog = ex->prog, k->serial = ex->prog->serial, k->gen = gen, k->tex_serial = ex->tex_serial;
     memcpy(k->tex[0], ex->tex[NVN_STAGE_VS], sizeof k->tex[0]), memcpy(k->tex[1], ex->tex[NVN_STAGE_FS], sizeof k->tex[1]);
     memcpy(k->img[0], ex->img[NVN_STAGE_VS], sizeof k->img[0]), memcpy(k->img[1], ex->img[NVN_STAGE_FS], sizeof k->img[1]);
     memcpy(&k->pipe, &ex->pipe, sizeof k->pipe);
     k->alpha_ref = alpha_test_func(ex) ? ex->alpha_ref : 0.0f;
-    memcpy(k->ttok, ptok_tex, sizeof k->ttok), memcpy(k->itok, ptok_img, sizeof k->itok);
-    const int stages[2] = {NVN_STAGE_VS, NVN_STAGE_FS};
-    for (int s = 0; s < 2; s++) {
-        SlotMask m = slot_mask_of(ex->prog->serial, stages[s]);
-        k->tmask[s] = m.m | m.texs, k->imask[s] = m.m | m.imgs;
-    }
 }
 
 // A shader compiled for another alpha reference is not reused: OP_ALPHA_REF changes no other part of the key.
@@ -2683,8 +2725,8 @@ static int shader_memo_on(void) {
 
 // 4-way set-associative by a mix of the state's shaders and formats (the full memcmp against a way decides):
 // states that differ only in blend/depth/attributes hash alike but coexist in the set's ways. Entries are
-// retained while their pipeline is still building (info published by graphics()'s pending return): a hit
-// whose pipeline is not ready yet skips the draw without re-entering graphics() at all.
+// retained while their pipeline is still building (info published by graphics()'s pending return).
+// A pending hit avoids graphics() only when this draw can skip the wait.
 #define PM_N 64
 #define PM_WAYS 4
 static struct { int on; struct { int valid; VkPipeState s; const VkPipeInfo *info; } e[PM_N][PM_WAYS]; } PM = {-1};
@@ -2711,6 +2753,34 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
 }
 
 static void skip_draw(void) { vk_fsr3_skipped(); }
+
+// Compare the prediction against every byte of the normal state in check mode.
+static int same_static_inputs(const VkPipeState *s, const VkPipeState *last) {
+    VkPipeState predicted = *last;
+    predicted.poly = s->poly;
+    predicted.ds = s->ds;
+    return !memcmp(&predicted, s, sizeof predicted);
+}
+
+static int finish_draw(VkExec *ex, const VkPipeState *s, VkPipeline p, const VkPipeInfo *info, uint32_t fbl) {
+    bind_pipeline(ex, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
+    B.last_ready = info;
+    if (s != &B.st && (!B.st_valid || memcmp(&B.st, s, sizeof *s))) {
+        vk_pipeline_set_dynamic2(ex->cb, s, B.st_valid ? &B.st : NULL);
+        ex->recorded++;
+        B.st = *s, B.st_valid = 1;
+    }
+    record_fixed(ex);
+    repeat_stats(ex, info);
+    bind_resources(ex, info);
+    if (fbl & ex->fb_dirty) feedback_barrier(ex);
+    feedback_written(ex, s);
+    bind_vertex_buffers(ex);
+    if (vk_dump_armed) vk_dump_draw(ex, s, p, info);
+    vk_exec_oq_draw(ex);
+    vk_fsr3_note(ex);
+    return 1;
+}
 
 static int prepare_draw_once(VkExec *ex, int prim, int32_t count, int restart) {
     glow_prim = prim;
@@ -2773,17 +2843,11 @@ static int prepare_draw_once(VkExec *ex, int prim, int32_t count, int restart) {
         }
     } else {
         sm->valid = 0;
-        uint64_t ptok_tex[2][32] = {0}, ptok_img[2][32] = {0};
-        if (memo) {   // pre-tokens, read before shader_for's lookups (a registration racing them is ordered after)
-            const int stages[2] = {NVN_STAGE_VS, NVN_STAGE_FS};
-            for (int s = 0; s < 2; s++)
-                for (int i = 0; i < 32; i++)
-                    ptok_tex[s][i] = token_of(ex->tex[stages[s]][i]), ptok_img[s][i] = token_of(ex->img[stages[s]][i]);
-        }
+        if (memo) memo_tokens(ex, &sm->k);
         vs = shader_for(ex, NVN_STAGE_VS, &has_vs, &vs_wait, 0);
         fs = shader_for(ex, NVN_STAGE_FS, &has_fs, &fs_wait, 0);
         if (memo && vs && !vs_wait && !fs_wait && (!has_fs || fs))
-            memo_key(ex, gen, &sm->k, ptok_tex, ptok_img), sm->vs = vs, sm->fs = fs, sm->has_fs = has_fs, sm->valid = 1;
+            memo_key(ex, gen, &sm->k), sm->vs = vs, sm->fs = fs, sm->has_fs = has_fs, sm->valid = 1;
     }
     if (!has_vs) return warn_once(W_NO_VS, "a draw with a program that has no vertex stage is skipped"), 0;
     // XC2's depth of field (programs with vertex, geometry and fragment stages) draws one point per 20x20-pixel cell,
@@ -2800,7 +2864,7 @@ static int prepare_draw_once(VkExec *ex, int prim, int32_t count, int restart) {
         int present;
         gs = shader_for(ex, NVN_STAGE_GS, &present, &gs_wait, 0);
     }
-    // A draw into a target the previous frame did not render (or into none) waits for a pending shader or pipeline:
+    // A draw into a target the previous two frames did not render (or into none) waits for a pending shader or pipeline:
     // one-shot draws (volumes and LUTs generated once, later only sampled) would leave their target empty for the
     // session. A draw into per-frame targets is skipped until they are ready and comes back next frame. A draw storing
     // vertices always waits: the game draws from its records whether they were written or not.
@@ -2812,18 +2876,77 @@ static int prepare_draw_once(VkExec *ex, int prim, int32_t count, int restart) {
             return perf_count(PERF_CNT_SHADER_SKIP), 0;
         }
         perf_count(PERF_CNT_ONESHOT_WAIT);
+        uint64_t s0 = kern_now_ns();
         if (vs_wait) vs = shader_for(ex, NVN_STAGE_VS, &has_vs, NULL, 1);
         if (fs_wait) fs = shader_for(ex, NVN_STAGE_FS, &has_fs, NULL, 1);
         if (gs_wait) gs = shader_for(ex, NVN_STAGE_GS, &has_gs, NULL, 1);
+        uint64_t took = kern_now_ns() - s0;
+        static int logs;
+        if (took >= 2000000 && logs < 200) {
+            char tg[512];
+            logs++;
+            vk_exec_targets_describe(ex, tg, sizeof tg);
+            rt_log("vk_exec: frame %llu: a draw waited %.1f ms for its shaders%s: %u vertices, pass %ux%u, %s",
+                   (unsigned long long)__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) + 1, took / 1e6,
+                   ex->xfb_active ? " (stores vertices)" : "", count, ex->pass_w, ex->pass_h, tg);
+        }
     }
     if (!vs || (has_fs && !fs) || (has_gs && !gs)) return 0;
+    if (vk_skip_graphics) {
+        // Both stages report first matches, even when either alone would cull the draw.
+        int skip_vs = vk_skip_shader(vs);
+        int skip_fs = vk_skip_shader(fs);
+        if (skip_vs || skip_fs) {
+            draw_culled = 1;
+            return 0;
+        }
+    }
     uint32_t fbl = feedback_prepare(ex, fs);
     if (fbl == FB_SKIP) return 0;   // a copy this draw samples could not be had: it is not made (feedback_snapshot)
+    uint8_t fb = (uint8_t)((fbl & 0xff ? 1 : 0) | (fbl & 0x100 ? 2 : 0));
+    uint8_t dmw = nvn_depth_minus_w() != 0;
+    static int key_mode = -1;
+    if (key_mode < 0) {
+        const char *e = cfg_value("XC2_PIPE_KEYGEN");
+        key_mode = !strcmp(e, "check") ? 3 : !strcmp(e, "ab") ? 2 : !strcmp(e, "1");
+    }
+    // The bind ops invalidate last_ready for blend, colour, mask, multisample and vertex writes.
+    // Compare the fields written outside the bind ops here. XC2's varying repair also reads
+    // polygon mode, cull and the depth test/write flags (gkey_fill and cloud_volume_composite).
+    const VkPipeState *last = &B.st, *cur = &ex->pipe;
+    int check = 0;
+    if (RT_KNOB_ON(key_mode) && pipe_memo_on() && B.last_ready && B.st_valid &&
+        last->vs == vs && last->fs == fs && last->gs == gs && last->prim == (uint8_t)prim &&
+        last->feedback == fb && last->depth_minus_w == dmw && last->prim_restart == (restart != 0) &&
+        last->samples == cur->samples && last->depth_fmt == cur->depth_fmt &&
+        last->depth_clamp == cur->depth_clamp && last->raster_discard == cur->raster_discard &&
+        last->poly.mode == cur->poly.mode && last->poly.cull == cur->poly.cull &&
+        last->ds.dt == cur->ds.dt && last->ds.dw == cur->ds.dw &&
+        !memcmp(last->color_fmt, cur->color_fmt, sizeof last->color_fmt)) {
+        VkPipeline ready = __atomic_load_n(&B.last_ready->pipeline, __ATOMIC_ACQUIRE);
+        if (ready) {
+            int changed = memcmp(&last->poly, &cur->poly, sizeof last->poly) || memcmp(&last->ds, &cur->ds, sizeof last->ds);
+            if (key_mode == 3) {
+                static unsigned hits, dynamic;
+                dynamic += changed;
+                if (!(++hits & 16383) || hits == 1)
+                    rt_log("vk_exec: checking pipeline reuse, %u hits, %u dynamic changes", hits, dynamic);
+                check = 1;
+            } else {
+                if (bind_stats_on()) BS.pm_hits++;
+                if (!changed) return finish_draw(ex, last, ready, B.last_ready, fbl);
+                VkPipeState updated = *last;
+                updated.poly = cur->poly;
+                updated.ds = cur->ds;
+                return finish_draw(ex, &updated, ready, B.last_ready, fbl);
+            }
+        }
+    }
     VkPipeState s = ex->pipe;
     s.vs = vs, s.fs = fs, s.gs = gs;
-    s.feedback = (uint8_t)((fbl & 0xff ? 1 : 0) | (fbl & 0x100 ? 2 : 0));
+    s.feedback = fb;
     s.prim = (uint8_t)prim;
-    s.depth_minus_w = (uint8_t)(nvn_depth_minus_w() != 0);
+    s.depth_minus_w = dmw;
     s.y_flip = 1;
     s.prim_restart = (uint8_t)(restart != 0);
     const VkPipeInfo *info = NULL;
@@ -2861,7 +2984,7 @@ static int prepare_draw_once(VkExec *ex, int prim, int32_t count, int restart) {
             VkPipeline mp = __atomic_load_n(&minfo->pipeline, __ATOMIC_ACQUIRE);
             if (mp) info = minfo, pending = 0, p = mp, pm_hit = 1;
             else if (!wait_ms && __atomic_load_n(&minfo->building, __ATOMIC_ACQUIRE))
-                info = minfo, pending = 1, p = VK_NULL_HANDLE, pm_hit = 1;   // still building: skip as graphics() would
+                info = minfo, pending = 1, p = VK_NULL_HANDLE, pm_hit = 1;
             // A null pipeline with building clear is a completed failure: fall through to graphics() so the
             // result is observed there instead of skipping as pending forever.
             if (pm_hit && w) {   // promote to the front way
@@ -2880,17 +3003,21 @@ static int prepare_draw_once(VkExec *ex, int prim, int32_t count, int restart) {
             wait_left_ns = spent < wait_left_ns ? wait_left_ns - spent : 0;
         }
         why = oneshot > 0 ? "one-shot, shader" : wait_ms ? "full-screen" : NULL;
-        if (pending && oneshot < 0 && !deterministic && !vk_exec_targets_recent(ex, skip >= 1)) {
-            perf_count(PERF_CNT_ONESHOT_WAIT);
-            why = "one-shot";
-            if (!w0) w0 = kern_now_ns();
-            p = vk_pipeline_graphics_async(&s, &info, &pending, ONESHOT_WAIT_MS);
-        }
-        if (info && (p || pending)) {   // retain ready and building entries (a failed result re-enters graphics())
-            memmove(&pmset[1], &pmset[0], (PM_WAYS - 1) * sizeof pmset[0]);
-            pmset[0] = (typeof(pmset[0])){1, s, info};
-        }
     }
+    // The memo key includes target formats but not image identity. A pipeline building for a
+    // recurring pass may also draw into a new image whose contents are generated only once.
+    if (pending && oneshot < 0 && !deterministic && !vk_exec_targets_recent(ex, skip >= 1)) {
+        perf_count(PERF_CNT_ONESHOT_WAIT);
+        why = "one-shot";
+        if (!w0) w0 = kern_now_ns();
+        p = vk_pipeline_graphics_async(&s, &info, &pending, ONESHOT_WAIT_MS);
+    }
+    if (!pm_hit && info && (p || pending)) {   // retain ready and building entries
+        memmove(&pmset[1], &pmset[0], (PM_WAYS - 1) * sizeof pmset[0]);
+        pmset[0] = (typeof(pmset[0])){1, s, info};
+    }
+    if (check && (pending || !p || info != B.last_ready || !same_static_inputs(&s, &B.st)))
+        rt_fatal("vk_exec: reused pipeline differs from the full lookup");
     uint64_t waited = w0 ? kern_now_ns() - w0 : 0;
     static int wait_logs;
     if (why && waited >= 2000000 && wait_logs < 200) {
@@ -2902,26 +3029,13 @@ static int prepare_draw_once(VkExec *ex, int prim, int32_t count, int restart) {
                pending ? ", skipped after all" : "", count, ex->pass_w, ex->pass_h, tg);
     }
     if (pending) {   // a background worker is building it: the draw is skipped until it is ready
+        // Count once after any one-shot retry, including pending hits served entirely by the pipeline memo.
+        perf_count(PERF_CNT_PIPE_SKIP);
         if (vk_dump_armed) vk_dump_note("draw skipped (pipeline building): program %llu", (unsigned long long)ex->prog->serial);
         return 0;
     }
     if (!p || !info) return warn_once(W_PIPELINE, "a graphics pipeline could not be created: draws with it are skipped"), 0;
-    bind_pipeline(ex, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
-    if (!B.st_valid || memcmp(&B.st, &s, sizeof s)) {
-        vk_pipeline_set_dynamic2(ex->cb, &s, B.st_valid ? &B.st : NULL);
-        ex->recorded++;
-        B.st = s, B.st_valid = 1;
-    }
-    record_fixed(ex);
-    repeat_stats(ex, info);
-    bind_resources(ex, info);
-    if (fbl & ex->fb_dirty) feedback_barrier(ex);
-    feedback_written(ex, &s);
-    bind_vertex_buffers(ex);
-    if (vk_dump_armed) vk_dump_draw(ex, &s, p, info);
-    vk_exec_oq_draw(ex);
-    vk_fsr3_note(ex);
-    return 1;
+    return finish_draw(ex, &s, p, info, fbl);
 }
 
 static void bind_index(VkExec *ex, const void *data, uint64_t bytes, VkIndexType type) {
@@ -3253,7 +3367,7 @@ static void op_dispatch(VkExec *ex, const p_dispatch *d) {
     dummies_init();
     int present;
     const GfxShader *cs = shader_for(ex, NVN_STAGE_CS, &present, NULL, 0);   // synchronous: a skipped dispatch changes results
-    if (!cs) return;
+    if (!cs || (vk_skip_compute && vk_skip_shader(cs))) return;
     const VkPipeInfo *info = NULL;
     VkPipeline p = vk_pipeline_compute(cs, &info);
     if (!p || !info) return warn_once(W_PIPELINE, "a compute pipeline could not be created: dispatches with it are skipped");
@@ -3279,7 +3393,7 @@ static void op_dispatch_ind(VkExec *ex, const p_dispatch_ind *d) {
     dummies_init();
     int present;
     const GfxShader *cs = shader_for(ex, NVN_STAGE_CS, &present, NULL, 0);
-    if (!cs) return;
+    if (!cs || (vk_skip_compute && vk_skip_shader(cs))) return;
     const VkPipeInfo *info = NULL;
     VkPipeline p = vk_pipeline_compute(cs, &info);
     if (!p || !info) return warn_once(W_PIPELINE, "a compute pipeline could not be created: dispatches with it are skipped");
@@ -3403,6 +3517,7 @@ void vk_exec_op_draw(VkExec *ex, uint32_t op, const void *payload) {
     case OP_BIND_STATE: {
         const p_bind_state *b = payload;
         blend_st bs;
+        if (b->kind < 4) B.last_ready = NULL;
         switch (b->kind) {
         case 0:
             memcpy(&bs, b->bytes, sizeof bs);
@@ -3420,6 +3535,7 @@ void vk_exec_op_draw(VkExec *ex, uint32_t op, const void *payload) {
     case OP_BIND_VATTR: {
         const p_bind_vattr *b = payload;
         if (b->first < 0 || b->n < 0 || b->first + b->n > 16) break;
+        B.last_ready = NULL;
         memset(ex->pipe.vattr, 0, sizeof ex->pipe.vattr);   // MNG: the new list replaces the old one
         memcpy(&ex->pipe.vattr[b->first], b->st, sizeof(uint32_t) * (size_t)b->n);
         break;
@@ -3427,6 +3543,7 @@ void vk_exec_op_draw(VkExec *ex, uint32_t op, const void *payload) {
     case OP_BIND_VSTREAM: {
         const p_bind_vstream *b = payload;
         if (b->first < 0 || b->n < 0 || b->first + b->n > 16) break;
+        B.last_ready = NULL;
         memset(ex->pipe.vstream, 0, sizeof ex->pipe.vstream);
         memcpy(&ex->pipe.vstream[b->first], b->st, sizeof(vs_st) * (size_t)b->n);
         break;

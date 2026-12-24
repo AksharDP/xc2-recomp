@@ -160,6 +160,7 @@ static PlatMutex ffx_lock = PLAT_MUTEX_INIT;
 enum { CHECK_NONE, CHECK_RUNS, CHECK_DONE };
 static int check_stage, check_up, check_four, check_fg;   // the results are written before CHECK_DONE
 static int check_up_runs, check_fg_runs;                  // what already ran when it started
+static int check_load;                                    // it makes contexts (check_done says when)
 static PlatThread *check_thread;
 
 static void off(void) {
@@ -267,7 +268,7 @@ static int device_ok(VkCtx *c) {
 }
 
 // A compute pipeline of F.layout from SPIR-V; 0 and *out VK_NULL_HANDLE on failure
-static int make_pipeline(VkCtx *c, const uint32_t *code, size_t size, VkPipeline *out) {
+static int make_pipeline(VkCtx *c, VkPipelineLayout layout, const uint32_t *code, size_t size, VkPipeline *out) {
     VkShaderModuleCreateInfo mi = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = size, .pCode = code};
     VkShaderModule m = VK_NULL_HANDLE;
     *out = VK_NULL_HANDLE;
@@ -275,7 +276,7 @@ static int make_pipeline(VkCtx *c, const uint32_t *code, size_t size, VkPipeline
     VkComputePipelineCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
                                       .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
                                                 .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = m, .pName = "main"},
-                                      .layout = F.layout};
+                                      .layout = layout};
     VkResult r = vkCreateComputePipelines(c->device, VK_NULL_HANDLE, 1, &ci, NULL, out);
     vkDestroyShaderModule(c->device, m, NULL);
     if (r != VK_SUCCESS) *out = VK_NULL_HANDLE;
@@ -326,8 +327,8 @@ static int init(VkCtx *c) {
         return 0;
     }
     // Both shaders share the layout: the alpha pass uses only binding 2
-    if (!make_pipeline(c, fsr3_prep_spv, sizeof fsr3_prep_spv, &F.prep) ||
-        !make_pipeline(c, fsr3_alpha_spv, sizeof fsr3_alpha_spv, &F.alpha)) {
+    if (!make_pipeline(c, F.layout, fsr3_prep_spv, sizeof fsr3_prep_spv, &F.prep) ||
+        !make_pipeline(c, F.layout, fsr3_alpha_spv, sizeof fsr3_alpha_spv, &F.alpha)) {
         rt_log("vk: FSR off: its pipelines could not be created");
         return 0;
     }
@@ -741,6 +742,20 @@ void vk_fsr3_skipped(void) { aa.armed = 0; }
 
 static void note_resolve(VkExec *ex, int unfinished);
 
+static int event_view(void) {
+    int title_up;
+    return frame_menu_kind(&title_up) == 2 && !title_up;
+}
+
+// Events can draw a second view before presenting (e.g. a 23.9 degree camera followed
+// by a 40 degree camera). Only the first completed upscale owns the single FSR history.
+// Leave subsequent views on the game's resolve, including its original colour output.
+static int secondary_event_view(uint64_t frame) {
+    if (!F.last_ns || F.last_frame != frame || !event_view()) return 0;
+    cam.seen = 0;   // discard this camera without advancing the primary camera's cut detector
+    return 1;
+}
+
 void vk_fsr3_note(VkExec *ex) {
     if (ex->pass_ncolor == 1) {
         if (F.stage) note_picture(ex);
@@ -754,7 +769,11 @@ void vk_fsr3_note(VkExec *ex) {
         return;
     int unfinished = F.stage != STAGE_NONE;
     F.stage = STAGE_NONE;
-    note_scene_size(ex);
+    note_scene_size(ex);   // The current view's dimensions are independent of history ownership.
+    if (secondary_event_view(__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED))) {
+        note_aa_resolve(ex);
+        return;
+    }
     camera_cut();
     note_resolve(ex, unfinished);
     // Where FSR takes the frame it has the picture: it wants the jittered frames unfiltered
@@ -818,7 +837,11 @@ static void note_resolve(VkExec *ex, int unfinished) {
     const float *c4 = block_of(&ex->ubo[1][1], 96), *c3 = block_of(&ex->ubo[0][0], 48);
     if (!c4 || c4[3 * 4] < 1.0f || c4[3 * 4 + 1] < 1.0f || c4[5 * 4 + 2] <= 0.0f)
         return warn_once(1, "the resolve's uniform block is not readable");
-    if (!ensure_input(c, ex->pass_w, ex->pass_h)) return warn_once(4, "its images could not be created");
+    if (!ensure_input(c, ex->pass_w, ex->pass_h)) {
+        rt_log("vk: FSR off: the input images (%ux%u) could not be created", ex->pass_w, ex->pass_h);
+        off();
+        return;
+    }
     F.par ^= 1;   // this frame's depth, motion and output; the other pair stays readable for the present
     F.rw = (uint32_t)c4[3 * 4] < F.w ? (uint32_t)c4[3 * 4] : F.w;
     F.rh = (uint32_t)c4[3 * 4 + 1] < F.h ? (uint32_t)c4[3 * 4 + 1] : F.h;
@@ -866,6 +889,8 @@ static void image_layout(VkCommandBuffer cb, VkImage img, VkImageLayout from, Vk
                           .pImageMemoryBarriers = &b};
     vkCmdPipelineBarrier2(cb, &d);
 }
+
+#include "vk_rtao.h"
 
 static void copy_picture(VkCommandBuffer cb, VkImage src, VkImage dst, VkImageLayout dst_layout, const VkExecTarget *t) {
     VkImageCopy r = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
@@ -973,8 +998,6 @@ static void record_upscale(VkExec *ex) {
         if (noted++ < 8) rt_log("vk: FSR history reset at a camera cut (frame %llu)", (unsigned long long)frame);
     }
     cam.cut_pending = 0;
-    F.last_frame = frame;
-    F.last_ns = now;
     if (!F.logged) {
         F.logged = 1;
         rt_log("vk: FSR %s upscales %ux%u to %ux%u: near %g far %g, fov %.1f degrees, jitter %.3f %.3f", F.version, F.rw, F.rh,
@@ -983,13 +1006,25 @@ static void record_upscale(VkExec *ex) {
     memory_barrier(cb);
     image_layout(cb, F.img[IMG_COLOUR][0], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     copy_picture(cb, F.tone, F.img[IMG_COLOUR][0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, NULL);
-    image_layout(cb, F.img[IMG_COLOUR][0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    unsigned effects = vk_ray_effects();
+    // In-engine dialogue has depth. Decoded movies do not. Leave their original grading intact.
+    if (effects && movie_playing()) effects = 0;
+    if (effects && event_view()) effects |= 8u;
+    if (effects && rtao_ready(vk_ctx(), effects)) {
+        image_layout(cb, F.img[IMG_COLOUR][0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
+        rtao_record(cb, effects);
+        image_layout(cb, F.img[IMG_COLOUR][0], VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    } else {
+        image_layout(cb, F.img[IMG_COLOUR][0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
     image_layout(cb, F.img[IMG_OUT][F.par], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
     if (!dispatch_upscale(cb, reset, ms)) {
         rt_log("vk: FSR off: the upscale could not be recorded");
         off();
         return;
     }
+    F.last_frame = frame;
+    F.last_ns = now;
     plat_mutex_lock(&status_lock);
     if (strcmp(status_version, F.version)) snprintf(status_version, sizeof status_version, "%s", F.version);
     status_ns = kern_now_ns();   // not now: the first dispatch can take long enough to make that old
@@ -1090,7 +1125,7 @@ void vk_fsr3_jitter_init(void) {
         t[i][1] = requested ? 0.5f : halton(i + 1, 3);
     }
     if (vk_scene_aa_off()) rt_log("vk: game temporal AA off; centered camera samples, AMD FSR temporal upscaling disabled");
-    _Static_assert(JITTER_TABLE_OFFSET + sizeof t <= 0xfd0, "the jitter table runs into ov_inflate.c's slot");
+    _Static_assert(JITTER_TABLE_OFFSET + sizeof t <= 0xfc0, "the jitter table runs into ov_batch.c's slot");
     memcpy(page + JITTER_TABLE_OFFSET, t, sizeof t);
     jitter_word = (uint64_t *)(page + JITTER_WORD_OFFSET);
 }
@@ -1134,6 +1169,7 @@ void vk_fsr3_release(void) {
     check_thread = NULL;
     check_stage = CHECK_NONE;
     if (!c || !F.tried) return;
+    rtao_release(c);
     free_all(c);
     if (F.prep) vkDestroyPipeline(c->device, F.prep, NULL);
     if (F.alpha) vkDestroyPipeline(c->device, F.alpha, NULL);
@@ -1182,9 +1218,9 @@ int vk_fsr3_state(void) {
 }
 
 // What the menu goes by: whether FSR, FSR 4 and frame generation load here, found out by loading them. A file beside the
-// executable or a feature the device reports is not enough. The check makes each context at a small size and destroys
-// it, on a thread of its own as that can take a while, when the menu first asks: who never opens the menu does not load
-// a library they do not use.
+// executable or a feature the device reports is not enough, but on an integrated GPU (check_done). The check makes each
+// context at a small size and destroys it, on a thread of its own as that can take a while, when the menu first asks:
+// who never opens the menu does not load a library they do not use.
 
 // 1 when AMD's library gives a context of the major version (0: any); it is destroyed under the queue lock, as the library
 // may wait for the device then.
@@ -1206,31 +1242,39 @@ static int check_context(Lib *l, int major) {
     return !major || ver[0] == '0' + major;
 }
 
-// running: FSR upscales already, which shows that it loads
-static int check_upscaler(VkCtx *c, int running, int *four) {
+// running: FSR upscales already, which shows that it loads. load 0: no context is made (check_done), and vk_fsr3_state,
+// which vk_fsr3_ready asks as well, says whether there is anything to load.
+static int check_upscaler(VkCtx *c, int running, int load, int *four) {
     Lib l = {0};
     *four = 0;
     if (!device_ok(c)) return 0;
+    if (!load) return 1;
+    const char *why;
     plat_mutex_lock(&ffx_lock);
     int lib = vk_fsr3_libraries() && load_library(c, &l);
     plat_mutex_unlock(&ffx_lock);
     int ok = running || (lib && (check_context(&l, 0) || check_context(&l, 3)));
     if (lib) *four = check_context(&l, 4);
-    const char *why;
     return ok || (vk_ffx_usable(c, &why) && vk_ffx_up_check(c));
 }
 
 static void check_main(void *arg) {
     VkCtx *c = arg;
     uint64_t t0 = kern_now_ns();
-    check_up = check_upscaler(c, check_up_runs, &check_four);
-    check_fg = vk_fg_check(c, check_fg_runs);
-    rt_log("vk: FSR check: FSR %s, FSR 4 %s, frame generation %s (%.0f ms)", check_up ? "loads" : "does not load",
+    check_up = check_upscaler(c, check_up_runs, check_load, &check_four);
+    check_fg = vk_fg_check(c, check_fg_runs, check_load);
+    rt_log("vk: FSR check%s: FSR %s, FSR 4 %s, frame generation %s (%.0f ms)",
+           check_load ? "" : " (integrated GPU: what is there to load, nothing loaded)", check_up ? "loads" : "does not load",
            check_four ? "loads" : "does not load", check_fg & 1 ? "loads from AMD's library" : check_fg ? "loads, built in"
            : "does not load", (double)(kern_now_ns() - t0) / 1e6);
     __atomic_store_n(&check_stage, CHECK_DONE, __ATOMIC_RELEASE);
 }
 
+// On an integrated GPU the check makes no context, as FSR that is off makes none either. There a context made while the
+// game draws lost the device (#436, Iris Xe, driver 101.7092: both times as the FSR settings were first drawn, with FSR
+// off and the device budget of the shared memory nearly used up). The menu then offers FSR where a library or the
+// built-in FSR could run; one that fails once turned on goes off for the run (off) and its row with it.
+// FSR 4 is not offered as a choice there, which leaves the version to the library.
 static int check_done(void) {
     VkCtx *c = vk_ctx();
     if (__atomic_load_n(&check_stage, __ATOMIC_ACQUIRE) == CHECK_NONE && c) {
@@ -1238,6 +1282,7 @@ static int check_done(void) {
         __atomic_store_n(&check_stage, CHECK_RUNS, __ATOMIC_RELAXED);   // before its thread, which only moves it on
         check_up_runs = vk_fsr3_shown(ver, sizeof ver);
         check_fg_runs = vk_fg_active();
+        check_load = c->props.deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
         check_thread = plat_thread_new(check_main, c, "fsr_check");
     }
     return __atomic_load_n(&check_stage, __ATOMIC_ACQUIRE) == CHECK_DONE;
@@ -1297,7 +1342,8 @@ int probe_fsr(void) {
     VmaAllocation bmem = VK_NULL_HANDLE;
     VmaAllocationInfo binfo;
     int rc = 1;
-    check_main(c);   // what the menu goes by
+    check_load = 1;   // the menu's check with its contexts, on every device: nothing draws here
+    check_main(c);
     printf("probe-fsr: the menu's check: FSR %d, FSR 4 %d, frame generation %d (1 AMD's library, 2 built in)\n", check_up,
            check_four, check_fg);
     check_stage = CHECK_NONE;

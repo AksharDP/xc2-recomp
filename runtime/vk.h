@@ -1,5 +1,8 @@
 // Vulkan-internal header of the graphics layer. Host code only; the guest never sees it.
 #pragma once
+
+// Keep headroom reservations in step with the VMA allocator on large heaps.
+#define VK_COMPACT_BLOCK_BYTES (16ull << 20)
 #include <vulkan/vulkan.h>
 #include <stdint.h>
 #pragma clang diagnostic push
@@ -28,6 +31,10 @@ typedef struct VkCtx {
     VkQueue xfer_queue;                     // equals gfx_queue when xfer_shared
     int xfer_shared;                        // 1: no separate queue; serialise with gfx_queue
     VmaAllocator vma;
+    VkDeviceSize vma_block;                // preferred large-heap block in bytes, zero for VMA's default
+    VmaPool texture_pool;                   // owned optimal images only, created under tex_lock
+    VkDeviceSize texture_block;
+    uint32_t texture_type;
     VkSemaphore timeline;                   // one timeline semaphore; values are issued by vk_sync.c
     VkDebugUtilsMessengerEXT messenger;
     volatile int32_t validation_errors;        // errors seen by the messenger (XC2_VK_VALIDATION=1)
@@ -59,10 +66,11 @@ typedef struct {
     int amd;                           // an AMD GPU (vendor 0x1002), any driver
     int amd_sc;                        // AMD's Windows driver branch for RDNA 1 and 2 ("AMD proprietary shader compiler")
     int nvidia;                        // an NVIDIA GPU (vendor 0x10de), any driver
+    int radv;                          // Mesa's RADV driver (VK_DRIVER_ID_MESA_RADV), any AMD GPU
     int geometry;                      // geometryShader enabled; 0: draws with a geometry stage are skipped
 } VkCaps;
 extern VkCaps vk_caps;
-void vk_caps_driver(VkPhysicalDevice p);             // first, before vkCreateDevice: vk_caps.amd, amd_sc, nvidia
+void vk_caps_driver(VkPhysicalDevice p);             // first, before vkCreateDevice: vk_caps.amd, amd_sc, nvidia, radv
 void vk_caps_features(VkPhysicalDeviceFeatures *f);   // before vkCreateDevice (XC2_VK_NO_FLOAT64 clears shaderFloat64)
 // Before vkCreateDevice, with the driver's graphics pipeline library feature and properties: sets vk_caps.gpl,
 // 1 = enable the extensions (VK_KHR_pipeline_library, VK_EXT_graphics_pipeline_library) and the feature.
@@ -70,6 +78,7 @@ int vk_caps_gpl(const VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT *f,
                 const VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT *p);
 void vk_caps_init(VkCtx *c);                          // after it: pretend limits, fallbacks, the boot report
 
+unsigned vk_ray_effects(void);
 VkCtx *vk_ctx(void);                        // NULL until vk_init() succeeded
 int vk_init(void);                          // idempotent; 1 on success, 0 on failure (reason logged with rt_log)
 void vk_shutdown(void);
@@ -146,8 +155,9 @@ int vk_fsr3_frame_get(VkFsrFrame *out);
 // two frames and presents both. Off, every function below is the plain Vulkan call. Where that library cannot run, the
 // interpolation built into the game (vk_ffx.cpp) does the same on our swapchain (vk_fg_own_wanted, vk_fg_generate).
 int vk_fg_wanted(void);      // the setting is on and the library usable (it needs XC2_FSR3 for its inputs)
-// The menu's check: bit 0 AMD's frame generation loads (running: it is at work already), bit 1 the built-in one.
-int vk_fg_check(VkCtx *c, int running);
+// The menu's check: bit 0 AMD's frame generation loads (running: it is at work already), bit 1 the built-in one. load 0:
+// what is there to load answers, and no context is made.
+int vk_fg_check(VkCtx *c, int running, int load);
 int vk_fg_loads(int check);  // whether what it found is still to be had (present thread)
 int vk_fg_active(void);      // the live swapchain is the library's
 // 1: *sc is the library's swapchain. 0: not installed, *sc is untouched. -1: not installed and the swapchain *sc held is
@@ -191,6 +201,7 @@ int gfx_window_vk_presentable(VkInstance inst, VkPhysicalDevice pd, uint32_t fam
 void gfx_window_resize(int client_w, int client_h);   // programmatic resize; returns after the swapchain is rebuilt
 void gfx_vsync_bind_counter(volatile int32_t *counter);  // host-side stand-in for a bound event: incremented per tick
 unsigned gfx_window_focus_messages(void);          // focus changes the window thread reported
+uint64_t gfx_window_accepted_presents(void);      // process total, independent of guest frames
 void gfx_window_release_vk(void);                  // vk_shutdown calls it first: destroys swapchain, surface, present objects
 long vk_validation_errors_total(void);             // validation errors since the first vk_init, across vk_shutdown
 
@@ -230,9 +241,10 @@ void vk_mem_count(int cls, int use, uint64_t bytes);
 // XC2_TRACE=perf dirty census (vk_memory.c): the replay notes each imported pool it binds as a vertex, index, uniform,
 // storage or indirect buffer; at the start of every submit the pages the CPU wrote in such pools since the previous
 // submit are counted from the shared page generations and logged as `mem: dirty` every 60 frames. Nothing when tracing
-// is off: VK_MEM_BOUND is one flag test at the call site.
+// or the census is off. Set once at device selection.
+extern int vk_mem_census_on;
 void vk_mem_bound_note(void *pool);
-#define VK_MEM_BOUND(sp) do { if ((rt_trace & RT_TRACE_PERF) && (sp).pool) vk_mem_bound_note((sp).pool); } while (0)
+#define VK_MEM_BOUND(sp) do { if (vk_mem_census_on && (sp).pool) vk_mem_bound_note((sp).pool); } while (0)
 void vk_mem_dirty_submit(void);                   // vk_sync_submit, under its lock, before the replay
 // VRAM mirror of buffer-bound pools (vk_memory.c). vk_mirror_on: XC2_MEMORY=mirror|verify, or the
 // device class is discrete and XC2_MEMORY is unset or auto; set at device selection. The replay (submitting thread
@@ -312,8 +324,10 @@ int vk_mem_vram(uint64_t *used, uint64_t *budget, int *exact);
 // block of each memory type in use ahead of the render thread.
 const VmaDeviceMemoryCallbacks *vk_headroom_callbacks(void);
 void vk_headroom_start(void);
+void vk_headroom_try_release(const VkCtx *c);   // after mem_request_trim, before retrying an allocation
 void vk_headroom_stop(void);   // before vmaDestroyAllocator
 int vk_mem_resolve(uint64_t addr, uint64_t size, VkMemSpan *out);   // 1 when all of [addr, addr+size) is backed
+int vk_mem_resolve_selftest(void);   // probe-vkmem: no stale resolve across a 32 MiB chunk boundary; 0 on success
 extern volatile int vk_capture_on;                       // XC2_CAPTURE: the measured frame is being replayed (vk_capture.c)
 void vk_capture_note(uint64_t addr, uint64_t size);       // notes a range the measured frame reads
 void vk_capture_frame(uint64_t presented);               // arms or reports the XC2_CAPTURE measurement at a present
@@ -470,6 +484,7 @@ void rt_write_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h)
 // ---- submission, synchronisation, completion (vk_sync.c, vk_backend.c)
 // Fence values are ctx->timeline values: each submission signals the next one, in submit order. A value counts as done
 // once the GPU reached it and the completion thread ran its side effects. Guest or host threads.
+void vk_sync_texture_release(const tex_t *t);  // serialize a synchronous release with draw recording and submission
 void vk_sync_start(void);                  // vk_init (fatal without a device) and the completion thread; idempotent
 uint64_t vk_sync_submit(const uint64_t *handles, int n);   // records with vk_exec_record, submits; returns the value
 uint64_t vk_sync_reserve(void);            // asynchronous replay: the value the next queued submission signals
@@ -625,13 +640,13 @@ PFN_vkUpdateDescriptorSetWithTemplate vk_pipeline_update_tpl_fn(void);
 // the previous mode. 1 needs vk_caps.gpl (the independent-sets flag comes with the extension).
 int vk_pipeline_set_indep(int on);
 typedef struct {
-    uint64_t graphics, compute, failures, hits, layouts, push_layouts, async_built, pending_skips;
+    uint64_t graphics, compute, failures, hits, layouts, push_layouts, async_built, pending_lookups;
     uint64_t setdyn_calls, setdyn_prev, setdyn_vi;   // vk_pipeline_set_dynamic2: calls, with a previous state, vertex-input emits
     uint64_t cs_calls, cs_hits;                      // vk_pipeline_compute calls / lock-free cache hits
 } VkPipeStats;
 void vk_pipeline_stats(VkPipeStats *s);
 void vk_pipeline_save(void);               // writes the VkPipelineCache to pipeline-cache.bin next to xc2.exe
-void vk_pipeline_autosave(void);           // vk_pipeline_save at most every 20 s, when pipelines were built since
+void vk_pipeline_autosave(void);           // start periodic cache writes after new pipelines, optionally deferred
 void vk_pipeline_shutdown(void);           // waits for background builds, saves, destroys pipelines, layouts and the
                                            // cache; before vk_shutdown
 int vk_pipeline_selftest(void);            // one graphics and one compute pipeline from census shaders; 0 on success

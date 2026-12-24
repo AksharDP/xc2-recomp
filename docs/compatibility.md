@@ -6,8 +6,8 @@ PC's processor, and its PC check (`installer/hostcheck.c`) applies the game's ow
 would refuse and names what is missing.
 
 **Two PCs have been tested** (below), with different coverage. "Accepted" in this file means the PC check lets a PC
-through; it does not mean such a PC was tried. The requirements below describe current main at `30d199c`; the pending
-Vulkan 1.2 path and its limits are recorded separately below.
+through; it does not mean such a PC was tried. The requirements below were recorded at `30d199c`. The Vulkan 1.2 proposal
+and its limits are documented separately below.
 
 ## Evidence levels
 

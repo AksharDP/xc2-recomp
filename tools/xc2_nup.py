@@ -30,6 +30,9 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from preallocate import reserve  # noqa: E402
+
 MAGIC = b'NUP\x01'
 SUPER = struct.Struct('<4sHHQQ32sQQII16s32s')   # 0x80 bytes
 TOC_HEAD = struct.Struct('<4sIQQQQQ')            # 0x30
@@ -296,8 +299,7 @@ def write_romfs(sources, output, progress=None):
     handles = {}
     try:
         with (part / 'romfs.bin').open('wb') as raw:
-            raw.truncate(total)   # one allocation up front: a full disk fails here, not at 90%
-            raw.seek(0)
+            reserve(raw, total)   # one allocation up front: a full disk fails here, not at 90%
             out, at = Out(raw), 0
             for item in files:
                 if item['offset'] > at:
@@ -308,7 +310,7 @@ def write_romfs(sources, output, progress=None):
                 nup.copy(handles[nup.path], entry, out, advance)
                 at = item['offset'] + item['size']
     except BaseException:
-        # a damaged file or a write error: the half-written image (full size, from the truncate) is not left in the
+        # a damaged file or a write error: the half-written image (and the space reserved for it) is not left in the
         # install folder
         for f in handles.values():
             f.close()

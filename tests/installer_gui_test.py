@@ -225,6 +225,25 @@ class FormTest(unittest.TestCase):
         cmd = form.command('py.exe')
         self.assertEqual(cmd, ['py.exe', '-m', 'installer', '--dest', str(out)])
 
+    def test_padded_saved_paths(self):
+        saved = {'dlc': []}
+        for key in ('base', 'update', 'keys'):
+            path = self.dir / key
+            path.touch()
+            saved[key] = f' {path} '
+        restored = guilogic.available_sources(saved)
+        for key in ('base', 'update', 'keys'):
+            self.assertEqual(restored[key], saved[key].strip())
+
+    def test_deleted_saved_inputs_do_not_block_update(self):
+        out = self._mkdir(self.dir / 'out')
+        statefile.save(out, statefile.empty('r0'))
+        saved = dict(dest=str(out), base=str(self.dir / 'gone.nsp'), update=str(self.dir / 'gone-update.nsp'),
+                     keys=str(self.dir / 'gone.keys'), dlc=[str(self.dir / 'gone-dlc.nsp')])
+        form = Form(**guilogic.available_sources(saved))
+        self.assertEqual(form.problems(), [])
+        self.assertEqual(form.command('py.exe'), ['py.exe', '-m', 'installer', '--dest', str(out)])
+
     def test_installed_folder_still_checks_given_files(self):
         out = self.dir / 'out'
         statefile.save(self._mkdir(out), statefile.empty('r0'))
@@ -417,6 +436,13 @@ class CheckLanguageTest(unittest.TestCase):
         self.assertEqual(e.exception.id, 'check.lang_missing')
 
 
+def cancel_window_timers(root):
+    # Each test owns a separate Tk interpreter. Cancel pending Tcl timers,
+    # including ttk progress animation, before another test runs its event loop.
+    for timer in root.tk.call('after', 'info'):
+        root.tk.call('after', 'cancel', timer)
+
+
 class LanguageWindowTest(unittest.TestCase):
     """installer/gui.py: the language list follows the chosen game files (with a stand-in for the probe process) and
     the install folder's recorded language."""
@@ -435,6 +461,7 @@ class LanguageWindowTest(unittest.TestCase):
         except tk.TclError:
             self.skipTest('no display')
         self.addCleanup(self.root.destroy)
+        self.addCleanup(cancel_window_timers, self.root)
         self.root.withdraw()
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -456,6 +483,24 @@ class LanguageWindowTest(unittest.TestCase):
         self.addCleanup(setattr, gui, 'LanguageProbe', real)
         self.app = gui.App(self.root, layouts.find(ROOT), remember=False, ui_lang='en')
 
+    def test_temporarily_missing_sources(self):
+        from installer import preferences, gui
+        config = self.dir / 'prefs.json'
+        saved = dict(preferences.defaults(), base='absent.nsp', update='absent-update.nsp',
+                     keys='offline.keys', dlc=['offline-dlc.nsp'])
+        preferences.save(saved, config)
+        with mock.patch.object(preferences, 'config_path', return_value=config):
+            app = gui.App(self.root, layouts.find(ROOT), remember=True, ui_lang='en', update_check=False)
+        self.assertEqual(app.vars['base'].get(), '')
+        app.save_preferences()
+        self.assertEqual(preferences.load(config), saved)
+        app.vars['base'].set('replacement.nup')
+        app.save_preferences()
+        self.assertEqual(preferences.load(config), dict(saved, base='replacement.nup'))
+        app.vars['base'].set('')
+        app.save_preferences()
+        self.assertEqual(preferences.load(config), dict(saved, base=''))
+
     def choose(self, base, start=True):
         self.app.vars['base'].set(str(self.dir / base) if base else '')
         self.app.vars['keys'].set(str(self.dir / 'prod.keys'))
@@ -465,6 +510,23 @@ class LanguageWindowTest(unittest.TestCase):
     def finish(self, probe, languages):
         probe.result = {'type': 'languages', 'languages': languages, 'release': 'r'}
         self.app.poll_probe()
+
+    def test_replacing_a_pending_read_keeps_one_poll_timer(self):
+        def polls():
+            return [timer for timer in self.root.tk.call('after', 'info')
+                    if 'poll_probe' in self.root.tk.call('after', 'info', timer)[0]]
+
+        self.choose('us.nsp')
+        self.choose('jp.nsp')
+        self.assertEqual(len(self.made), 2)
+        self.assertEqual(len(polls()), 1)
+        from installer import gui
+        self.root.after(gui.POLL_MS + 10)
+        self.root.update()  # still waiting for the second read
+        self.assertEqual(len(polls()), 1)
+        self.finish(self.made[-1], self.JP)
+        self.assertEqual(polls(), [])
+        self.assertEqual(self.app.languages, self.JP)
 
     def test_returning_to_the_files_shown_drops_the_other_read(self):
         self.choose('us.nsp')
@@ -483,11 +545,15 @@ class LanguageWindowTest(unittest.TestCase):
     def test_a_result_for_files_no_longer_chosen_is_dropped(self):
         self.choose('us.nsp')
         self.finish(self.made[-1], self.US)
+        shown = self.app.langs_label.cget('text')
         self.choose('jp.nsp')
         b = self.made[-1]
         self.choose('us.nsp', start=False)   # the field changed; its own read waits for the debounce
         self.finish(b, self.JP)
         self.assertEqual(self.app.languages, self.US)
+        self.app.start_probe()  # the queued refresh runs after the stale result was discarded
+        self.assertEqual(len(self.made), 2)
+        self.assertEqual(self.app.langs_label.cget('text'), shown)
 
     def test_after_a_failed_read_another_folder_reads_again(self):
         jp, us = self.dir / 'jp-install', self.dir / 'us-install'
@@ -552,6 +618,7 @@ class UpdateBannerTest(unittest.TestCase):
         def destroy():
             if not self.destroyed:
                 self.destroyed.append(True)
+                cancel_window_timers(self.root)
                 real_destroy()
         self.root.destroy = destroy
         self.addCleanup(destroy)

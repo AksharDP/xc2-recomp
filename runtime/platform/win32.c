@@ -585,8 +585,14 @@ int plat_mem_reserve(uint64_t addr, uint64_t n, int watch) {
 
 void *plat_mem_alloc(size_t n) { return VirtualAlloc(NULL, n, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE); }
 
+int plat_mem_commit_status(uint64_t addr, size_t n) {
+    if (VirtualAlloc((void *)(uintptr_t)addr, n, MEM_COMMIT, PAGE_READWRITE)) return 1;
+    DWORD error = GetLastError();
+    return error == ERROR_COMMITMENT_LIMIT || error == ERROR_NOT_ENOUGH_MEMORY ? -1 : 0;
+}
+
 int plat_mem_commit(uint64_t addr, size_t n) {
-    return VirtualAlloc((void *)(uintptr_t)addr, n, MEM_COMMIT, PAGE_READWRITE) != NULL;
+    return plat_mem_commit_status(addr, n) == 1;
 }
 
 // Decommitted pages come back zeroed when committed again.
@@ -637,18 +643,33 @@ uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t m
 }
 
 static int (*fault_hook)(uint64_t addr);
+static int (*read_hook)(uint64_t addr);
+
+static int fault_registered;
+
+int plat_mem_read_hook(int (*fn)(uint64_t addr)) {
+    if (!fault_registered) return 0;
+    read_hook = fn;
+    return 1;
+}
 
 // A write access violation (ExceptionInformation[0] == 1) goes to the hook; registered first, before the crash handler.
 static LONG CALLBACK fault_veh(EXCEPTION_POINTERS *ep) {
     const EXCEPTION_RECORD *er = ep->ExceptionRecord;
-    if (er->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || er->NumberParameters < 2 || er->ExceptionInformation[0] != 1)
+    if (er->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || er->NumberParameters < 2)
         return EXCEPTION_CONTINUE_SEARCH;
-    return fault_hook((uint64_t)er->ExceptionInformation[1]) ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
+    ULONG_PTR access = er->ExceptionInformation[0];
+    int (*handler)(uint64_t) = access == 1 ? fault_hook : access == 0 ? read_hook : NULL;
+    if (!handler) return EXCEPTION_CONTINUE_SEARCH;
+    DWORD error = GetLastError();
+    int retry = handler((uint64_t)er->ExceptionInformation[1]);
+    SetLastError(error);
+    return retry ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
 }
 
 void plat_mem_fault_hook(int (*fn)(uint64_t addr)) {
     fault_hook = fn;
-    AddVectoredExceptionHandler(1, fault_veh);
+    fault_registered = AddVectoredExceptionHandler(1, fault_veh) != NULL;
 }
 
 static void (*crash_fn)(const PlatCrash *c);
@@ -684,9 +705,15 @@ static _Thread_local PlatCrash *t_unwinding;
 // Walks the calling thread's stack from cx through the modules' unwind tables (a function without one is a leaf: its
 // return address is on top of the stack) into out, *n frames so far. Stops at a stack pointer, or a frame register
 // that a function's unwind data reads the frame through, outside the thread's stack, which a corrupt stack gives.
+// GetCurrentThreadStackLimits is looked up in kernel32 for the same reason as SetProcessInformation in
+// plat_no_power_throttling. Without it the limits stay 0 and the walk stops before its first frame.
+typedef VOID(WINAPI *GetCurrentThreadStackLimits_t)(PULONG_PTR, PULONG_PTR);
 static void unwind_from(CONTEXT cx, uintptr_t *out, int max, int *n) {
     ULONG_PTR lo = 0, hi = 0;
-    GetCurrentThreadStackLimits(&lo, &hi);
+    HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
+    GetCurrentThreadStackLimits_t limits =
+        k32 ? (GetCurrentThreadStackLimits_t)(void *)GetProcAddress(k32, "GetCurrentThreadStackLimits") : NULL;
+    if (limits) limits(&lo, &hi);
     *n = 0;
     while (*n < max && cx.Rip) {
         if (cx.Rsp < lo || cx.Rsp + 8 > hi || (cx.Rsp & 7)) break;

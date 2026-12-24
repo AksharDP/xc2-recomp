@@ -36,10 +36,15 @@ int probe_cfg(void) {
         "lang =\r\n"
         "trace = a\r\n"
         "trace = b\r\n"
+        "perf_census = 0\r\n"
         "no_such_setting = 1\r\n"
         "no equals sign\r\n"
         "last = no newline at the end";
     plat_setenv("XC2_LOCALE", NULL);
+    plat_setenv("XC2_PERF_CENSUS", NULL);
+    plat_setenv("XCX_PERF_CENSUS", NULL);
+    plat_setenv("XC2_TRACE", NULL);
+    plat_setenv("XCX_TRACE", NULL);
     plat_setenv("XC2_FPS60", NULL);
     CHECK(plat_file_write(path, ini, sizeof ini - 1), "write the probe ini");
     CHECK(cfg_load(path) == 1, "load the probe ini");
@@ -51,6 +56,7 @@ int probe_cfg(void) {
     CHECK(EQ(cfg_get("XC2_UPSCALER"), "fsr"), "an XC2_ line in the file beats a later XCX_ line");
     CHECK(cfg_get("XC2_LANG") == NULL, "empty value is unset");
     CHECK(EQ(cfg_get("XC2_TRACE"), "b"), "later line wins");
+    CHECK(!cfg_bool("XC2_PERF_CENSUS"), "disable the performance log's dirty census");
     CHECK(cfg_get("XC2_CLOTH_REALTIME") == NULL, "absent key is NULL");
     CHECK(cfg_get("XC2_comment") == NULL, "comment is not a key");
     CHECK(EQ(cfg_get("XC2_NO_SUCH_SETTING"), "1"), "unknown key is still readable");
@@ -68,6 +74,79 @@ int probe_cfg(void) {
     plat_file_delete(path);
     CHECK(cfg_load(path) == 0, "missing file is not an error");
     CHECK(cfg_get("XC2_FPS60") == NULL, "missing file leaves no keys");
+
+    static const char compact[] = "[display]\ndevice_profile = compact\n[performance]\nprewarm_xlate = 3\n";
+    // Clearing only XC2_ would expose inherited legacy XCX_ overrides.
+    static const char *const profile_keys[] = {
+        "DEVICE_PROFILE", "XLATE_PROCS", "PREWARM_XLATE", "VRAM_HEADROOM", "LOW_TEXTURE_CACHE", "FPS_LIMIT", "ASTC_BAND",
+        "FPS60", "WINDOW_SIZE", "OUTPUT_RES", "RENDER_SCALE", "GPU_NAME", "GPU_INDEX",
+        "SPLIT_ALT", "SPLIT_ALT_DRAWS", "SPLIT_ALT_US", "SPLIT_DRAWS", "SPLIT_US"
+    };
+    for (size_t i = 0; i < sizeof profile_keys / sizeof *profile_keys; ++i) {
+        char var[64];
+        snprintf(var, sizeof var, "XC2_%s", profile_keys[i]);
+        plat_setenv(var, NULL);
+        snprintf(var, sizeof var, "XCX_%s", profile_keys[i]);
+        plat_setenv(var, NULL);
+    }
+    CHECK(!cfg_bool("XC2_SPLIT_ALT") && !cfg_int("XC2_SPLIT_ALT_DRAWS") && !cfg_int("XC2_SPLIT_ALT_US"),
+          "alternate replay is off and defaults to one part");
+    static const char split[] = "[performance]\nsplit_alt = ab\nsplit_alt_draws = 16\nsplit_alt_us = 250\n";
+    CHECK(plat_file_write(path, split, sizeof split - 1) && cfg_load(path), "load alternate replay schedule");
+    CHECK(EQ(cfg_get("XC2_SPLIT_ALT"), "ab") && cfg_int("XC2_SPLIT_ALT_DRAWS") == 16 &&
+          cfg_int("XC2_SPLIT_ALT_US") == 250 && !cfg_is_set("XC2_SPLIT_DRAWS") && !cfg_is_set("XC2_SPLIT_US"),
+          "alternate thresholds leave the normal replay schedule unset");
+    CHECK(plat_file_write(path, compact, sizeof compact - 1) && cfg_load(path), "load compact profile");
+    CHECK(cfg_compact() && EQ(cfg_device_profile(), "compact"), "compact selected");
+    CHECK(cfg_bool("XC2_PERF_CENSUS"), "dirty census defaults on");
+    CHECK(cfg_bool("XC2_ASTC_BAND"), "compact splits large ASTC uploads");
+    plat_setenv("XC2_ASTC_BAND", "0");
+    CHECK(!cfg_bool("XC2_ASTC_BAND"), "explicit ASTC choice overrides compact");
+    plat_setenv("XC2_ASTC_BAND", NULL);
+    CHECK(EQ(cfg_get("XC2_XLATE_PROCS"), "1") && EQ(cfg_get("XC2_VRAM_HEADROOM"), "0"),
+          "compact limits runtime translation and spare blocks");
+    CHECK(cfg_bool("XC2_LOW_TEXTURE_CACHE") && !cfg_is_set("XC2_LOW_TEXTURE_CACHE"), "compact cache default");
+    CHECK(EQ(cfg_get("XC2_PREWARM_XLATE"), "3"), "ini wins over compact default");
+    plat_setenv("XC2_PREWARM_XLATE", "2");
+    CHECK(EQ(cfg_get("XC2_PREWARM_XLATE"), "2"), "environment wins over ini");
+    plat_setenv("XC2_PREWARM_XLATE", NULL);
+    plat_setenv("XC2_DEVICE_PROFILE", "deck");
+    CHECK(cfg_load(path) && !cfg_compact() && EQ(cfg_get("XC2_FPS_LIMIT"), "40"), "Deck retains its defaults");
+    CHECK(!cfg_bool("XC2_ASTC_BAND"), "Deck retains the default ASTC decoder");
+    plat_setenv("XC2_DEVICE_PROFILE", "desktop");
+    CHECK(cfg_load(path) && !cfg_compact() && !cfg_get("XC2_XLATE_PROCS"), "desktop keeps normal shader workers");
+    CHECK(!cfg_bool("XC2_ASTC_BAND"), "desktop retains the default ASTC decoder");
+    plat_setenv("XC2_DEVICE_PROFILE", NULL);
+    static const char igpu[] = "[display]\ndevice_profile = igpu\nrender_scale =\n[frame rate]\nfps_limit =\n";
+    CHECK(plat_file_write(path, igpu, sizeof igpu - 1) && cfg_load(path), "load igpu profile");
+    CHECK(cfg_compact() && EQ(cfg_device_profile(), "igpu") && cfg_bool("XC2_ASTC_BAND") &&
+          !cfg_bool("XC2_VRAM_HEADROOM"), "igpu inherits compact settings");
+    CHECK(EQ(cfg_get("XC2_RENDER_SCALE"), "67") && EQ(cfg_get("XC2_OUTPUT_RES"), "1280x720") &&
+          EQ(cfg_get("XC2_WINDOW_SIZE"), "1280x720"), "igpu keeps 720p output");
+    CHECK(EQ(cfg_get("XC2_FPS_LIMIT"), "30") && !cfg_bool("XC2_FPS60"), "igpu frame rate");
+    CHECK(!cfg_get("XC2_GPU_NAME") && !cfg_get("XC2_GPU_INDEX"), "igpu leaves adapter selection alone");
+    cfg_set("XC2_RENDER_SCALE", "75");
+    CHECK(EQ(cfg_get("XC2_RENDER_SCALE"), "75"), "scale overrides igpu default");
+    plat_setenv("XC2_RENDER_SCALE", "100");
+    CHECK(EQ(cfg_get("XC2_RENDER_SCALE"), "100"), "environment wins over scale override");
+    plat_setenv("XC2_RENDER_SCALE", NULL);
+    cfg_set("XC2_FPS_LIMIT", "60");
+    CHECK(EQ(cfg_get("XC2_FPS_LIMIT"), "60"), "frame limit overrides igpu default");
+    const char *const profile_overrides[] = {"XC2_RENDER_SCALE", "XC2_FPS_LIMIT"};
+    cfg_reset(profile_overrides, 2);
+    CHECK(EQ(cfg_get("XC2_RENDER_SCALE"), "67") && EQ(cfg_get("XC2_FPS_LIMIT"), "30"),
+          "reset restores igpu scale and limit");
+    static const char legacy[] = "[display]\ndevice_profile = igpu\n[frame rate]\nfps60 = 1\n";
+    CHECK(plat_file_write(path, legacy, sizeof legacy - 1) && cfg_load(path), "load legacy frame setting");
+    CHECK(!cfg_get("XC2_FPS_LIMIT") && cfg_bool("XC2_FPS60"), "legacy fps60 keeps the 120 fps fallback");
+    cfg_set("XC2_FPS_LIMIT", "45");
+    CHECK(EQ(cfg_get("XC2_FPS_LIMIT"), "45"), "explicit limit wins over legacy fps60");
+    cfg_reset(profile_overrides, 2);
+    plat_setenv("XC2_FPS60", "0");
+    CHECK(!cfg_get("XC2_FPS_LIMIT") && !cfg_bool("XC2_FPS60"), "legacy environment setting selects 30 fps");
+    plat_setenv("XC2_FPS60", NULL);
+    plat_file_delete(path);
+    CHECK(!cfg_load(path), "clear test profile");
 
     // cfg_set / cfg_save: only changed lines move, comments stay, a missing key goes under its section
     static const char before[] =
@@ -152,15 +231,40 @@ int probe_cfg(void) {
           "meta: prefix and case are accepted");
     m = cfg_meta("RUMBLE_STRENGTH");
     CHECK(m && EQ(m->def, "130") && EQ(m->values, "0..300"), "meta: rumble strength 130 in 0..300");
+    m = cfg_meta("VMA_BLOCK_MIB");
+    CHECK(m && EQ(m->def, "0") && EQ(m->values, "0..1024") && !m->live,
+          "meta: large heap block size keeps the profile default and requires restart");
     m = cfg_meta("PERF_OVERLAY");
     CHECK(m && EQ(m->def, "off") && EQ(m->values, "off|fps|full") && m->live, "meta: perf_overlay is live, off by default");
     CHECK(cfg_meta("BIND_A") == NULL && cfg_meta("FPS_COUNTER") == NULL && cfg_meta("NO_SUCH") == NULL,
           "meta: keys the menu does not show are NULL");
 
+    // Switching the last disabled mod back on saves an empty list. Older lines must not reappear on reload.
+    static const char disabled[] = "[mods]\n# mods_disabled = Example\nXCX_MODS_DISABLED = Old\n"
+                                   "mods_disabled = A\nXC2_MODS_DISABLED = B\nmods_order = B|A\n";
+    plat_setenv("XC2_MODS_DISABLED", NULL);
+    plat_setenv("XCX_MODS_DISABLED", NULL);
+    CHECK(plat_file_write(path, disabled, sizeof disabled - 1) && cfg_load(path) &&
+          EQ(cfg_get("XC2_MODS_DISABLED"), "B"), "load repeated disabled mod lists");
+    cfg_set("XC2_MODS_DISABLED", "");
+    CHECK(cfg_save_to(path) && cfg_load(path) && !cfg_get("XC2_MODS_DISABLED"),
+          "enabling all mods survives reload with repeated and legacy settings");
+    got = plat_file_read(path, &got_n);
+    CHECK(got && strstr((const char *)got, "# mods_disabled = Example\n") &&
+          strstr((const char *)got, "mods_order = B|A\n"), "clearing the list preserves comments and mod order");
+    free(got);
+
     // cfg_reset: the key's active lines leave xc2.ini, the commented example stays
     static const char rbase[] = "[audio]\n# volume = 100\n[input]\nmotion = 0\n";
     static const char *const vol[] = {"VOLUME"};
     plat_setenv("XC2_VOLUME", NULL);
+    static const char bom_ini[] = "\xEF\xBB\xBFvolume = 40\r\n# caf\xC3\xA9\r\n";
+    static const char bom_keep[] = "\xEF\xBB\xBF# caf\xC3\xA9\r\n";
+    CHECK(plat_file_write(path, bom_ini, sizeof bom_ini - 1) && cfg_load(path), "load a first-line setting after a BOM");
+    CHECK(cfg_reset(vol, 1) == 1 && cfg_save_to(path), "reset the first setting after a BOM");
+    got = plat_file_read(path, &got_n);
+    CHECK(got && got_n == sizeof bom_keep - 1 && !memcmp(got, bom_keep, got_n), "reset keeps the BOM and following comment");
+    free(got);
     CHECK(plat_file_write(path, rbase, sizeof rbase - 1), "write the reset ini");
     CHECK(cfg_load(path) == 1, "load the reset ini");
     cfg_set("XC2_VOLUME", "40");
@@ -276,6 +380,18 @@ int probe_cfg(void) {
     CHECK(input_mouse_stick(100, 0, 1.0 / 60, 1, st) * 2 == input_mouse_stick(100, 0, 1.0 / 60, 2, st), "mouse: it follows the sensitivity past full deflection");
     input_mouse_stick(30, 0, 1.0 / 60, 0, st);
     CHECK(st[0] == 0 && st[1] == 0, "mouse: sensitivity 0 is off");
+    int32_t mouse_axes[2] = {0, 0};
+    CHECK(input_camera_merge(st, 3, mouse_axes, 8) == 1, "camera: idle resets the turn multiplier");
+    st[0] = 32767;
+    mouse_axes[1] = 32767;
+    CHECK(input_camera_merge(st, 0.5f, mouse_axes, 8) == 0.5f && st[0] == 32767 && !st[1],
+          "camera: a full stick wins a tie without borrowing mouse speed or changing axes");
+    st[0] = 16000;
+    CHECK(input_camera_merge(st, 3, mouse_axes, 4) == 4 && !st[0] && st[1] == 32767,
+          "camera: faster mouse uses only its own boost");
+    st[0] = st[1] = -32768;
+    CHECK(input_camera_merge(st, 3, mouse_axes, 1) == 3 && st[0] == -32768 && st[1] == -32768,
+          "camera: strong diagonal keeps its direction and speed");
     input_pad_stick(3000, -2000, 0.15f, st);
     CHECK(st[0] == 0 && st[1] == 0, "pad stick: an 11% drift inside a 15% dead zone reads centred");
     input_pad_stick(4000, -3000, 0, st);
@@ -417,6 +533,12 @@ int probe_cfg(void) {
     cfg_load("cfg-probe-missing.ini");
     plat_setenv("XC2_FPS60", NULL);
     plat_setenv("XC2_MOUSE_SENS", NULL);
+    plat_setenv("XCX_MOUSE_SENS", NULL);
+    plat_setenv("XC2_STICK_SENS", NULL);
+    plat_setenv("XCX_STICK_SENS", NULL);
+    CHECK(cfg_double("XC2_STICK_SENS") == 1, "stick camera: default speed");
+    cfg_set("XC2_STICK_SENS", "0.5");
+    CHECK(cfg_double("XC2_STICK_SENS") == 0.5, "stick camera: independent setting");
     plat_setenv("XC2_FREE_CORES", NULL);
     CHECK(cfg_bool("XC2_FPS60") == 1, "default: unset FPS60 is on");
     CHECK(EQ(cfg_value("XC2_VK_PRESENT"), "mailbox") && cfg_int("XC2_SPLIT_DRAWS") == 64, "default: text and integer");

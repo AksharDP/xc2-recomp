@@ -71,6 +71,9 @@ static int check_swizzle(uint32_t row_bytes, uint32_t rows, uint32_t slices, uns
 }
 
 static int test_deswizzle(void) {
+    // Wide rows take the whole-GOB path. Cover its boundary, trailing rows and depth blocks.
+    if (check_swizzle(2048, 8, 1, 3, 0, 4) || check_swizzle(2048, 19, 5, 2, 2, 4) ||
+        check_swizzle(5120, 17, 1, 4, 0, 4) || check_swizzle(2049, 16, 1, 3, 0, 1)) return 1;
     static const uint32_t bpbs[] = {1, 2, 4, 8, 16};
     for (unsigned b = 0; b < 5; b++)
         for (unsigned th = 0; th <= 5; th++) {
@@ -128,9 +131,15 @@ static int check_box(const nvn_texdesc *d, unsigned lv, unsigned layer) {
     uint8_t *store = malloc(L.size), *want = malloc(L.size), *lin = malloc((size_t)rb * rows * sl);
     for (uint64_t i = 0; i < L.size; i++) store[i] = rnd8();
     uint32_t cols = rb / bpb;
-    for (int k = 0; k < 8; k++) {
+    for (int k = 0; k < 10; k++) {
         uint32_t bx = rnd8() % cols, bn = 1 + rnd8() % (cols - bx), y = rnd8() % rows, h = 1 + rnd8() % (rows - y);
         uint32_t z = sl > 1 ? rnd8() % sl : 0, x = bx * bpb, wb = bn * bpb;
+        if (k >= 8) {  // full width with a padded pitch, including a prefix of the last slice
+            x = y = 0;
+            z = sl - 1;
+            wb = rb;
+            h = k == 8 ? rows : (rows + 1) / 2;
+        }
         size_t pitch = wb + 8;
         uint8_t *box = malloc(pitch * h), *ref = malloc(pitch * h);
         // read
@@ -550,6 +559,13 @@ static int test_textures(pool_t *tpool, pool_t *phys) {
     free(gl[0]);
     uint64_t images, ups, reups;
     vk_texture_stats(&images, &ups, &reups);
+    VkCtx *ctx = vk_ctx();
+    if (ctx->texture_block) {
+        VmaStatistics stats = {0};
+        if (ctx->texture_pool) vmaGetPoolStatistics(ctx->vma, ctx->texture_pool, &stats);
+        printf("probe-vkmem: texture pool %llu MiB blocks, %u blocks, %u allocations\n",
+               (unsigned long long)(ctx->texture_block >> 20), stats.blockCount, stats.allocationCount);
+    }
     printf("probe-vkmem: textures: RGBA8 3 levels and BC1 equal to the CPU reference after upload, re-upload after CPU "
            "writes, physical-pool alias WriteTexels/ReadTexels, slot redirect, samplers (%llu images, %llu uploads, "
            "%llu re-uploads)\n", (unsigned long long)images, (unsigned long long)ups, (unsigned long long)reups);
@@ -584,6 +600,17 @@ static int test_gpu(void) {
     uint64_t heap = 0;
     GCHECK(mem_set_heap_size(16ull << 20, &heap) == 0 && heap, "SetHeapSize 16 MiB");
     uint8_t *h = (uint8_t *)(uintptr_t)heap;
+    // Cross a clean 2 MiB region with newer writes just outside both ends.
+    uint64_t lo = heap + 0xa01000, hi = heap + 0xe01000;
+    uint32_t base, next;
+    GCHECK(vk_mem_changed(lo, hi - lo, 0, &base) >= 0, "multi-region range untracked");
+    vk_guest_written(lo - 1, 1);
+    vk_guest_written(hi, 1);
+    GCHECK(vk_mem_changed(lo, hi - lo, base, &next) == 0, "neighbouring pages reported as changes");
+    vk_guest_written(hi - 1, 1);
+    GCHECK(vk_mem_changed(lo, hi - lo, next, &base) == 1, "last page after a clean region missed");
+    GCHECK(vk_mem_changed(lo, hi - lo, base, &next) == 0, "unchanged multi-region range reported dirty");
+    g_gpu_checks += 4;
     pool_t pool = {.magic = NVN_POOL_MAGIC, .flags = 0x24, .mem = h + 0x100000, .size = 0x40000, .game_mem = h + 0x100000};
     pool_t tpool = {.magic = NVN_POOL_MAGIC, .flags = 0x22, .mem = h + 0x400000, .size = 0x100000, .game_mem = h + 0x400000};
     pool_t phys = {.magic = NVN_POOL_MAGIC, .flags = 0x189, .mem = (uint8_t *)(uintptr_t)(RT_GPU_VA_BASE + 0x100000000ull),
@@ -607,8 +634,12 @@ static int test_gpu(void) {
 
 int probe_vkmem(void) {
     if (test_deswizzle() || test_box() || test_astc() || test_formats()) return 1;
+    if (vk_mem_resolve_selftest()) {
+        printf("probe-vkmem: FAILED (the resolve cache gave a finalized pool's buffer across a chunk boundary)\n");
+        return 1;
+    }
     printf("probe-vkmem: cpu part passed (%u deswizzle cases, %u astc blocks, formats: %u mapped, %u supported by the GPU, "
-           "%u unsupported by the GPU, %u unmapped, %u with a fallback)\n",
+           "%u unsupported by the GPU, %u unmapped, %u with a fallback, resolve cache across a chunk boundary)\n",
            g_cases, g_astc_blocks, n_mapped, n_supported, n_unsupported, n_unmapped, n_fallback);
     int bad = test_gpu();
     vk_mem_shutdown();

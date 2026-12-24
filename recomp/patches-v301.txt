@@ -96,6 +96,13 @@ site xc2poll main 6df480 sha:f4cd221e7a1b197a 7281a800
 set xc2zlib XC2_ZLIB_NATIVE 1
 site xc2zlib main 8abc70 sha:8e1534416e8c00af 94350cd8
 
+# The batch queue of the character and effect stages (runtime/ov_batch.c): its start, main+0x8699f0, becomes a b to the
+# patch page's +0xfc0, where the host function runs the whole batch: nothing for an empty ring (most of the 112 batches a
+# frame in a battle), else the main thread takes items along with the workers it wakes. It leaves the queue's ring
+# pointer 0, so the wait each start is followed by (main+0x869a58) returns at once.
+set xc2batch XC2_BATCH_NATIVE 1
+site xc2batch main 8699f0 sha:2d2ad5983e15744a 14361574
+
 # xc2size (resolution.c, switched with XC2_OUTPUT_RES): the size the game composes its frame in. XC2 composes
 # 1280x720 (docked and handheld): two getters of its graphics device return 1280 (main+0x6e3fc8) and 720
 # (main+0x6e3fd0), and the window setup (main+0x700640) sizes the window textures with the same constants. All three
@@ -566,9 +573,10 @@ site xc2one main 62668 b900027b 913bfa9e b94003de 530f3fde 1adb0f69 0a0903de 131
 # then the product of the attacker's two motion speeds ([x0,#0xcd8], [x0,#0xec8], 1.0 in a normal special) where
 # main+0x1d0c8 to main+0x1d104 find the attacker. The receivers multiply the rate with their own frame step again
 # (main+0x3b81e0, main+0x3bb7e8), so the step was counted twice, the challenge ran at fps / 30 of its speed and closed
-# late against the special's animation. The replacement fmov s8, #1.0 is the console's value (its step is 1/30 s),
-# as in masagrator's FPSLocker 3.0.1 set (BID 4F5C96E2D97F45AC). Measured at 30, 60 and 120 fps with it: the rate is
-# 1.0 and the challenge's clock and ring both run on real time.
+# late against the special's animation. A constant 1.0 also cancels the battle's own slow motion during a Blade
+# Combo finisher (issue 256). Divide the battle step in s0 by the frame step in 30 fps ticks (patch page +0x4c),
+# then multiply by 30 in s1. Normal speed gives 1.0 and a slowed battle keeps its scale. The next instruction
+# overwrites x8. With xc2fps disabled the divisor is 1, giving the original rate.
 #
 # main+0x3bb670 and main+0x3bb674, the rest of a mash challenge after its ring closed (the task main+0x3bb644): the
 # clock gets 1 per frame, so the time to mash shrank to 30 / fps of it. The replacement advances the clock as the first
@@ -594,7 +602,7 @@ site xc2one main 62668 b900027b 913bfa9e b94003de 530f3fde 1adb0f69 0a0903de 131
 # load before the compare at main+0x5377c and the subtract at main+0x537c0 read it. The paused path
 # (main+0x53770, increment 0) does not pass the site and keeps the measured step, as before.
 set xc2qte XC2_QTE_FIX 1
-site xc2qte main 1d0c4 sha:2be412566151306f 1e2e1008
+site xc2qte main 1d0c4 sha:2be412566151306f @page:x8 bd404d08 1e281808 1e210908
 site xc2qte main 3bb670 sha:bca0d338fa39aedd 97fe7908
 site xc2qte main 3bb674 sha:2ddbafe335badaf3 bd409e61 1e210800 bd449661 1e202820 bd049660 1e27d001 1e210800 1e240008
 site xc2qte main 53428 sha:cbe8572fe5bb24b1 1e204100 d0004b09 bd414928
@@ -655,6 +663,21 @@ site xc2pulse main 670b04 sha:7c6b8017f90c7b39 a901ffff 2d4006a0 1e212802 4b0b03
 # register the following store (main+0x177950) takes, so the float moves into it last.
 set xc2effspd XC2_EFFSPD_FIX 1
 site xc2effspd main 17794c sha:ad620a8e151ef3d2 bd400680 1e27d009 1e290800 1e260008
+# That word is the speed of every emitter: main+0x84089c hands it to main+0x84cab4, which stores it at +0x158 of each,
+# and the game's per-effect speeds (main+0x4b0900, the effect's rate times the same step) replace it for theirs. Only
+# part of the library reads it every frame (main+0x83df3c, the tracks above, called on the calculation's steps and on its
+# in-between calls alike). The rest runs on the steps alone, which xc2fps's accumulator (main+0x858750) already holds to
+# 30 a second: an emitter's frame (+0x18c, advanced by main+0x847858 by the speed) and the motion of its particles
+# (main+0x8481d8, the speed times the group's scale). There the step counted twice, so at 120 fps sword-slash trails,
+# hit sparks and flashes ran at a quarter speed and stayed on screen four times as long (measured at 60 fps: an emitter's
+# frame went at 15 a second instead of 30). These sites divide the speed by the page's +0x54, the
+# step in 30 fps frames, where those two read it, which gives back the console's 1 per step; at 30 fps, or with xc2fps
+# off (frame_rate.c starts the word at 1), they divide by 1. The divisor is at least 1/128 (fmaxnm), which no frame
+# rate reaches. The first site is where the frame's two paths meet (the speed in s0, from a range-checked load or the
+# fallback load after the assertion); x8, x9, s1 and s2 are written before they are read again. In the particle update
+# x9, x10, s2 and s3 are.
+site xc2effspd main 8478cc sha:8b3c97b53b55bd93 bd028268 @page:x8 bd405501 52a78009 1e270122 1e226821 1e211800
+site xc2effspd main 848208 sha:028b9897da0fc076 bd415a80 @page:x9 bd405522 52a7800a 1e270143 1e236842 1e221800
 # xc2jit (XC2_FSR_JITTER, on): the camera jitter FSR needs. The renderer (main+0x7e3808) moves the projection by one
 # entry of a Halton(2,3) table in its object each frame (+0x9c0, 16 entries of 16 bytes; the next entry's index at
 # +0x9b4), modulo the count in its settings (+0x14c of the pass settings, 8). Those 8 positions are made for the game's
@@ -679,3 +702,12 @@ site xc2jit main 7e45b0 sha:2c5c87ebbcaa8bf9 b94c0d29
 # shader variant and uploads neutral coefficients (1, 0), keeping the rest of the pass.
 set xc2nosh XC2_NO_GAME_SHARPEN 0
 site xc2nosh main 7f6df8 sha:e07972a3d836791d 1e2703e8 1e202108
+
+# xc2halfshadow: halve the side of the three cascades. Start at 512 instead of 1024
+# (+0x5864, +0xb9a4, +0x11ae4) and convert the scene's requested size with seven
+# fractional bits instead of eight before the per-frame comparison at +0x789510.
+# Forcing the size only at allocation makes +0x789620 rebuild the maps every frame.
+# The separate 256 map is untouched.
+set xc2halfshadow XC2_HALF_SHADOWS 0
+site xc2halfshadow main 7a1d10 sha:d7860b0cb1d713bf 52804009
+site xc2halfshadow main 7894ec sha:ac97b14e8b800390 1e18e408

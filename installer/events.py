@@ -130,10 +130,11 @@ class Reporter:
 class LauncherReporter(Reporter):
     """Prints `progress <0 to 1> <text>` lines instead of JSON events, the format RecompLauncher's prepare step reads
     (--progress-lines). The fraction counts finished steps plus the share of the running one, so a long step moves the
-    bar slowly. An error becomes one line on stderr; the exit code tells the launcher the setup failed."""
+    bar slowly. Errors go to stderr. A wrong-input line identifies a field the user can correct."""
 
-    def __init__(self, out=None, log_path=None, err=None):
+    def __init__(self, out=None, log_path=None, err=None, inputs=None):
         super().__init__(out=out, log_path=log_path)
+        self.inputs = inputs or {}
         self.err = err or sys.stderr
         self.steps = []
         self.index = 0
@@ -147,6 +148,28 @@ class LauncherReporter(Reporter):
         self.out.write(f'progress {fraction:.3f} {text}\n')
         self.out.flush()
 
+    def wrong_input(self, id_, params):
+        if not id_.startswith('check.'):
+            return None
+        # The file that failed to decrypt can be perfectly good.
+        if id_.startswith('check.keys_') or id_ == 'check.dlc_keys_needed':
+            return 'keys'
+        if id_ in ('check.input_missing', 'check.input_damaged', 'check.file_unreadable',
+                   'check.base_wrong_version', 'check.update_wrong_version',
+                   'check.nup_no_npdm', 'check.dlc_not_game', 'check.dlc_other_region') and params.get('path'):
+            # A .nup can contain several inputs. A single path may also be selected twice.
+            path = Path(params['path'])
+            matches = [name for name, value in self.inputs.items() if value == path]
+            return matches[0] if len(matches) == 1 else None
+        if id_.startswith('check.base_') or id_ == 'check.nup_no_base':
+            return 'base'
+        if id_.startswith('check.update_'):
+            return 'update' if self.inputs.get('update') else None
+        if id_ in ('check.not_game_file', 'check.ticket_personalized', 'check.ticket_missing', 'check.file_unreadable'):
+            name = params.get('input')
+            return name if name in ('base', 'update', 'keys') else None
+        return None
+
     def write(self, event):
         kind = event['type']
         if kind == 'start':
@@ -156,8 +179,14 @@ class LauncherReporter(Reporter):
         elif kind == 'progress':
             self.write_progress(event)
         elif kind == 'error':
-            self.err.write(render(self.catalog, event['id'], event.get('params')) + '\n')
+            params = event.get('params') or {}
+            text = ' '.join(render(self.catalog, event['id'], params).splitlines())
+            self.err.write(text + '\n')
             self.err.flush()
+            field = self.wrong_input(event['id'], params)
+            if field:
+                self.out.write(f'wrong-input {field} {text}\n')
+                self.out.flush()
 
     def write_step(self, event):
         name = render(self.catalog, 'step.' + event['step'])

@@ -4,7 +4,7 @@
 // both apply at the next frame.
 //
 // Per frame: EASU reads the source through a view of its own format (the same colour conversion the blit does) and
-// writes an RGBA16F image of the swapchain size; RCAS reads that and writes a second one; a 1:1 blit converts the
+// writes an RGBA16F image of the swapchain size; optional RCAS reads that and writes a second one; a 1:1 blit converts the
 // result into the swapchain image, which the caller left in TRANSFER_DST. The shaders (runtime/shaders/fsr_*.comp)
 // compute AMD's constants from the push constants. Cost: two compute passes over the swapchain size and one copy per
 // present; nothing on the game's draws.
@@ -33,6 +33,7 @@ static struct {
     VkImage img[2];                // EASU output, RCAS output
     VmaAllocation alloc[2];
     VkImageView view[2];
+    unsigned last_slot[2];         // fence slot of each image's most recent use
     uint32_t w, h;                 // their size
     VkImageView src_view[SLOTS];   // the source view each slot's last frame read
     int logged;
@@ -89,25 +90,32 @@ static int init(VkCtx *c) {
 
 int vk_fsr1_usable(void) { return !F.tried || F.ok; }
 
+static void free_image(VkCtx *c, int i) {
+    if (F.view[i]) vkDestroyImageView(c->device, F.view[i], NULL);
+    if (F.img[i]) vmaDestroyImage(c->vma, F.img[i], F.alloc[i]);
+    F.view[i] = VK_NULL_HANDLE;
+    F.img[i] = VK_NULL_HANDLE;
+    F.alloc[i] = NULL;
+}
+
 static void free_images(VkCtx *c) {
-    for (int i = 0; i < 2; i++) {
-        if (F.view[i]) vkDestroyImageView(c->device, F.view[i], NULL);
-        if (F.img[i]) vmaDestroyImage(c->vma, F.img[i], F.alloc[i]);
-        F.view[i] = VK_NULL_HANDLE;
-        F.img[i] = VK_NULL_HANDLE;
-    }
+    for (int i = 0; i < 2; i++) free_image(c, i);
     F.w = F.h = 0;
 }
 
-static int ensure_images(VkCtx *c, uint32_t w, uint32_t h) {
-    if (F.img[0] && F.w == w && F.h == h) return 1;
-    // A swapchain size change: earlier presents may still read the old images. vkDeviceWaitIdle needs every queue
-    // externally synchronized, so it holds the queue lock like a submission.
-    vk_queue_lock();
-    vkDeviceWaitIdle(c->device);
-    vk_queue_unlock();
-    free_images(c);
-    for (int i = 0; i < 2; i++) {
+static int ensure_images(VkCtx *c, uint32_t w, uint32_t h, int count) {
+    if ((F.img[0] || F.img[1]) && (F.w != w || F.h != h)) {
+        // Only a resize has to replace images that earlier presents may still read.
+        vk_queue_lock();
+        vkDeviceWaitIdle(c->device);
+        vk_queue_unlock();
+        free_images(c);
+    }
+    F.w = w;
+    F.h = h;
+    int new_easu = !F.img[0];
+    for (int i = 0; i < count; i++) {
+        if (F.img[i]) continue;
         VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
                                 .format = VK_FORMAT_R16G16B16A16_SFLOAT, .extent = {w, h, 1}, .mipLevels = 1,
                                 .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
@@ -116,21 +124,22 @@ static int ensure_images(VkCtx *c, uint32_t w, uint32_t h) {
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
         if (vmaCreateImage(c->vma, &ci, &ai, &F.img[i], &F.alloc[i], NULL) != VK_SUCCESS) {
             F.img[i] = VK_NULL_HANDLE;
-            free_images(c);
-            return 0;
+            goto fail;
         }
         VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = F.img[i],
                                     .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = VK_FORMAT_R16G16B16A16_SFLOAT,
                                     .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
         if (vkCreateImageView(c->device, &vi, NULL, &F.view[i]) != VK_SUCCESS) {
             F.view[i] = VK_NULL_HANDLE;
-            free_images(c);
-            return 0;
+            free_image(c, i);
+            goto fail;
         }
     }
-    F.w = w;
-    F.h = h;
     return 1;
+fail:
+    // A newly allocated EASU output is unused. An existing one can still be in flight on another slot.
+    if (new_easu) free_image(c, 0);
+    return 0;
 }
 
 static void barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, VkImageLayout to, VkPipelineStageFlags2 ss,
@@ -160,10 +169,18 @@ static void bind_pass(VkCommandBuffer cb, VkPipeline p, VkImageView in, VkImageV
 int vk_fsr_record(VkCommandBuffer cb, unsigned slot, VkImage src, VkFormat fmt, int sw, int sh, const int crop[4],
                   VkImage dst, int dx, int dy, uint32_t dw, uint32_t dh) {
     int cw = crop[2], ch = crop[3];
-    if (strcmp(cfg_value("XC2_UPSCALER"), "fsr") || (dw <= (uint32_t)cw && dh <= (uint32_t)ch) || !fmt) return 0;
+    int enabled = (dw > (uint32_t)cw || dh > (uint32_t)ch) && fmt && !strcmp(cfg_value("XC2_UPSCALER"), "fsr");
+    int sharp = enabled ? cfg_int("XC2_SHARPNESS") : 0;
+    if (sharp < 0) sharp = 0;
+    if (sharp > 100) sharp = 100;
+    int count = enabled + (sharp > 0);
+    // present_image waited for this slot. Its last use also covers all preceding uses on the same queue.
+    for (int i = count; i < 2; i++)
+        if (F.img[i] && F.last_slot[i] == slot) free_image(vk_ctx(), i);
+    if (!enabled) return 0;
     VkCtx *c = vk_ctx();
     if (!F.tried) init(c);
-    if (!F.ok || !ensure_images(c, dw, dh)) return 0;
+    if (!F.ok || !ensure_images(c, dw, dh, count)) return 0;
     slot %= SLOTS;
     if (F.src_view[slot]) vkDestroyImageView(c->device, F.src_view[slot], NULL);
     VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = src,
@@ -175,9 +192,6 @@ int vk_fsr_record(VkCommandBuffer cb, unsigned slot, VkImage src, VkFormat fmt, 
         F.src_view[slot] = VK_NULL_HANDLE;
         return 0;
     }
-    int sharp = cfg_int("XC2_SHARPNESS");
-    if (sharp < 0) sharp = 0;
-    if (sharp > 100) sharp = 100;
     if (!F.logged) {
         F.logged = 1;
         rt_log("vk: FSR upscales %dx%d to %ux%u (sharpness %d)", cw, ch, dw, dh, sharp);
@@ -187,9 +201,11 @@ int vk_fsr_record(VkCommandBuffer cb, unsigned slot, VkImage src, VkFormat fmt, 
     // intermediates finish before this frame writes them
     barrier(cb, src, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
             VK_ACCESS_2_MEMORY_WRITE_BIT, CS, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-    for (int i = 0; i < 2; i++)
+    for (int i = 0; i < count; i++) {
+        F.last_slot[i] = slot;
         barrier(cb, F.img[i], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, CS | XF, 0, CS,
                 VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    }
     uint32_t gx = (dw + 15) / 16, gy = (dh + 15) / 16;
     float easu[8] = {(float)cw, (float)ch, (float)sw, (float)sh, (float)dw, (float)dh, (float)crop[0], (float)crop[1]};
     bind_pass(cb, F.easu, F.src_view[slot], F.view[0], easu);

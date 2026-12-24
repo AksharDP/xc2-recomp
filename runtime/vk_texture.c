@@ -22,11 +22,13 @@
 #include "flight.h"
 #include "gfx.h"
 #include "host.h"
+#include "memory_pressure.h"
 #include "nvn_api.h"
 #include "nvn_hmap.h"
 #include "nvn_tex.h"
 #include "tex.h"
 #include "vk.h"
+#include "vk_texture_pool.h"
 #include "vk_exec.h"
 #include "platform/platform.h"
 
@@ -42,17 +44,21 @@ typedef struct Tex {
     tex_t t;                      // the newest texture object seen with this key
     TexVkFormat f;
     VmaAllocation alloc;          // own memory; NULL when bound into pool memory
+    VkDeviceSize alloc_bytes;      // lazy, shared by the two released-list sweeps
     VmaAllocation bound_to;       // the pool memory it is bound into
     uint32_t wgen;                // page generation of the last upload check
     uint32_t lwgen[16];           // per-level page generation of the last upload (see level_mask)
     uint32_t checked;             // submit_epoch of the last check from a draw binding
     int uploaded, released;
+    uint32_t released_at;         // submit_epoch when the entry joined the released list
     uint32_t n_up;                // uploads of this entry (vk_texture_debug)
     int last_ch;                  // last vk_mem_changed result of make_fresh: 1 written, 0 clean, -1 not tracked
     struct Tex *next_at;          // other entries at the same storage address
     uint8_t gpu_dirty;            // mirrored, and the GPU wrote the image after the last write-back to the storage
+    uint8_t alloc_local;          // valid when alloc_bytes is nonzero
     uint32_t gpu_gen;             // page generation when the GPU write that set gpu_dirty was recorded
     uint64_t gpu_seq;             // order of that GPU write among all of them (gpu_writes)
+    uint64_t released_seq;        // GPU write sequence at the most recent release
     uint64_t gpu_fence;           // fence of the submission that made that write (0: not recorded in one)
     uint64_t wr_fence;            // any entry: newest submission recorded to write its image (render, copy, clear,
                                   // storage binding); ReadTexels waits for it instead of draining the replay queue
@@ -81,8 +87,48 @@ static PlatRMutex tex_lock;
 static PlatOnce tex_once = PLAT_ONCE_INIT;
 static nvn_hmap by_key = {.klen = sizeof(TexKey)};
 static nvn_hmap by_addr = {.klen = 8};
-static TexSlot *tslots;
-static int ntslots;
+// Slot IDs span 20 bits. Allocate only the groups the game registers. The descriptors
+// are protected by tex_lock and may be freed on shutdown. The shader memo also reads
+// tokens and components without the lock, so published metadata pages never move.
+enum { SLOT_LIMIT = 1 << 20, SLOT_PAGE = 256 };
+typedef struct {
+    uint64_t token[SLOT_PAGE];   // registration serial above the 16-bit address generation index
+    uint8_t component[SLOT_PAGE];
+    TexSlot *slots;
+} SlotPage;
+static SlotPage *slot_pages[SLOT_LIMIT / SLOT_PAGE];
+
+static SlotPage *slot_page(int id) {
+    if ((unsigned)id >= SLOT_LIMIT) return NULL;
+    return __atomic_load_n(&slot_pages[id / SLOT_PAGE], __ATOMIC_ACQUIRE);
+}
+
+static SlotPage *slot_allocate(int id) {
+    SlotPage *p = slot_page(id);
+    if (!p) {
+        p = calloc(1, sizeof *p);
+        if (!p) rt_fatal("vk: out of memory for texture slot tokens");
+        __atomic_store_n(&slot_pages[id / SLOT_PAGE], p, __ATOMIC_RELEASE);
+    }
+    if (!p->slots) {
+        p->slots = calloc(SLOT_PAGE, sizeof *p->slots);
+        if (!p->slots) rt_fatal("vk: out of memory for texture slots");
+    }
+    return p;
+}
+
+static void slot_reset(void) {
+    for (unsigned i = 0; i < SLOT_LIMIT / SLOT_PAGE; ++i) {
+        SlotPage *p = slot_pages[i];
+        if (!p || !p->slots) continue;
+        free(p->slots);
+        p->slots = NULL;
+        for (int j = 0; j < SLOT_PAGE; ++j) {
+            __atomic_store_n(&p->token[j], 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&p->component[j], 0, __ATOMIC_RELEASE);
+        }
+    }
+}
 static SampSlot *sslots;
 static int nsslots;
 static nvn_hmap samplers = {.klen = sizeof(samp_par)};
@@ -125,15 +171,10 @@ static uint64_t n_checks;    // draw-binding storage checks (make_fresh_snap) si
 // which emptied every cache keyed on the global generations.
 #define AGEN_N 4096
 static uint32_t agen[AGEN_N];
-// Per slot id, for vk_texture_slot_token without the lock: the registration serial (bits 16-47; 0: never registered)
-// and the address generation index (bits 0-15), one word so a reader gets a consistent pair. Fixed-size (slot ids are
-// 20 bits), unlike tslots, which moves when it grows.
-static uint64_t *sinfo;
 static uint32_t reg_serial;
 // Per slot id, for vk_texture_slot_component without the lock: GFX_TEX_SINT or GFX_TEX_UINT when the texture the slot
 // samples has an integer format or is read in STENCIL mode, else 0. Of the registered descriptor until the slot
 // resolves, then of what it resolved to.
-static uint8_t scomp[1 << 20];
 static uint8_t component_of_desc(const tex_t *t, const view_t *v);
 
 static uint32_t agen_idx(uint64_t addr) { return (uint32_t)(addr * 0x9E3779B97F4A7C15ull >> 52); }
@@ -150,9 +191,15 @@ static void tex_gen_bump(uint64_t addr) {
     slots_gen_bump();
 }
 
+static int material_anisotropy;
+static float material_lod_bias;
 static volatile int32_t tex_ready;
 static void tex_init(void *p) {
     (void)p;
+    double bias = cfg_double("XC2_MATERIAL_LOD_BIAS");
+    if (bias >= -2 && bias <= 2) material_lod_bias = (float)bias;
+    int af = cfg_int("XC2_ANISOTROPY");
+    if (af == 1 || af == 2 || af == 4 || af == 8 || af == 16) material_anisotropy = af;
     __atomic_store_n(&tex_ready, 1, __ATOMIC_RELEASE);
     return;
 }
@@ -303,6 +350,20 @@ static void init_image(Tex *e, VkCommandBuffer cb) {
     }
 }
 
+static VkResult allocate_texture_image(const VkCtx *c, const VkImageCreateInfo *ci, VkImage *img, VmaAllocation *alloc) {
+    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    VkResult r = vmaCreateImage(c->vma, ci, &ai, img, alloc, NULL);
+    if (r != VK_ERROR_OUT_OF_DEVICE_MEMORY && r != VK_ERROR_OUT_OF_HOST_MEMORY) return r;
+
+    // We hold the texture lock. Leave texture eviction to the next submit so
+    // references in the current draw stay valid. Collect only completed work
+    // and retry once without sleeping or submitting the open upload batch.
+    mem_request_trim();
+    vk_headroom_try_release(c);
+    vk_mem_collect();
+    return vmaCreateImage(c->vma, ci, &ai, img, alloc, NULL);
+}
+
 // defer_init: the caller records the image's first transition (init_image or alias_copy).
 static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
     static volatile int32_t n_unmapped, n_unsupported, n_failed, n_unbound;
@@ -393,8 +454,10 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
         }
     }
     if (!img) {
-        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
-        VkResult r = vmaCreateImage(c->vma, &ci, &ai, &img, &e->alloc, NULL);
+        // The optional texture pool answers VK_NOT_READY when it is off, the image does not fit it, or it ran out of
+        // memory; the ordinary allocation then runs with its trim-and-retry (allocate_texture_image).
+        VkResult r = vk_texture_pool_image(c, &ci, &img, &e->alloc);
+        if (r == VK_NOT_READY) r = allocate_texture_image(c, &ci, &img, &e->alloc);
         if (r != VK_SUCCESS) {
             log_limited(&n_failed, "image creation failed (%d): nvn fmt %#x %ux%ux%u target %d levels %u layers %u", (int)r,
                         d->format, w, h, depth, d->target, levels, layers);
@@ -474,6 +537,8 @@ static void own_remove(Tex *e) {
 }
 
 static void rel_append(Tex *e) {
+    e->released_at = submit_epoch;
+    e->released_seq = gpu_writes;
     e->rel_next = NULL;
     e->rel_prev = rel_tail;
     if (rel_tail) rel_tail->rel_next = e;
@@ -513,8 +578,175 @@ static void destroy_tex(Tex *e) {
 // Dropping all of them at once when the count passed 4096 destroyed thousands of images in one frame: 333-422 ms
 // frames every 40-50 s on a GTX 1050 Ti, then the textures still in use were created and uploaded again.
 #define RELEASED_MAX 2048
+#define RELEASED_LOW_MEMORY_BYTES (64ull * 1024 * 1024)
+#define RELEASED_SWEEP_INTERVAL 16
+#define RELEASED_SWEEP_LIMIT 32
+
+static int reloadable(const Tex *e) {
+    return e->released && e->alloc && e->pub.mirrored && !e->pub.gpu_owned && !e->gpu_dirty && !e->wr_fence;
+}
+
+// The allocation stays with this image until destruction. Cache its size and
+// heap class under tex_lock, but always check the current ownership and fences.
+static uint64_t released_cpu_backed_bytes(VkCtx *c, Tex *e) {
+    if (!reloadable(e)) return 0;
+    if (!e->alloc_bytes) {
+        VmaAllocationInfo ai;
+        vmaGetAllocationInfo(c->vma, e->alloc, &ai);
+        uint32_t heap = c->mem_props.memoryTypes[ai.memoryType].heapIndex;
+        e->alloc_local = !!(c->mem_props.memoryHeaps[heap].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT);
+        e->alloc_bytes = ai.size;
+    }
+    return e->alloc_bytes;
+}
+
+// Trace only. Keep bounded fingerprints under tex_lock, never pointers to retired
+// images. A slot replacement can hide a later recreation, so report it too.
+typedef struct { uint64_t hash, ns; } Eviction;
+static Eviction evictions[4096];
+static unsigned evicted, replaced, recreated_soon, recreated_later;
+
+static void trace_eviction(const TexKey *key, int dropping) {
+    if (!(rt_trace & RT_TRACE_PERF)) return;
+    uint64_t hash = nvn_hm_hash(key, sizeof *key);
+    if (!hash) return;
+    Eviction *slot = &evictions[hash % (sizeof evictions / sizeof *evictions)];
+    if (dropping) {
+        evicted++;
+        if (slot->hash) replaced++;
+        *slot = (Eviction){hash, plat_now_ns()};
+    } else if (slot->hash == hash) {
+        if (plat_now_ns() - slot->ns < 10000000000ull) recreated_soon++;
+        else recreated_later++;
+        slot->hash = 0;
+    }
+}
+
+static void report_evictions(void) {
+    if (!evicted && !recreated_soon && !recreated_later) return;
+    rt_log("perf: texture evictions %u, recreated under 10s %u, later %u, displaced records %u",
+           evicted, recreated_soon, recreated_later, replaced);
+    evicted = replaced = recreated_soon = recreated_later = 0;
+}
+
+// Reclaim only released, reloadable images. The ordinary destruction path invalidates
+// cached views and defers GPU destruction until the last use has retired.
+static void trim_released(void) {
+    unsigned dropped = 0;
+    for (Tex *e = rel_head; e && dropped < RELEASED_SWEEP_LIMIT;) {
+        Tex *next = e->rel_next;
+        if (reloadable(e)) {
+            trace_eviction(&e->key, 1);
+            destroy_tex(e);
+            ++dropped;
+        }
+        e = next;
+    }
+}
+
+#define PRESSURE_INTERVAL 8
+
+// Ranking hint only. Look back a bounded distance in the existing sorted
+// ownership list for a newer live image covering the entire storage range.
+// A missed match simply leaves this image in normal release order.
+static int covered_since_release(const Tex *e) {
+    uint64_t addr = e->pub.addr, size = e->t.L.size;
+    if (!size || size > UINT64_MAX - addr || e->released_seq == gpu_writes) return 0;
+    int i = owned_lower(addr + 1);
+    for (int left = 8; i && left; --left) {
+        const Tex *p = owned[--i];
+        uint64_t offset = addr - p->pub.addr;
+        if (offset >= max_owned) break;
+        if (!p->released && p->gpu_seq > e->released_seq && p->t.L.size >= offset + size)
+            return 1;
+    }
+    return 0;
+}
+
+static uint64_t retire_local(VkCtx *c, Tex *e) {
+    uint64_t size = released_cpu_backed_bytes(c, e);
+    if (!size || !e->alloc_local) return 0;
+    trace_eviction(&e->key, 1);
+    destroy_tex(e);
+    return size;
+}
+
+// Like trim_released, called at a submit boundary with tex_lock held. A texture
+// often comes back within a few submits. Give it a full interval before eviction.
+static void sweep_budget(unsigned percent) {
+    if (!percent || percent > 100 || submit_epoch % PRESSURE_INTERVAL || !rel_head ||
+        submit_epoch - rel_head->released_at < PRESSURE_INTERVAL) return;
+    uint64_t used, budget;
+    int exact;
+    if (!vk_mem_vram(&used, &budget, &exact) || !budget) return;
+    uint64_t limit = budget / 100 * percent + budget % 100 * percent / 100;
+    if (used <= limit) return;
+
+    VkCtx *c = vk_ctx();
+    if (!c) return;
+    unsigned dropped = 0, preferred = 0;
+    uint64_t retired = 0;
+    // No sorting or allocation under pressure. Both passes share one limit.
+    Tex *candidate = nowned ? rel_head : NULL;
+    for (unsigned i = 0; candidate && i < RELEASED_SWEEP_LIMIT && retired < used - limit; ++i) {
+        Tex *e = candidate;
+        if (submit_epoch - e->released_at < PRESSURE_INTERVAL) break;
+        candidate = e->rel_next;
+        if (reloadable(e) && covered_since_release(e)) {
+            uint64_t size = retire_local(c, e);
+            retired += size;
+            if (size) preferred++;
+        }
+    }
+    dropped = preferred;
+    for (Tex *e = rel_head; e && dropped < RELEASED_SWEEP_LIMIT && retired < used - limit;) {
+        if (submit_epoch - e->released_at < PRESSURE_INTERVAL) break;
+        Tex *next = e->rel_next;
+        uint64_t size = retire_local(c, e);
+        retired += size;
+        if (size) dropped++;
+        e = next;
+    }
+    if (dropped && (rt_trace & RT_TRACE_PERF))
+        rt_log("perf: texture pressure: %.1f/%.1f MiB (%s), retired %u images (%u covered, %.1f MiB deferred)",
+               used / 1048576.0, budget / 1048576.0, exact ? "driver" : "allocator", dropped, preferred, retired / 1048576.0);
+}
+
+static uint64_t released_target(void) {
+    int mib = cfg_int("XC2_TEX_RELEASED_MIB");
+    if (mib > 0 && mib <= 65536) return (uint64_t)mib << 20;
+    if (!cfg_bool("XC2_LOW_TEXTURE_CACHE")) return 0;
+    return cfg_compact() ? (1ull << 20) : RELEASED_LOW_MEMORY_BYTES;
+}
+
 static void sweep_released(void) {
     while (nreleased > RELEASED_MAX && rel_head) destroy_tex(rel_head);
+
+    static uint64_t target = UINT64_MAX;
+    if (target == UINT64_MAX) target = released_target();
+    if (!target) return;
+
+    // Leave recently released images available for immediate reuse. Check periodically
+    // and limit each sweep so a burst of releases cannot destroy the cache in one call.
+    static unsigned releases;
+    if (++releases % RELEASED_SWEEP_INTERVAL) return;
+    VkCtx *c = vk_ctx();
+    uint64_t bytes = 0;
+    for (Tex *e = rel_head; e; e = e->rel_next)
+        bytes += released_cpu_backed_bytes(c, e);
+
+    unsigned dropped = 0;
+    for (Tex *e = rel_head; e && bytes > target && dropped < RELEASED_SWEEP_LIMIT;) {
+        Tex *next = e->rel_next;
+        uint64_t size = released_cpu_backed_bytes(c, e);
+        if (size) {
+            trace_eviction(&e->key, 1);
+            destroy_tex(e);
+            bytes -= size;
+            dropped++;
+        }
+        e = next;
+    }
 }
 
 // ---------------------------------------------------------------- uploads
@@ -1195,6 +1427,7 @@ static Tex *entry_of(const tex_t *t) {
             rt_log("vk: texture aliases: %s", tex_alias ? "a new image takes the live image's content" : "a new image starts empty");
         }
         if (!(e = create_tex(t, &k, tex_alias))) return NULL;
+        trace_eviction(&k, 0);
         perf_count(PERF_CNT_TEX_NEW);
         // released entries of another descriptor at this address are replaced by the new one; a live one holding
         // GPU-written content is the alias source, preferring the one that differs only in swizzle (same_but_swizzle)
@@ -1338,29 +1571,18 @@ void vk_texture_range_gone(uint64_t lo, uint64_t size, VmaAllocation alloc) {
 
 // ---------------------------------------------------------------- descriptor slots
 void vk_texture_register(int id, const tex_t *t, const view_t *v) {
-    if (id < 0 || id >= (1 << 20)) rt_fatal("vk: texture slot %d out of range", id);
+    if ((unsigned)id >= SLOT_LIMIT) rt_fatal("vk: texture slot %d out of range", id);
     lock();
-    if (id >= ntslots) {
-        int n = ntslots ? ntslots : 1024;
-        while (n <= id) n *= 2;
-        TexSlot *s = realloc(tslots, sizeof *s * (size_t)n);
-        if (!s) rt_fatal("vk: out of memory for texture slots");
-        memset(s + ntslots, 0, sizeof *s * (size_t)(n - ntslots));
-        tslots = s, ntslots = n;
-    }
-    if (!sinfo) {
-        uint64_t *p = calloc(1 << 20, sizeof *p);
-        if (!p) rt_fatal("vk: out of memory for texture slot tokens");
-        __atomic_store_n(&sinfo, p, __ATOMIC_RELEASE);
-    }
-    TexSlot *s = &tslots[id];
+    SlotPage *p = slot_allocate(id);
+    int index = id % SLOT_PAGE;
+    TexSlot *s = &p->slots[index];
     s->t = *t;
     s->used = 1;
     s->ce = NULL;
-    __atomic_store_n(&scomp[id], component_of_desc(t, v), __ATOMIC_RELEASE);   // before slots_gen: the shader memo reads both unlocked
+    __atomic_store_n(&p->component[index], component_of_desc(t, v), __ATOMIC_RELEASE);
     if (!++reg_serial) reg_serial = 1;
-    __atomic_store_n(&sinfo[id], (uint64_t)reg_serial << 16 | agen_idx((uintptr_t)t->mem), __ATOMIC_RELEASE);
-    slots_gen_bump();   // after sinfo: a memo observing the new generation must also observe the new token
+    __atomic_store_n(&p->token[index], (uint64_t)reg_serial << 16 | agen_idx((uintptr_t)t->mem), __ATOMIC_RELEASE);
+    slots_gen_bump();   // a memo observing the new generation must also observe the new token
     s->has_view = v != NULL;
     if (v) s->v = *v;
     else memset(&s->v, 0, sizeof s->v);
@@ -1390,7 +1612,10 @@ static uint8_t component_of_desc(const tex_t *t, const view_t *v) {
     return component_of(f.vk, aspect_of(&f), mode == NVN_TEXTURE_DEPTH_STENCIL_MODE_STENCIL);
 }
 
-int vk_texture_slot_component(int id) { return id >= 0 && id < (1 << 20) ? __atomic_load_n(&scomp[id], __ATOMIC_RELAXED) : 0; }
+int vk_texture_slot_component(int id) {
+    SlotPage *p = slot_page(id);
+    return p ? __atomic_load_n(&p->component[id % SLOT_PAGE], __ATOMIC_RELAXED) : 0;
+}
 
 // The entry slot s resolves to, and the view and has_view a caller gets with it (the slot's, with the descriptor's
 // swizzle when the entry is another descriptor at the same storage). NULL when the slot names no texture.
@@ -1449,9 +1674,9 @@ void vk_texture_unlock(void) { unlock(); }
 uint32_t vk_texture_slots_gen(void) { return __atomic_load_n(&slots_gen, __ATOMIC_ACQUIRE); }
 
 uint64_t vk_texture_slot_token(int id) {
-    const uint64_t *si = __atomic_load_n(&sinfo, __ATOMIC_ACQUIRE);
-    if (!si || id < 0 || id >= (1 << 20)) return 0;
-    uint64_t v = __atomic_load_n(&si[id], __ATOMIC_ACQUIRE);
+    SlotPage *p = slot_page(id);
+    if (!p) return 0;
+    uint64_t v = __atomic_load_n(&p->token[id % SLOT_PAGE], __ATOMIC_ACQUIRE);
     return v ? (v >> 16) << 32 | __atomic_load_n(&agen[v & 0xffff], __ATOMIC_ACQUIRE) : 0;
 }
 uint32_t vk_sampler_gen(void) { return __atomic_load_n(&samp_gen, __ATOMIC_RELAXED); }
@@ -1464,9 +1689,12 @@ const VkTexImage *vk_texture_by_id(int id, view_t *view, int *has_view) {
 }
 
 const VkTexImage *vk_texture_by_id_locked(int id, view_t *view, int *has_view) {
-    if (id < 0 || id >= ntslots || !tslots[id].used) return NULL;
-    TexSlot *s = &tslots[id];
-    uint32_t g = agen[sinfo[id] & 0xffff];
+    SlotPage *p = slot_page(id);
+    if (!p || !p->slots) return NULL;
+    int index = id % SLOT_PAGE;
+    TexSlot *s = &p->slots[index];
+    if (!s->used) return NULL;
+    uint32_t g = agen[p->token[index] & 0xffff];
     if (!s->ce || s->cgen != g) {   // resolved again: an entry at its address was created, dropped or released, or the
         view_t v;                   // slot registered (s->ce cleared); an empty result is not kept: image creation may
         int hv;                     // succeed later
@@ -1478,7 +1706,7 @@ const VkTexImage *vk_texture_by_id_locked(int id, view_t *view, int *has_view) {
         // samples what is bound, and slots_gen makes them look the shader up again.
         int stencil = hv && v.set_dsmode && v.dsmode == NVN_TEXTURE_DEPTH_STENCIL_MODE_STENCIL;
         uint8_t comp = s->ce ? component_of(s->ce->pub.format, s->ce->pub.aspect, stencil) : 0;
-        if (comp != scomp[id]) __atomic_store_n(&scomp[id], comp, __ATOMIC_RELEASE), slots_gen_bump();
+        if (comp != p->component[index]) __atomic_store_n(&p->component[index], comp, __ATOMIC_RELEASE), slots_gen_bump();
         s->cepoch = 0;
     }
     Tex *e = s->ce;
@@ -1501,9 +1729,10 @@ const VkTexImage *vk_texture_by_id_locked(int id, view_t *view, int *has_view) {
 // vk_dump: the swizzle selectors of the descriptor registered in slot id; 0 when the slot is empty.
 int vk_texture_slot_swz(int id, uint8_t swz[4]) {
     lock();
-    int ok = id >= 0 && id < ntslots && tslots[id].used;
+    SlotPage *p = slot_page(id);
+    int ok = p && p->slots && p->slots[id % SLOT_PAGE].used;
     if (ok) {
-        const nvn_texdesc *d = &tslots[id].t.d;
+        const nvn_texdesc *d = &p->slots[id % SLOT_PAGE].t.d;
         swz[0] = (uint8_t)d->swizzle_r, swz[1] = (uint8_t)d->swizzle_g, swz[2] = (uint8_t)d->swizzle_b;
         swz[3] = (uint8_t)d->swizzle_a;
     }
@@ -1515,11 +1744,31 @@ uint32_t vk_texture_epoch(void) { return __atomic_load_n(&submit_epoch, __ATOMIC
 
 void vk_texture_new_submit(void) {
     lock();
+    static int pressure = -1;
+    if (pressure < 0) {
+        int value = cfg_int("XC2_TEX_VRAM_PRESSURE");
+        pressure = value > 0 && value <= 100 ? value : 0;
+    }
+    if (mem_take_trim(TRIM_TEXTURES)) trim_released();
+    else if (pressure) sweep_budget((unsigned)pressure);
     if (!++submit_epoch) submit_epoch = 1;
     static uint64_t log_at;
     uint64_t f = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) / 60;
+    static uint64_t eviction_log_at;
+    if ((rt_trace & RT_TRACE_PERF) && f != eviction_log_at) {
+        eviction_log_at = f;
+        report_evictions();
+    }
     if ((rt_trace & RT_TRACE_PERF) && f != log_at && tex_alias > 0) {
         log_at = f;
+        VkCtx *c = vk_ctx();
+        if (c && c->texture_pool) {
+            VmaStatistics stats;
+            vmaGetPoolStatistics(c->vma, c->texture_pool, &stats);
+            rt_log("perf: frame %llu: texture pool %u blocks, %u allocations, %.1f of %.1f MiB used",
+                   (unsigned long long)f * 60, stats.blockCount, stats.allocationCount,
+                   stats.allocationBytes / 1048576.0, stats.blockBytes / 1048576.0);
+        }
         rt_log("perf: frame %llu: texture aliases: content copied %llu, filled from storage %llu, left uninitialised %llu, "
                "stale source %llu refused, %llu copied", (unsigned long long)f * 60, (unsigned long long)n_alias_copied,
                (unsigned long long)n_alias_upload, (unsigned long long)n_alias_uninit, (unsigned long long)n_alias_stale,
@@ -2111,10 +2360,17 @@ static VkSampler make_sampler(VkCtx *c, const samp_par *d) {
     if (mf <= NVN_MIN_FILTER_LINEAR) si.maxLod = si.minLod + 0.25f;   // not mipmapped: stay on the base level
     if (si.maxLod < si.minLod) si.maxLod = si.minLod;
     float lim = c->props.limits.maxSamplerLodBias;
-    si.mipLodBias = fmaxf(-lim, fminf(lim, d->lod_bias));
-    if (d->aniso > 1) {
+    // Test the original material descriptor even when the user turns anisotropy off.
+    float aniso = d->aniso, bias = d->lod_bias;   // includes any scene bias from FSR
+    if (aniso > 1 && !d->cmp_mode && !d->reduction &&
+        si.minFilter == VK_FILTER_LINEAR && si.magFilter == VK_FILTER_LINEAR && mf > NVN_MIN_FILTER_LINEAR) {
+        if (material_anisotropy) aniso = (float)material_anisotropy;
+        if (material_lod_bias) bias += material_lod_bias;
+    }
+    si.mipLodBias = fmaxf(-lim, fminf(lim, bias));
+    if (aniso > 1) {
         si.anisotropyEnable = VK_TRUE;
-        si.maxAnisotropy = fminf(d->aniso, c->props.limits.maxSamplerAnisotropy);
+        si.maxAnisotropy = fminf(aniso, c->props.limits.maxSamplerAnisotropy);
     }
     if (d->cmp_mode) {
         si.compareEnable = VK_TRUE;
@@ -2291,9 +2547,13 @@ void vk_texture_shutdown(void) {
     by_key = (nvn_hmap){.klen = sizeof(TexKey)};
     by_addr = (nvn_hmap){.klen = 8};
     samplers = (nvn_hmap){.klen = sizeof(samp_par)};
-    free(tslots), free(sslots);
-    tslots = NULL, sslots = NULL, ntslots = nsslots = 0, nreleased = 0;
+    slot_reset();
+    free(sslots);
+    sslots = NULL, nsslots = 0, nreleased = 0;
     rel_head = rel_tail = NULL;
-    if (sinfo) memset(sinfo, 0, sizeof *sinfo << 20);   // no slot is registered: tokens 0
+    if (rt_trace & RT_TRACE_PERF) {
+        report_evictions();
+        memset(evictions, 0, sizeof evictions);
+    }
     unlock();
 }
