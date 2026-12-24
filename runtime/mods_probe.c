@@ -72,7 +72,7 @@ static void probe_data(const char *root) {
     uint32_t kn = fnv(n_ips, strlen(n_ips)), kp = fnv(p_ips, strlen(p_ips)), kq = fnv(q_ips, strlen(q_ips));
     uint32_t kx = fnv(x_ips, strlen(x_ips)), ky = fnv(y_ips, strlen(y_ips));
     uint32_t c = fnv("probe", 5);
-    char status[512], data[768];
+    char status[1536], data[1536];
     snprintf(status, sizeof status,
              "%08X\t%08X\tdata\t-\tdata 11\n%08X\t%08X\tdata\t-\tdata 1\n%08X\t%08X\tdata\t-\tdata 4\n"
              "%08X\t%08X\tdata\t-\tdata 1\n%08X\t%08X\tdata\t-\tdata 1\n",
@@ -87,6 +87,17 @@ static void probe_data(const char *root) {
              "%08X\t%08X\t28\tBB\n"                        // X: the byte Y writes too
              "%08X\t%08X\t28\tAA\n",                       // Y, above X in the order: its byte stays
              kn, c, kn, c, c, kp, c, kq, c, kx, c, ky, c);
+    // Include seventeen files in N. Every hash must still belong to N
+    // when its writes are checked against the byte count in the status.
+    for (unsigned i = 0; i < 16; i++) {
+        char path[160];
+        snprintf(path, sizeof path, "N/atmosphere/exefs_patches/%u/%s.ips", i, bid);
+        put(root, path);
+        uint32_t key = fnv(path, strlen(path));
+        size_t a = strlen(status), b = strlen(data);
+        snprintf(status + a, sizeof status - a, "%08X\t%08X\tdata\t-\tdata 1\n", key, c);
+        snprintf(data + b, sizeof data - b, "%08X\t%08X\t%X\tAB\n", key, c, 0x40 + i);
+    }
     mods_probe_cache(status, data);
     cfg_set("XC2_MODS_DIR", root);
     cfg_set("XC2_MODS_ORDER", "Y");   // Y on top, the rest by name: Y N P Q X
@@ -96,19 +107,19 @@ static void probe_data(const char *root) {
     ModInfo *n = by_name("N"), *p = by_name("P"), *q = by_name("Q");
     CHECK(n && p && q && by_name("X") && by_name("Y"), "second scan: five mods");
     if (n && p && q) {
-        CHECK(n->kind == MOD_EXEFS && n->problem == MOD_OK && n->ndata == 1 && !n->nsets,
+        CHECK(n->kind == MOD_EXEFS && n->problem == MOD_OK && n->ndata == 17 && !n->nsets,
               "an ExeFS patch file with data writes only makes a usable mod");
-        uint8_t img[0x40];
+        uint8_t img[0x50];
         memset(img, 0, sizeof img);
         uint64_t base = (uint64_t)(uintptr_t)img, word;
         long stored = mods_exefs_data(n, base, sizeof img, 8, store_buffer);
         memcpy(&word, img + 0x18, 8);
-        CHECK(stored == 11 && !memcmp(img + 0x10, "ABC", 3) && word == base + 8 && !img[0x20],
+        CHECK(stored == 27 && img[0x4f] == 0xAB && !memcmp(img + 0x10, "ABC", 3) && word == base + 8 && !img[0x20],
               "data writes: bytes as they are, a DT_RELR word rebased, other files' lines left");
         memset(img, 0x5A, sizeof img);
         int untouched = 1;
         CHECK(mods_exefs_data(p, base, sizeof img, 8, store_buffer) == -1, "a line below main's data keeps all out");
-        CHECK(n->data_bytes == 11 && q->data_bytes == 4, "the status lines count the data bytes");
+        CHECK(n->data_bytes == 27 && q->data_bytes == 4, "the status lines count the data bytes");
         CHECK(mods_exefs_data(q, base, sizeof img, 8, store_buffer) == -1,
               "a data file holding fewer bytes than the status counts keeps all out");
         for (size_t i = 0; i < sizeof img; i++) untouched &= img[i] == 0x5A;

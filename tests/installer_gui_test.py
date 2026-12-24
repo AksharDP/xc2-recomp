@@ -225,6 +225,25 @@ class FormTest(unittest.TestCase):
         cmd = form.command('py.exe')
         self.assertEqual(cmd, ['py.exe', '-m', 'installer', '--dest', str(out)])
 
+    def test_padded_saved_paths(self):
+        saved = {'dlc': []}
+        for key in ('base', 'update', 'keys'):
+            path = self.dir / key
+            path.touch()
+            saved[key] = f' {path} '
+        restored = guilogic.available_sources(saved)
+        for key in ('base', 'update', 'keys'):
+            self.assertEqual(restored[key], saved[key].strip())
+
+    def test_deleted_saved_inputs_do_not_block_update(self):
+        out = self._mkdir(self.dir / 'out')
+        statefile.save(out, statefile.empty('r0'))
+        saved = dict(dest=str(out), base=str(self.dir / 'gone.nsp'), update=str(self.dir / 'gone-update.nsp'),
+                     keys=str(self.dir / 'gone.keys'), dlc=[str(self.dir / 'gone-dlc.nsp')])
+        form = Form(**guilogic.available_sources(saved))
+        self.assertEqual(form.problems(), [])
+        self.assertEqual(form.command('py.exe'), ['py.exe', '-m', 'installer', '--dest', str(out)])
+
     def test_installed_folder_still_checks_given_files(self):
         out = self.dir / 'out'
         statefile.save(self._mkdir(out), statefile.empty('r0'))
@@ -463,6 +482,24 @@ class LanguageWindowTest(unittest.TestCase):
         real, gui.LanguageProbe = gui.LanguageProbe, Probe
         self.addCleanup(setattr, gui, 'LanguageProbe', real)
         self.app = gui.App(self.root, layouts.find(ROOT), remember=False, ui_lang='en')
+
+    def test_temporarily_missing_sources(self):
+        from installer import preferences, gui
+        config = self.dir / 'prefs.json'
+        saved = dict(preferences.defaults(), base='absent.nsp', update='absent-update.nsp',
+                     keys='offline.keys', dlc=['offline-dlc.nsp'])
+        preferences.save(saved, config)
+        with mock.patch.object(preferences, 'config_path', return_value=config):
+            app = gui.App(self.root, layouts.find(ROOT), remember=True, ui_lang='en', update_check=False)
+        self.assertEqual(app.vars['base'].get(), '')
+        app.save_preferences()
+        self.assertEqual(preferences.load(config), saved)
+        app.vars['base'].set('replacement.nup')
+        app.save_preferences()
+        self.assertEqual(preferences.load(config), dict(saved, base='replacement.nup'))
+        app.vars['base'].set('')
+        app.save_preferences()
+        self.assertEqual(preferences.load(config), dict(saved, base=''))
 
     def choose(self, base, start=True):
         self.app.vars['base'].set(str(self.dir / base) if base else '')

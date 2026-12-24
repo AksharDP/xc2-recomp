@@ -6,12 +6,13 @@
 // Down=15) and the stick directions (StickLLeft..Down 16-19, StickRLeft..Down 20-23, derived from the sticks).
 // Sticks are -32767..32767, up is +y. XC2_INPUT=none reports no input. Callable from any thread.
 void input_poll(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry);
+// Held state for cheats. Leave short keyboard taps for the guest.
+void input_poll_held(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry);
 // The same for host UI (the text entry): never blocked. input_block(1) while a text entry is open: input_poll then
 // reports nothing; input_block(0) when it closes: nothing until all buttons and stick directions are released, or 1 s.
 void input_poll_ui(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry);
 void input_block(int on);
-// How much faster than a full right-stick deflection the mouse turns the camera this frame, 1..8 (1 without the mouse):
-// frame_rate.c scales the camera turn by it.
+// Camera step multiplier for the selected stick or mouse input. Neutral when idle.
 float input_camera_boost(void);
 // The in-game menu (ui/menu.h): input_menu(1) when it opens (input_poll reports nothing, the cursor is released), (0) when
 // it closes (nothing until every button and stick direction is released, or for at most 1 s). Independent of input_block.
@@ -68,6 +69,9 @@ int input_rumble_triggers_enabled(void);
 void input_motion_start(void);
 // XC2_MOTION is not "0" (a live setting: read again when cfg_version changes). Off: the sensor reads at rest.
 int input_motion_enabled(void);
+enum { GYRO_IDLE, GYRO_MEASURING, GYRO_READY, GYRO_MOVED, GYRO_MISSING, GYRO_UNSAVED, GYRO_OVERRIDE };
+void input_gyro_calibrate(void);
+int input_gyro_status(void);
 // SDL sensor values (accelerometer m/s^2, gyro rad/s, SDL gamepad axes) to the Switch controller frame motion_feed
 // takes (acceleration in G as gravity reads, rotation rad/s). The mapping is documented in input_win.c.
 void input_motion_axes(const float sdl_acc[3], const float sdl_gyro[3], double acc_g[3], double gyro[3]);

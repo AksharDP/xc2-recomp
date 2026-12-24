@@ -42,8 +42,11 @@ def main(argv=None):
                                               'content), or an XCI or NSP')
     ap.add_argument('--update', type=Path, help='3.0.1 update: an NSP, or a second .nup when the base game .nup '
                                                 'has none')
-    # extend: RecompLauncher passes one --dlc=FILE per add-on it was given; the plain form takes them all in one option
+    # Older manifests repeat --dlc. Named slots preserve gaps when optional launcher inputs are omitted.
     ap.add_argument('--dlc', type=Path, nargs='*', action='extend', help='add-on content NSPs (optional)')
+    slots = ('dlc1', 'dlc2', 'dlc3', 'dlc4', 'dlc5', 'dlc6', 'torna')
+    for slot in slots:
+        ap.add_argument('--' + slot, type=Path, help=argparse.SUPPRESS)
     ap.add_argument('--keys', type=Path, help='prod.keys (only for XCI and NSP files)')
     ap.add_argument('--lang', help='game language, a Switch language code (en-US, en-GB, ja, de, fr, ...)')
     ap.add_argument('--dest', type=Path, required=True, help='install folder')
@@ -55,6 +58,9 @@ def main(argv=None):
     ap.add_argument('--progress-lines', action='store_true', help='print "progress <0 to 1> <text>" lines instead of JSON '
                                                                   'events (RecompLauncher)')
     args = ap.parse_args(argv)
+    addons = {slot: getattr(args, slot) for slot in slots if getattr(args, slot) is not None}
+    if addons:
+        args.dlc = (args.dlc or []) + list(addons.values())
 
     # The window cancels with Ctrl+Break to the installer's process group (CREATE_NEW_PROCESS_GROUP), which also reaches
     # the tools it runs; Python's default for it ends the process without recording anything.
@@ -63,10 +69,27 @@ def main(argv=None):
             signal.signal(getattr(signal, name), cancel)
     layout = layouts.find(args.root)
     dest = args.dest.resolve()
+    try:
+        lock = statefile.lock_destination(dest)
+    except statefile.StateError as e:
+        rep = LauncherReporter() if args.progress_lines else Reporter()
+        rep.error(e.id, {'path': str(e.path)})
+        rep.emit('end', result='failed', seconds=0)
+        rep.close()
+        return 1
+    with lock:
+        return install(args, addons, layout, dest)
+
+
+def install(args, addons, layout, dest):
     temp = layouts.temp_for(layout, dest, args.temp)
     adopted = adopt_old_temp(layout, dest, temp)
     log = temp / 'logs' / time.strftime('install-%Y%m%d-%H%M%S.log')
-    rep = (LauncherReporter if args.progress_lines else Reporter)(log_path=log)
+    if args.progress_lines:
+        inputs = dict(base=args.base, update=args.update, keys=args.keys, **addons)
+        rep = LauncherReporter(log_path=log, inputs=inputs)
+    else:
+        rep = Reporter(log_path=log)
     if adopted:
         rep.log(adopted)
     t0 = time.monotonic()
@@ -75,8 +98,9 @@ def main(argv=None):
     except statefile.StateError as e:
         rep.error(e.id, {'path': str(e.path)})
         rep.emit('end', result='failed', seconds=0)
+        rep.close()
         return 1
-    # Without --lang (the launcher has no language field) a first install gets the default of the game's languages
+    # Without --lang a first install gets the default of the game's languages
     # (en-US, or Japanese on the Japanese release: installer/steps.py Check.language). Updates keep the existing
     # xc2.ini language; the recorded choice is the fallback when that file is missing.
     ctx = Context(layout, dest, temp, rep, args, state=state, verify=args.verify)

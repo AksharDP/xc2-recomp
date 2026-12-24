@@ -145,6 +145,22 @@ def amount(cat, done, total, unit):
 
 # ---- the form ----------------------------------------------------------------------------------------------------
 
+def available_sources(saved):
+    """Restore only usable source sets. Users can remove the dumps after installation."""
+    saved = saved.copy()
+    for field in ('base', 'update', 'keys'):
+        saved[field] = saved[field].strip()
+    if not saved['keys'] or not Path(saved['keys']).is_file():
+        saved['keys'] = ''
+        saved['dlc'] = []
+    else:
+        saved['dlc'] = [p for p in saved['dlc'] if Path(p).is_file()]
+    if any(saved[k] and not Path(saved[k]).is_file() for k in ('base', 'update')) or (
+            saved['base'] and not is_nup(saved['base']) and not saved['keys']):
+        saved['base'] = saved['update'] = ''
+    return saved
+
+
 @dataclass
 class Form:
     base: str = ''

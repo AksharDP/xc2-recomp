@@ -4,7 +4,8 @@ XC2 turns the console language into the folder of its text (main 3.0.1: the tabl
 nn::settings::Language): ja jp, en-US gb, fr fr, de ge, it it, es sp, zh-CN cn, ko kr, nl nl, pt pt, ru ru, zh-TW tw,
 en-GB gb, fr-CA fr, es-419 sp. At boot it stores that language without checking that the folder exists, so a language
 whose folder is missing leaves the game on a black screen (GitHub issue 107). The releases differ: the Americas and
-Europe base has fr gb ge it sp and update 3.0.1 adds kr; the Japanese base has jp cn tw. No release has nl, pt or ru.
+Europe base has fr gb ge it sp and update 3.0.1 adds kr; the Japanese base has jp cn tw and its updates 3.0.0 and
+3.0.1 add kr. No release has nl, pt or ru.
 The game knows no zh-Hans, zh-Hant or pt-BR (Switch codes newer than its SDK), so they are never offered.
 
 The NACP's supported-language flags are not the text: the Americas and Europe base (1.0.0) lists British English,

@@ -17,7 +17,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from installer import ini, runner, state, steps  # noqa: E402
+from installer import cli, ini, runner, state, steps  # noqa: E402
 from installer import layout as layouts  # noqa: E402
 from installer.events import LauncherReporter, Reporter  # noqa: E402
 from installer.layout import Layout  # noqa: E402
@@ -38,9 +38,12 @@ class Fake(runner.Step):
         upstream = ctx.keys[self.previous] if self.previous else ''
         return f'{self.id}:{ctx.options.inputs.get(self.id, "v1")}:{upstream}'
 
+    def earlier_key(self, ctx, key):
+        return key in ctx.options.earlier.get(self.id, ())
+
     def current(self, ctx, record):
         p = self.out(ctx)
-        return p.is_file() and p.read_text() == ctx.keys[self.id]
+        return p.is_file() and p.read_text() in (ctx.keys[self.id], *ctx.options.earlier.get(self.id, ()))
 
     def verify(self, ctx, record):
         ctx.options.verified.append(self.id)
@@ -80,13 +83,13 @@ class Bed:
         self.dest, self.temp = base / 'dest', base / 'temp'
         self.temp.mkdir()
 
-    def run(self, release='1.0', inputs=None, fail=None, verify_ok=None, verify=False):
+    def run(self, release='1.0', inputs=None, fail=None, verify_ok=None, verify=False, earlier=None):
         layout = Layout(root=Path('.'), dev=True, release=release, python=Path('python'), tools=Path('tools'),
                         recomp=Path('recomp'), llvm=Path('llvm'),
                         deps=Path('deps'), runtime=Path('rt'), runtime_lib=Path('lib'), ninja=Path('ninja'),
                         xlate=Path('xlate'))
         options = SimpleNamespace(inputs=inputs or {}, fail=dict(fail or {}), verify_ok=verify_ok or {}, ran=[],
-                                  verified=[], forced=[])
+                                  verified=[], forced=[], earlier=earlier or {})
         out = io.StringIO()
         ctx = runner.Context(layout, self.dest, self.temp, Reporter(out=out), options, state=state.load(self.dest),
                              verify=verify)
@@ -178,6 +181,17 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(r.ran, ['check', 'cleanup'])
         self.assertEqual(r.verified, ['extract', 'compile', 'prepare'])
 
+    def test_update_with_a_new_key_formula_keeps_the_extraction(self):
+        self.bed.run(release='1.0')
+        # the extraction's key changes with no change to its output: without earlier_key it would run again
+        r = self.bed.run(release='1.1', inputs={'extract': 'v2'}, earlier={'extract': ['extract:v1:']})
+        self.assertEqual(self.bed.skipped(r)['extract'], 'current')
+        self.assertNotIn('extract', r.ran)
+        self.assertEqual(r.state['steps']['extract']['key'], 'extract:v2:')   # recorded under the new key
+        self.assertEqual(r.state['steps']['extract']['release'], '1.0')
+        r = self.bed.run(release='1.1', inputs={'extract': 'v3'})   # a key no release named runs it
+        self.assertIn('extract', r.ran)
+
     def test_update_with_changed_kept_files_extracts_again(self):
         self.bed.run(release='1.0')
         r = self.bed.run(release='1.1', verify_ok={'extract': False})
@@ -201,6 +215,53 @@ class RunnerTest(unittest.TestCase):
         with self.assertRaises(state.StateError) as e:
             state.load(self.bed.dest)
         self.assertEqual(e.exception.id, 'state.newer_format')
+
+
+class ExtractKeyTest(unittest.TestCase):
+    """The extraction's key follows the output hashes alone, and accepts the keys earlier releases recorded."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.data = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def ctx(self, data):
+        layout = SimpleNamespace(expected=lambda version, region: data / f'expected-xc2-{version}.json')
+        return SimpleNamespace(layout=layout, state={'version': '3.0.1'}, region=None)
+
+    def test_only_the_output_hashes_count(self):
+        real = json.loads((ROOT / 'tools' / 'data' / 'expected-xc2-3.0.1.json').read_text(encoding='utf-8'))
+        path = self.data / 'expected-xc2-3.0.1.json'
+        path.write_text(json.dumps(real), encoding='utf-8')
+        key = steps.Extract().key(self.ctx(self.data))
+        other = json.loads(json.dumps(real))
+        other['_comment'] = 'reworded'
+        other['romfs'].pop('files_sha256', None)
+        path.write_text(json.dumps(other, indent=4), encoding='utf-8')
+        self.assertEqual(steps.Extract().key(self.ctx(self.data)), key)
+        other['romfs']['sha256'] = '0' * 64
+        path.write_text(json.dumps(other), encoding='utf-8')
+        self.assertNotEqual(steps.Extract().key(self.ctx(self.data)), key)
+        path.unlink()
+        self.assertTrue(steps.Extract().key(self.ctx(self.data)))   # no hashes for the version: still a key
+
+    def test_keys_of_earlier_releases(self):
+        # fingerprint_of_file gives what fingerprint gave over the file itself
+        path = self.data / 'expected-xc2-3.0.1.json'
+        path.write_bytes(b'{"x": 1}\n')
+        self.assertEqual(steps.fingerprint_of_file('extract-1', path.name, steps.file_sha256(path)),
+                         steps.fingerprint('extract-1', path))
+        ctx = self.ctx(ROOT / 'tools' / 'data')
+        for digest in steps.EXTRACT_1_FILES['expected-xc2-3.0.1.json']:   # 0.1.15 and 0.1.16
+            self.assertTrue(steps.Extract().earlier_key(ctx, steps.fingerprint_of_file(
+                'extract-1', 'expected-xc2-3.0.1.json', digest)))
+        jp = steps.EXTRACT_1_FILES['expected-xc2-jp-3.0.0.json'][0]
+        self.assertFalse(steps.Extract().earlier_key(ctx, steps.fingerprint_of_file(
+            'extract-1', 'expected-xc2-jp-3.0.0.json', jp)))   # another version's file
+        self.assertFalse(steps.Extract().earlier_key(ctx, steps.Extract().key(ctx)[::-1]))
+        self.assertFalse(steps.Extract().earlier_key(ctx, None))
 
 
 class CleanupLanguageTest(unittest.TestCase):
@@ -231,6 +292,25 @@ class CleanupLanguageTest(unittest.TestCase):
                         self.assertEqual(after, before.replace('game_langs = en-US\n', 'game_langs = en-US ko\n'))
                         if name == 'xcx.ini':
                             self.assertFalse((dest / name).exists())
+
+    def test_launcher_languages_survive_update(self):
+        manifest = json.loads((ROOT / 'recomplauncher.json').read_text(encoding='utf-8'))
+        settings = {s['id']: s for s in manifest['settings']}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.cleanup(root, mode='install')
+            config = root / 'game' / 'xc2.ini'
+            for game in settings['lang']['choices']:
+                for menu in settings['menu_lang']['choices']:
+                    lang = game['set']['language/lang']
+                    overlay = menu['set']['language/menu_lang']
+                    with self.subTest(lang=lang, overlay=overlay):
+                        config.write_text(f'[language]\nlang = {lang}\nmenu_lang = {overlay}\ngame_langs = ja\n',
+                                          encoding='utf-8')
+                        after = self.cleanup(root)
+                        self.assertEqual(ini.get_language(after), lang)
+                        self.assertEqual(ini.get_value(after, 'menu_lang'), overlay)
+                        self.assertEqual(ini.get_value(after, 'game_langs'), 'en-US ko')
 
     def test_explicit_language_choice_still_wins(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -553,6 +633,20 @@ class LiftTest(unittest.TestCase):
         self.assertFalse((self.temp / 'gen' / steps.STAMP).exists())
 
 
+class DestinationLockTest(unittest.TestCase):
+    def test_busy_destination_blocks_before_state_load(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(cli.signal, 'signal'):
+            dest = Path(tmp) / 'install'
+            with state.lock_destination(dest), mock.patch.object(state, 'load') as read, mock.patch('sys.stdout', io.StringIO()) as out:
+                self.assertEqual(cli.main(['--dest', str(dest), '--temp', tmp]), 1)
+                self.assertIn('check.dest_locked', out.getvalue())
+                read.assert_not_called()
+                with state.lock_destination(Path(tmp) / 'other'):
+                    pass
+            with state.lock_destination(dest):
+                pass
+
+
 class EventsTest(unittest.TestCase):
     def test_lines_are_json_and_the_log_is_english(self):
         with tempfile.TemporaryDirectory() as d:
@@ -587,6 +681,46 @@ class EventsTest(unittest.TestCase):
         rep.error('check.disk_space', {'path': 'D:\\x', 'need_gb': 40, 'free_gb': 3}, step='check')
         self.assertEqual(out.getvalue(), '')
         self.assertIn('40 GB needed, 3 GB free', err.getvalue())
+
+    def test_launcher_identifies_one_bad_file(self):
+        out, err = io.StringIO(), io.StringIO()
+        rep = LauncherReporter(out=out, err=err, inputs={'base': Path('a'), 'update': Path('b'),
+                                                       'dlc2': Path('same'), 'torna': Path('same')})
+        rep.error('check.keys_wrong', {'input': 'base'})
+        rep.error('check.base_not_game', {'detail': 'bad\r\nwrong-input keys injected'})
+        rep.error('check.update_is_base', {})
+        rep.error('check.input_damaged', {'input': 'base', 'path': 'b', 'detail': 'short'})
+        rep.error('check.dlc_not_game', {'path': 'same'})
+        rep.error('check.dlc_not_game', {'path': 'unnamed'})
+        rep.error('check.exefs_failed', {'input': 'base', 'log': 'extract.log'})
+        messages = err.getvalue().splitlines()
+        self.assertEqual(len(messages), 7)
+        self.assertEqual(out.getvalue().splitlines(), [
+            f'wrong-input {name} {text}' for name, text in zip(('keys', 'base', 'update', 'update'), messages)])
+
+    def test_launcher_sparse_addons_and_legacy_arguments(self):
+        manifest = json.loads((ROOT / 'recomplauncher.json').read_text(encoding='utf-8'))
+        def fail(steps, ctx):
+            self.assertEqual(ctx.options.dlc, [Path(p) for p in files])
+            ctx.reporter.error('check.input_missing', {'input': 'dlc', 'path': str(ctx.options.dlc[-1])})
+            return 'failed'
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(cli.signal, 'signal'), \
+                mock.patch.object(cli, 'run_steps', side_effect=fail):
+            for slot in ('dlc3', 'torna', None):
+                files = ['older.nsp', 'group.nsp', 'again.nsp']
+                args = ['--dlc', *files[:2], '--dlc=' + files[2], '--temp', tmp]
+                for arg in manifest['prepare']['args'][2:]:
+                    if '{input:' not in arg:
+                        args.append(arg.replace('{install}', tmp))
+                    elif slot and '{input:' + slot + '}' in arg:
+                        files.append('extra pack.nsp')
+                        args.append(arg.replace('{input:' + slot + '}', files[-1]))
+                out, err = io.StringIO(), io.StringIO()
+                with mock.patch('sys.stdout', out), mock.patch('sys.stderr', err):
+                    self.assertEqual(cli.main(args), 1)
+                self.assertIn(files[-1], err.getvalue())
+                self.assertEqual(out.getvalue(), f'wrong-input {slot} {err.getvalue()}' if slot else '')
 
     def test_catalog_has_every_id_the_code_uses(self):
         catalog = json.loads((ROOT / 'installer' / 'text' / 'en.json').read_text(encoding='utf-8'))
@@ -691,6 +825,38 @@ class NupTest(unittest.TestCase):
                              (XC2 + 0x800, 0x110000, 1, {'exefs': UPDATE_EXEFS, 'romfs': UPDATE_ROMFS}),
                              (XC2 + 0x1001, 0, 2, {'romfs': {'aoc.bin': b'dlc'}})])
 
+    def test_launcher_matches_selected_update_source(self):
+        other = self.tmp / 'other.nup'
+        for version, field in ((0x100000, 'base'), (0x120000, 'update')):
+            make_nup(other, [(XC2 + 0x800, version, 1, {'exefs': UPDATE_EXEFS})])
+            ctx = SimpleNamespace(options=SimpleNamespace(base=self.path, update=other), state={}, temp=self.tmp)
+            with mock.patch.object(steps, 'known_versions', return_value=['3.0.1']), \
+                    mock.patch.object(steps, 'expected_of', return_value={}), \
+                    mock.patch.object(steps.extract, 'exefs_problems', return_value=[]), \
+                    mock.patch.object(steps.extract, 'identify_update', side_effect=ValueError), \
+                    self.assertRaises(runner.InstallError) as cm:
+                steps.Check().versions(ctx)
+            self.assertEqual(cm.exception.id, 'check.update_wrong_version')
+            rep = LauncherReporter(inputs={'base': self.path, 'update': other})
+            self.assertEqual(rep.wrong_input(cm.exception.id, cm.exception.params), field)
+
+    def test_launcher_addon_errors(self):
+        rep = LauncherReporter(inputs={'base': self.path, 'dlc4': self.tmp / 'extra.nsp'})
+        with mock.patch.object(steps, 'nup_packages', return_value=[
+                (self.nup.Nup(self.path), SimpleNamespace(title='0000000000000000'))]), \
+                self.assertRaises(runner.InstallError) as cm:
+            steps.nup_aoc([], steps.xc2_titles.DEFAULT)
+        self.assertEqual(cm.exception.params['title'], '0000000000000000')
+        self.assertEqual(rep.wrong_input(cm.exception.id, cm.exception.params), 'base')
+        path = self.tmp / 'extra.nsp'
+        path.touch()
+        for detail, field in [('Expected NCA3', 'keys'), ('unknown format', 'dlc4')]:
+            with mock.patch.object(steps, 'container_entries', return_value=(None, [])), \
+                    mock.patch.object(steps, 'nca_inventory', side_effect=ValueError(detail)), \
+                    self.assertRaises(runner.InstallError) as cm:
+                steps.dlc_record(None, path, {}, steps.xc2_titles.DEFAULT)
+            self.assertEqual(rep.wrong_input(cm.exception.id, cm.exception.params), field)
+
     def test_packages_and_layered_romfs(self):
         n = self.nup.Nup(self.path)
         self.assertEqual([(p.kind, p.title) for p in n.packages],
@@ -751,6 +917,15 @@ class NupTest(unittest.TestCase):
         # whose size and SHA-256 are not the merged RomFS's
         self.assertTrue(steps.romfs_from_nup(out))
         self.assertFalse(steps.merged_romfs_verified(out, expected))
+        ctx = SimpleNamespace(options=SimpleNamespace(base=None, update=None), dest=self.tmp, state={'inputs': {}})
+        st = (out / 'romfs.bin').stat()
+        record = dict(romfs_size=st.st_size, romfs_mtime_ns=st.st_mtime_ns)
+        with (mock.patch.object(steps, 'expected_update', return_value=expected),
+              mock.patch.object(steps.extract, 'exefs_problems', return_value=[])):
+            self.assertTrue(steps.Extract().current(ctx, record))
+            self.assertFalse(steps.Extract().current(ctx, dict(record, romfs_size=0)))
+            ctx.options.base = self.tmp / 'base.nsp'
+            self.assertFalse(steps.Extract().current(ctx, record))
         self.assertFalse(steps.romfs_from_nup(self.tmp / 'nowhere'))
         merged = self.tmp / 'merged'
         merged.mkdir()

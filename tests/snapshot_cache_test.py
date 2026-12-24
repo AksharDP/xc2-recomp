@@ -76,6 +76,9 @@ class SnapshotCacheTest(unittest.TestCase):
             raise AssertionError(built.stdout + built.stderr)
         cls.exe = exe
 
+    def test_gpu_pool_invalidation(self):
+        subprocess.run([str(self.exe), 'gpu-pool'], check=True, timeout=10)
+
     def test_bounded_reuse(self):
         for mode in ('burst', 'small', 'oversized', 'mixed', 'reuse', 'active', 'drain', 'invalid',
                      'boundary', 'checkout', 'failure'):

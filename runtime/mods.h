@@ -47,9 +47,9 @@ typedef struct {
     char note[256];                         // MOD_EXEFS_UNSUPPORTED: why
     uint32_t pending;                       // ExeFS patch files no status line knows with this content (modcode.c)
     int nsets;
-    uint32_t sets[16];                      // the built patch sets mod_<hash> of its ExeFS patch files
+    uint32_t *sets;                         // the built patch sets mod_<hash> of its ExeFS patch files
     int ndata;
-    uint32_t data[16];                      // the hashes of its ExeFS patch files with data writes only (no set)
+    uint32_t *data;                         // the hashes of its ExeFS patch files with data writes only (no set)
     uint32_t data_bytes;                    // the bytes its usable ExeFS patch files write into main's data, as their
                                             // status lines count them ("data <bytes>")
     char overrides[256];                    // the port's own patch sets its patches replace, comma separated

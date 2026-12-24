@@ -35,11 +35,6 @@
 #define VSYNC_NS 1000000000ull
 #define VSYNC_HZ 60
 
-// ---- queue lock
-static PlatRMutex g_ql;
-void vk_queue_lock(void) { plat_rmutex_lock(&g_ql); }
-void vk_queue_unlock(void) { plat_rmutex_unlock(&g_ql); }
-
 // ---- window state shared with the back end
 static VkSurfaceKHR g_surface;
 static volatile int32_t g_dirty;               // the window was resized; swapchain stale
@@ -311,6 +306,12 @@ static VkPresentModeKHR pick_present_mode(VkPhysicalDevice pd) {
 
 const char *gfx_window_present_mode(void) { return __atomic_load_n(&g_present_got, __ATOMIC_ACQUIRE); }
 
+// One writer under g_pl. Timed runs can sample this while the last blit is still queued.
+// Count calls accepted by the presentation backend, including built-in interpolation.
+// A library swapchain can present asynchronously, so this does not measure scanout.
+static uint64_t g_accepted;
+uint64_t gfx_window_accepted_presents(void) { return __atomic_load_n(&g_accepted, __ATOMIC_RELAXED); }
+
 // Queues the present of the oldest blit vk_present_blit or vk_present_blit_pair left waiting (g_pl held).
 static void flip_one(void) {
     if (!g_flip_n) return;
@@ -321,10 +322,13 @@ static void flip_one(void) {
     VkPresentInfoKHR pi = {.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .waitSemaphoreCount = 1,
                            .pWaitSemaphores = &g_render_done[idx], .swapchainCount = 1, .pSwapchains = &g_sc,
                            .pImageIndices = &idx};
-    vk_fg_count_present();
     vk_queue_lock();
     VkResult r = vk_fg_present(vk_ctx()->gfx_queue, &pi);   // the frame generation swapchain presents, else this does
     vk_queue_unlock();
+    if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) {
+        __atomic_store_n(&g_accepted, gfx_window_accepted_presents() + 1, __ATOMIC_RELAXED);
+        vk_fg_count_present();
+    }
     vk_device_fault_report(r);
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) plat_xchg32(&g_dirty, 1);
 }
