@@ -55,6 +55,15 @@ class PresentModesTest(unittest.TestCase):
         self.assertEqual(self.case('unsupported')['name'], 'fifo')
         self.assertEqual(self.case('normal', 'fifo')['name'], 'fifo')
         self.assertEqual(self.case('normal', 'invalid')['name'], 'fifo')
+        self.assertEqual(self.case('normal', 'fifo-relaxed')['name'], 'fifo')
+
+    def test_failed_switch_preserves_active_mode_until_success_or_teardown(self):
+        self.assertEqual(self.case('failed_switch', 'fifo-relaxed')['name'], 'fifo-relaxed')
+
+    def test_fifo_relaxed_selected_when_supported(self):
+        r = self.case('fifo_relaxed', 'fifo-relaxed')
+        self.assertEqual(r['name'], 'fifo-relaxed')
+        self.assertEqual(r['fills'], 1)
 
 
 if __name__ == '__main__':

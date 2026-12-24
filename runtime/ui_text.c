@@ -44,7 +44,7 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_WINDOW_SIZE] = "Window size", [UI_MENU_WINDOW_SIZE_DESC] = "Size of the game window when not fullscreen.",
     [UI_MENU_WINDOW_SIZE_CUSTOM] = "Custom",
     [UI_MENU_PRESENT] = "Presentation", [UI_MENU_PRESENT_DESC] = "How finished frames reach the screen.",
-    [UI_MENU_PRESENT_MAILBOX] = "Mailbox", [UI_MENU_PRESENT_VSYNC] = "VSync", [UI_MENU_PRESENT_IMMEDIATE] = "Immediate",
+    [UI_MENU_PRESENT_MAILBOX] = "Mailbox", [UI_MENU_PRESENT_VSYNC] = "VSync", [UI_MENU_PRESENT_FIFO_RELAXED] = "FIFO Relaxed", [UI_MENU_PRESENT_IMMEDIATE] = "Immediate",
     [UI_MENU_PRESENT_IN_USE] = "in use: %s",
     [UI_MENU_GPU] = "Graphics card", [UI_MENU_GPU_DESC] = "The Vulkan device that draws the game.",
     [UI_MENU_GPU_AUTO] = "Automatic",
@@ -133,11 +133,14 @@ static const char *const text_en[UI_TEXT_COUNT] = {
 
     [UI_MENU_FPS_LIMIT] = "Frame rate limit",
     [UI_MENU_FPS_LIMIT_DESC] = "The most frames per second the game draws; the game's clock follows it. The default is 120. Above 60 is "
-                               "experimental.",
+                               "experimental. Monitor rate minus 3 FPS leaves headroom below the measured refresh rate "
+                               "within 30..360 FPS; it does not enable or detect VRR. Enable adaptive sync in the display/driver. "
+                               "With frame generation, use a fixed limit around half the display rate instead.",
     [UI_MENU_FPS_30] = "30 FPS", [UI_MENU_FPS_40] = "40 FPS", [UI_MENU_FPS_45] = "45 FPS",
     [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS", [UI_MENU_FPS_144] = "144 FPS",
     // the monitor's refresh rate; printf format with the rate in Hz when it is known
     [UI_MENU_FPS_DISPLAY] = "Monitor rate", [UI_MENU_FPS_DISPLAY_HZ] = "Monitor rate (%.0f Hz)",
+    [UI_MENU_FPS_DISPLAY_MARGIN] = "Monitor rate minus 3 FPS",
     [UI_MENU_CUTSCENE_FPS] = "Cutscene frame rate",
     [UI_MENU_CUTSCENE_FPS_DESC] = "30 fps: every cutscene at 30, as on the console. Mixed: most in-game cutscenes at the "
                                   "frame rate limit, the rest and videos at 30. Limit: every cutscene at the limit "
@@ -446,7 +449,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_WINDOW_SIZE] = "窗口尺寸", [UI_MENU_WINDOW_SIZE_DESC] = "非全屏状态下游戏窗口的尺寸。",
     [UI_MENU_WINDOW_SIZE_CUSTOM] = "自定义",
     [UI_MENU_PRESENT] = "呈现方式", [UI_MENU_PRESENT_DESC] = "已渲染完成的帧如何输出到屏幕。",
-    [UI_MENU_PRESENT_MAILBOX] = "Mailbox", [UI_MENU_PRESENT_VSYNC] = "垂直同步 (VSync)", [UI_MENU_PRESENT_IMMEDIATE] = "立即 (Immediate)",
+    [UI_MENU_PRESENT_MAILBOX] = "Mailbox", [UI_MENU_PRESENT_VSYNC] = "垂直同步 (VSync)", [UI_MENU_PRESENT_FIFO_RELAXED] = "宽松垂直同步 (FIFO Relaxed)", [UI_MENU_PRESENT_IMMEDIATE] = "立即 (Immediate)",
     [UI_MENU_PRESENT_IN_USE] = "当前使用：%s",
     [UI_MENU_GPU] = "图形处理器 (GPU)", [UI_MENU_GPU_DESC] = "用于渲染游戏的 Vulkan 显卡设备。",
     [UI_MENU_GPU_AUTO] = "自动",
@@ -507,10 +510,11 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_RUNNING] = "运行中", [UI_MENU_NOT_RUNNING] = "当前未运行",
 
     [UI_MENU_FPS_LIMIT] = "帧率上限",
-    [UI_MENU_FPS_LIMIT_DESC] = "游戏每秒绘制的最大帧数，游戏时钟同步随帧率步进。默认为 120。超过 60 FPS 目前仍属于实验性功能。",
+    [UI_MENU_FPS_LIMIT_DESC] = "游戏每秒绘制的最大帧数，游戏时钟同步随帧率步进。默认为 120。超过 60 FPS 目前仍属于实验性功能。显示器刷新率减 3 FPS 会在 30..360 FPS 范围内预留余量，不会启用或检测 VRR。请在显示器和驱动中启用自适应同步。使用帧生成时，请改用显示器刷新率约一半的固定上限。",
     [UI_MENU_FPS_30] = "30 FPS", [UI_MENU_FPS_40] = "40 FPS", [UI_MENU_FPS_45] = "45 FPS",
     [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS", [UI_MENU_FPS_144] = "144 FPS",
     [UI_MENU_FPS_DISPLAY] = "显示器刷新率", [UI_MENU_FPS_DISPLAY_HZ] = "显示器刷新率 (%.0f Hz)",
+    [UI_MENU_FPS_DISPLAY_MARGIN] = "显示器刷新率减 3 FPS",
     [UI_MENU_CUTSCENE_FPS] = "过场动画帧率",
     [UI_MENU_CUTSCENE_FPS_DESC] = "30 fps：所有过场保持主机版 30 帧。混合：多数即时演算过场跟随帧率上限，其余部分与视频保持 30 帧。跟随上限：所有过场均以帧率上限运行（实验性）。重启后生效。",
     [UI_MENU_CUTSCENE_30] = "30 fps", [UI_MENU_CUTSCENE_MIXED] = "混合", [UI_MENU_CUTSCENE_LIMIT] = "跟随上限",
@@ -796,7 +800,7 @@ static const char *const text_zh_hant[UI_TEXT_COUNT] = {
     [UI_MENU_WINDOW_SIZE] = "視窗大小", [UI_MENU_WINDOW_SIZE_DESC] = "非全螢幕狀態下遊戲視窗的尺寸。",
     [UI_MENU_WINDOW_SIZE_CUSTOM] = "自訂",
     [UI_MENU_PRESENT] = "呈現方式", [UI_MENU_PRESENT_DESC] = "繪製完成的影格如何輸出到螢幕。",
-    [UI_MENU_PRESENT_MAILBOX] = "Mailbox", [UI_MENU_PRESENT_VSYNC] = "垂直同步 (VSync)", [UI_MENU_PRESENT_IMMEDIATE] = "立即 (Immediate)",
+    [UI_MENU_PRESENT_MAILBOX] = "Mailbox", [UI_MENU_PRESENT_VSYNC] = "垂直同步 (VSync)", [UI_MENU_PRESENT_FIFO_RELAXED] = "寬鬆垂直同步 (FIFO Relaxed)", [UI_MENU_PRESENT_IMMEDIATE] = "立即 (Immediate)",
     [UI_MENU_PRESENT_IN_USE] = "目前使用：%s",
     [UI_MENU_GPU] = "顯示卡", [UI_MENU_GPU_DESC] = "用於繪製遊戲的 Vulkan 顯示卡裝置。",
     [UI_MENU_GPU_AUTO] = "自動",
@@ -857,10 +861,11 @@ static const char *const text_zh_hant[UI_TEXT_COUNT] = {
     [UI_MENU_RUNNING] = "執行中", [UI_MENU_NOT_RUNNING] = "目前未執行",
 
     [UI_MENU_FPS_LIMIT] = "幀率上限",
-    [UI_MENU_FPS_LIMIT_DESC] = "遊戲每秒繪製的最高幀數，遊戲時鐘同步跟隨。預設為 120。高於 60 FPS 目前仍屬實驗性功能。",
+    [UI_MENU_FPS_LIMIT_DESC] = "遊戲每秒繪製的最高幀數，遊戲時鐘同步跟隨。預設為 120。高於 60 FPS 目前仍屬實驗性功能。螢幕更新率減 3 FPS 會在 30..360 FPS 範圍內預留餘裕，不會啟用或偵測 VRR。請在螢幕和驅動中啟用自適應同步。使用影格生成時，請改用螢幕更新率約一半的固定上限。",
     [UI_MENU_FPS_30] = "30 FPS", [UI_MENU_FPS_40] = "40 FPS", [UI_MENU_FPS_45] = "45 FPS",
     [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS", [UI_MENU_FPS_144] = "144 FPS",
     [UI_MENU_FPS_DISPLAY] = "螢幕更新率", [UI_MENU_FPS_DISPLAY_HZ] = "螢幕更新率 (%.0f Hz)",
+    [UI_MENU_FPS_DISPLAY_MARGIN] = "螢幕更新率減 3 FPS",
     [UI_MENU_CUTSCENE_FPS] = "過場動畫幀率",
     [UI_MENU_CUTSCENE_FPS_DESC] = "30 fps：所有過場皆以主機原版 30 幀播放。混合：多數即時演算過場跟隨幀率上限，其餘與影片維持 30 幀。跟隨上限：所有過場皆以幀率上限播放（實驗性）。重新啟動後生效。",
     [UI_MENU_CUTSCENE_30] = "30 fps", [UI_MENU_CUTSCENE_MIXED] = "混合", [UI_MENU_CUTSCENE_LIMIT] = "跟隨上限",
