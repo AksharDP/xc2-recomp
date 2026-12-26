@@ -11,6 +11,9 @@
 #include "platform/platform.h"
 #include "vk.h"
 
+// No device initialization runs in this standalone recorder fixture.
+VkApiDispatch vk_api;
+
 VkCaps vk_caps;
 unsigned rt_trace;
 const char *cfg_get(const char *name) { return getenv(name); }
