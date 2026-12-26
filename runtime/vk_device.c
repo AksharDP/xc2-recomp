@@ -231,6 +231,7 @@ static int pick_device(void) {
     const char *e = cfg_get("XC2_GPU_INDEX");   // no fixed default: the best device when unset
     int want = e && *e ? atoi(e) : -1;
     const char *name = cfg_get("XC2_GPU_NAME");
+    int force_dispatch = cfg_bool("XC2_VK_KHR_DISPATCH");
     int prefer_ray = want < 0 && (!name || !*name) && requested_effects() && cfg_bool("XC2_FSR3");
     int best = -1, best_score = -1, best_import = 0;
     for (uint32_t i = 0; i < n; i++) {
@@ -241,7 +242,7 @@ static int pick_device(void) {
         if (want >= 0 && (int)i != want) continue;
         if (name && *name && !name_has(p.deviceName, name)) continue;
         VkRequireResult req;
-        vk_require_check_api(&k_require_procs, pd[i], g_vk.instance_api_version, &req);
+        vk_require_check_dispatch(&k_require_procs, pd[i], g_vk.instance_api_version, force_dispatch, &req);
         if (!req.usable) {
             char why[512];
             size_t k = 0;
@@ -385,9 +386,8 @@ static int create_device(void) {
     int extension_path = g_vk.api_version < VK_API_VERSION_1_3;
     int extension_dispatch = extension_path || cfg_bool("XC2_VK_KHR_DISPATCH");
     if (extension_dispatch) {
-        const char *needed[] = {VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME, VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME,
-                                VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME, VK_EXT_EXTENDED_DYNAMIC_STATE_2_EXTENSION_NAME};
-        for (size_t i = 0; i < sizeof needed / sizeof needed[0]; i++) {
+        const char *const *needed = vk_require_path_ext;
+        for (int i = 0; i < VK_REQUIRE_PATH_EXT_COUNT; i++) {
             if (!has_ext(ep, ne, needed[i])) {
                 rt_log("vk: extension command dispatch needs %s", needed[i]);
                 free(ep);

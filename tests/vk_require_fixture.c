@@ -5,6 +5,7 @@
 #include "vk_require.h"
 #include "vk_subgroup.h"
 
+static int force_dispatch;
 static uint32_t actual_api, selected_api;
 static int missing_extension = -1, missing_feature = -1, feature_queries, have_queue = 1;
 static int hide_path_extensions;
@@ -98,13 +99,13 @@ static VKAPI_ATTR void VKAPI_CALL features(VkPhysicalDevice pd, VkPhysicalDevice
             ((VkPhysicalDeviceSynchronization2FeaturesKHR *)s)->synchronization2 = feature(2);
             break;
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT:
-            assert(selected_api < VK_API_VERSION_1_3);
+            assert(selected_api < VK_API_VERSION_1_3 || force_dispatch);
             assert(missing_extension != 5 && !hide_path_extensions);
             seen |= VK_REQUIRE_EDS;
             ((VkPhysicalDeviceExtendedDynamicStateFeaturesEXT *)s)->extendedDynamicState = feature(10);
             break;
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_2_FEATURES_EXT:
-            assert(selected_api < VK_API_VERSION_1_3);
+            assert(selected_api < VK_API_VERSION_1_3 || force_dispatch);
             assert(missing_extension != 6 && !hide_path_extensions);
             seen |= VK_REQUIRE_EDS2;
             ((VkPhysicalDeviceExtendedDynamicState2FeaturesEXT *)s)->extendedDynamicState2 = feature(11);
@@ -123,6 +124,10 @@ static VKAPI_ATTR void VKAPI_CALL features(VkPhysicalDevice pd, VkPhysicalDevice
     if (selected_api < VK_API_VERSION_1_3 && !hide_path_extensions)
         for (int i = 0; i < 4; i++)
             if (missing_extension != i + 3) expected |= 1u << i;
+    if (selected_api >= VK_API_VERSION_1_3 && force_dispatch && !hide_path_extensions) {
+        if (missing_extension != 5) expected |= VK_REQUIRE_EDS;
+        if (missing_extension != 6) expected |= VK_REQUIRE_EDS2;
+    }
     assert(seen == expected);
 }
 static VKAPI_ATTR void VKAPI_CALL queues(VkPhysicalDevice pd, uint32_t *count, VkQueueFamilyProperties *out) {
@@ -139,7 +144,7 @@ static VkRequireResult check(uint32_t cap) {
     feature_queries = property_queries = 0;
     VkRequireProcs procs = {properties, extensions, features, queues, properties2};
     VkRequireResult r;
-    vk_require_check_api(&procs, VK_NULL_HANDLE, cap, &r);
+    vk_require_check_dispatch(&procs, VK_NULL_HANDLE, cap, force_dispatch, &r);
     assert(r.api_version == selected_api && r.extension_path == (selected_api < VK_API_VERSION_1_3));
     assert(r.host_import);
     assert(feature_queries == (selected_api >= VK_API_VERSION_1_2));
@@ -195,15 +200,17 @@ int main(void) {
     code[7] = 0;
     assert(!vk_subgroup_stage_ok(partial, VK_SHADER_STAGE_VERTEX_BIT, code, 12));
     check_loader_versions();
-    for (int core = 0; core < 2; core++) {
+    // Vulkan 1.2, core 1.3, then 1.3 with explicitly requested extension commands.
+    for (int core = 0; core < 3; core++) {
+        force_dispatch = core == 2;
         actual_api = core ? VK_API_VERSION_1_3 : VK_API_VERSION_1_2;
         assert(check(VK_API_VERSION_1_3).usable);
-        for (int i = 0; i < (core ? 3 : 7); i++) {
+        for (int i = 0; i < (core == 1 ? 3 : 7); i++) {
             missing_extension = i;
             expect_missing(check(VK_API_VERSION_1_3), i < 3 ? vk_require_ext[i] : vk_require_path_ext[i - 3]);
         }
         missing_extension = -1;
-        for (int i = 0; i < (core ? 10 : 12); i++) {
+        for (int i = 0; i < (core == 1 ? 10 : 12); i++) {
             missing_feature = i;
             expect_missing(check(VK_API_VERSION_1_3), feature_names[i]);
         }
@@ -222,6 +229,7 @@ int main(void) {
         expect_missing(check(VK_API_VERSION_1_3), "compute subgroup support");
         stages = all;
     }
+    force_dispatch = 0;
     // Promoted commands need no extension names on the core 1.3 path.
     hide_path_extensions = 1;
     actual_api = VK_API_VERSION_1_3;
@@ -245,7 +253,7 @@ int main(void) {
     vk_require_check(&procs, VK_NULL_HANDLE, &r);
     expect_missing(r, "vkGetPhysicalDeviceProperties2");
     VkRequireFeatureChain chain;
-    vk_require_chain_init(&chain, VK_API_VERSION_1_1, 31);
+    vk_require_chain_init(&chain, VK_API_VERSION_1_1, 31, 0);
     assert(chain.f2.pNext == NULL);
     return 0;
 }

@@ -66,7 +66,7 @@ typedef struct {
 
 // Only advertised extension structures enter the query chain. In particular, a 1.2
 // query never includes the Vulkan13 aggregate or duplicate promoted feature structures.
-static inline void vk_require_chain_init(VkRequireFeatureChain *c, uint32_t api, unsigned available) {
+static inline void vk_require_chain_init(VkRequireFeatureChain *c, uint32_t api, unsigned available, int force_dispatch) {
     memset(c, 0, sizeof *c);
     c->extension_path = api < VK_API_VERSION_1_3;
     c->f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
@@ -81,6 +81,8 @@ static inline void vk_require_chain_init(VkRequireFeatureChain *c, uint32_t api,
             VK_REQUIRE_CHAIN(dr, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR);
         if (available & VK_REQUIRE_SYNCHRONIZATION2)
             VK_REQUIRE_CHAIN(sync, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR);
+    }
+    if (c->extension_path || force_dispatch) {
         if (available & VK_REQUIRE_EDS)
             VK_REQUIRE_CHAIN(eds, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT);
         if (available & VK_REQUIRE_EDS2)
@@ -126,8 +128,8 @@ static inline int vk_require_chain_missing(const VkRequireFeatureChain *c, const
     return vk_require_features_missing(&c->f2.features, &c->f12,
                                        c->extension_path ? c->dr.dynamicRendering : c->f13.dynamicRendering,
                                        c->extension_path ? c->sync.synchronization2 : c->f13.synchronization2,
-                                       &c->clip, c->extension_path ? &c->eds : NULL,
-                                       c->extension_path ? &c->eds2 : NULL, names, max);
+                                       &c->clip, c->eds.sType ? &c->eds : NULL,
+                                       c->eds2.sType ? &c->eds2 : NULL, names, max);
 }
 
 typedef struct {
@@ -160,7 +162,8 @@ static inline int vk_require_has(const VkExtensionProperties *e, uint32_t n, con
 
 // max_api permits the runtime to select 1.2 even on a newer device. The installer
 // uses the highest supported path. Real physical properties remain unchanged.
-static inline void vk_require_check_api(const VkRequireProcs *p, VkPhysicalDevice pd, uint32_t max_api, VkRequireResult *r) {
+static inline void vk_require_check_dispatch(const VkRequireProcs *p, VkPhysicalDevice pd, uint32_t max_api,
+                                             int force_dispatch, VkRequireResult *r) {
     memset(r, 0, sizeof *r);
     VkPhysicalDeviceProperties props;
     p->props(pd, &props);
@@ -179,12 +182,12 @@ static inline void vk_require_check_api(const VkRequireProcs *p, VkPhysicalDevic
     unsigned available = vk_require_has(e, ne, VK_EXT_DEPTH_CLIP_CONTROL_EXTENSION_NAME) ? VK_REQUIRE_CLIP : 0;
     for (int i = 0; i < VK_REQUIRE_PATH_EXT_COUNT; i++) {
         if (vk_require_has(e, ne, vk_require_path_ext[i])) available |= 1u << i;
-        else if (api_ok && r->extension_path) vk_require_note(r, vk_require_path_ext[i]);
+        else if (api_ok && (r->extension_path || force_dispatch)) vk_require_note(r, vk_require_path_ext[i]);
     }
     free(e);
     if (api_ok && p->features2) {
         VkRequireFeatureChain chain;
-        vk_require_chain_init(&chain, r->api_version, available);
+        vk_require_chain_init(&chain, r->api_version, available, force_dispatch);
         p->features2(pd, &chain.f2);
         const char *names[VK_REQUIRE_MISSING_MAX];
         int n = vk_require_chain_missing(&chain, names, VK_REQUIRE_MISSING_MAX);
@@ -235,6 +238,10 @@ static inline void vk_require_check_api(const VkRequireProcs *p, VkPhysicalDevic
     }
     if (!gc) vk_require_note(r, "a graphics and compute queue family");
     r->usable = r->n_missing == 0;
+}
+
+static inline void vk_require_check_api(const VkRequireProcs *p, VkPhysicalDevice pd, uint32_t max_api, VkRequireResult *r) {
+    vk_require_check_dispatch(p, pd, max_api, 0, r);
 }
 
 static inline void vk_require_check(const VkRequireProcs *p, VkPhysicalDevice pd, VkRequireResult *r) {
