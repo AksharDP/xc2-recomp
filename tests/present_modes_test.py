@@ -57,7 +57,7 @@ class PresentModesTest(unittest.TestCase):
         self.assertEqual(self.case('normal', 'invalid')['name'], 'fifo')
         self.assertEqual(self.case('normal', 'fifo-relaxed')['name'], 'fifo')
 
-    def test_failed_switch_preserves_active_mode_until_success_or_teardown(self):
+    def test_failed_switch_releases_retired_swapchain_before_retry(self):
         self.assertEqual(self.case('failed_switch', 'fifo-relaxed')['name'], 'fifo-relaxed')
 
     def test_resize_during_rebuild_survives_until_successful_retry(self):
