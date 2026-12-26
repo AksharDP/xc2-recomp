@@ -383,8 +383,7 @@ static int own_wanted(VkCtx *c, const VkSurfaceCapabilitiesKHR *caps) {
 }
 
 // Returns 1 with a usable swapchain, 0 when the window has no area (minimised). Called with g_pl held.
-static int create_swapchain(void) {
-    flip_locked();   // the acquired images go out before their swapchain is replaced
+static int build_swapchain(void) {
     VkCtx *c = vk_ctx();
     VkSurfaceCapabilitiesKHR caps;
     if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(c->phys, g_surface, &caps) != VK_SUCCESS) return 0;
@@ -479,8 +478,21 @@ static int create_swapchain(void) {
     free_capture();
     free_shot();   // the device has been idle since vkDeviceWaitIdle above
     vk_queue_unlock();
-    plat_xchg32(&g_dirty, 0);
     return 1;
+}
+
+static int refresh_swapchain(int (*build)(void)) {
+    // Consume the request before sampling the surface. The window thread can
+    // post another resize while we wait for the device, even with g_pl held.
+    plat_xchg32(&g_dirty, 0);
+    if (build()) return 1;
+    gfx_window_mark_dirty();
+    return 0;
+}
+
+static int create_swapchain(void) {
+    flip_locked();   // the acquired images go out before their swapchain is replaced
+    return refresh_swapchain(build_swapchain);
 }
 
 static void sync_barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, VkImageLayout to, VkPipelineStageFlags2 s0,

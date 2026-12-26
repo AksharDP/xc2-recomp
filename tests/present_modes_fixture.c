@@ -31,9 +31,24 @@ VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceSurfacePresentModesKHR(
     if (!strcmp(scenario, "unstable")) return VK_INCOMPLETE;
     return written < needed ? VK_INCOMPLETE : VK_SUCCESS;
 }
+static int resize_during_build(void) {
+    gfx_window_mark_dirty();
+    return 1;
+}
+static int build_ok(void) { return 1; }
+static int build_failed(void) { return 0; }
+
 int main(int argc, char **argv) {
     if (argc != 3) return 2;
     scenario = argv[1]; requested = argv[2];
+    if (!strcmp(scenario, "resize")) {
+        gfx_window_mark_dirty();
+        if (!refresh_swapchain(resize_during_build) || !g_dirty) return 8;
+        if (refresh_swapchain(build_failed) || !g_dirty) return 9;
+        if (!refresh_swapchain(build_ok) || g_dirty) return 10;
+        puts("{\"retry\":true}");
+        return 0;
+    }
     if (!strcmp(scenario, "failed_switch")) {
         record_present_mode(VK_ERROR_INITIALIZATION_FAILED, VK_PRESENT_MODE_FIFO_KHR, VK_NULL_HANDLE);
         if (*gfx_window_present_mode()) return 3;
