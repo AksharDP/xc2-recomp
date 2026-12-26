@@ -67,9 +67,17 @@ int main(void) {
         return 0;
     }
     printf("\"loader\": true, ");
+    PFN_vkEnumerateInstanceVersion enumerate_version =
+        (PFN_vkEnumerateInstanceVersion)gipa(NULL, "vkEnumerateInstanceVersion");
+    uint32_t instance_api;
+    VkResult version_result = vk_require_instance_api(enumerate_version, &instance_api);
+    if (version_result != VK_SUCCESS) {
+        printf("\"instance\": %d, \"devices\": []}\n", (int)version_result);
+        return 0;
+    }
     PFN_vkCreateInstance create = (PFN_vkCreateInstance)gipa(NULL, "vkCreateInstance");
     VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .pApplicationName = "xc2-install",
-                             .apiVersion = VK_REQUIRE_API};
+                             .apiVersion = instance_api};
     VkInstanceCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app};
     VkInstance inst = VK_NULL_HANDLE;
     VkResult r = create ? create(&ci, NULL, &inst) : VK_ERROR_INITIALIZATION_FAILED;
@@ -83,7 +91,8 @@ int main(void) {
         (PFN_vkGetPhysicalDeviceProperties)gipa(inst, "vkGetPhysicalDeviceProperties"),
         (PFN_vkEnumerateDeviceExtensionProperties)gipa(inst, "vkEnumerateDeviceExtensionProperties"),
         (PFN_vkGetPhysicalDeviceFeatures2)gipa(inst, "vkGetPhysicalDeviceFeatures2"),
-        (PFN_vkGetPhysicalDeviceQueueFamilyProperties)gipa(inst, "vkGetPhysicalDeviceQueueFamilyProperties")};
+        (PFN_vkGetPhysicalDeviceQueueFamilyProperties)gipa(inst, "vkGetPhysicalDeviceQueueFamilyProperties"),
+        (PFN_vkGetPhysicalDeviceProperties2)gipa(inst, "vkGetPhysicalDeviceProperties2")};
     VkPhysicalDevice devs[16];
     uint32_t n = 16;
     if (!enumerate || !procs.props || !procs.exts || !procs.queues || enumerate(inst, &n, devs) < 0) n = 0;
@@ -92,7 +101,7 @@ int main(void) {
         VkPhysicalDeviceProperties p;
         procs.props(devs[i], &p);
         VkRequireResult req;
-        vk_require_check(&procs, devs[i], &req);
+        vk_require_check_api(&procs, devs[i], instance_api, &req);
         printf("%s{\"name\": ", i ? ", " : "");
         json_string(p.deviceName);
         printf(", \"api\": [%u, %u, %u], \"type\": %d, \"vendor\": %u, \"usable\": %s, \"host_import\": %s, \"missing\": [",

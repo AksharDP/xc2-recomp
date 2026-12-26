@@ -54,7 +54,9 @@ Report problems as issues, following [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Installing
 
-Requirements: Windows 10 or later, or Linux 6.7 or later with glibc 2.34, an x86-64-v2 or newer CPU, a GPU with Vulkan 1.3 and `VK_EXT_external_memory_host`, about 25 GiB free during setup (20 GiB after).
+Requirements: Windows 10 or later, or Linux 6.7 or later with glibc 2.34, an x86-64-v2 or newer CPU, a GPU with Vulkan 1.3 or Vulkan 1.2 with the [required extensions](docs/building.md), about 25 GiB free during setup (20 GiB after).
+
+GPUs without `VK_EXT_external_memory_host` use shadow storage.
 
 XC2-Setup on Windows and Linux builds for x86-64-v3 when the CPU and operating system support it.
 Older CPUs that meet x86-64-v2, including the Intel Core i7-3770K, can run the v2 build without AVX2.

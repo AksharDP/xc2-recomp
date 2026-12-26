@@ -4,6 +4,8 @@
 // Keep headroom reservations in step with the VMA allocator on large heaps.
 #define VK_COMPACT_BLOCK_BYTES (16ull << 20)
 #include <vulkan/vulkan.h>
+#include "vk_dispatch.h"
+#define vkQueueSubmit2 vk_api.QueueSubmit2
 #include <stdint.h>
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wnullability-completeness"
@@ -13,11 +15,13 @@
 #include "nvn_obj.h"   // pool_t, tex_t, view_t, samp_par, NVNcopyRegion (memory and textures block)
 #include "gfx.h"       // GfxShader, GfxShaderRes, GfxShaderAnswers (pipelines block)
 
-// Required (device choice fails without them): vk_require.h lists them (Vulkan 1.3, VK_KHR_swapchain,
-// VK_KHR_push_descriptor, VK_EXT_depth_clip_control and ten features); the installer's host check uses the same list.
+// Required (device choice fails without them): vk_require.h lists the API, extensions and features;
+// the installer's host check uses the same list.
 // Optional (flag set in VkCtx when enabled): the has_* members.
 typedef struct VkCtx {
     VkInstance instance;
+    uint32_t instance_api_version;         // loader version requested at instance creation, capped at 1.3
+    uint32_t api_version;                  // minimum of the selected device and instance API versions
     VkPhysicalDevice phys;
     VkDevice device;
     VkPhysicalDeviceProperties props;
@@ -62,6 +66,7 @@ typedef struct {
     uint32_t sbuf_align;               // nonzero: storage buffers bind at their address rounded down to this
     uint32_t sg_size;                  // requiredSubgroupSize on sg_pin_stages (32)
     VkShaderStageFlags sg_pin_stages;  // 0: no pin, stages run at the device's subgroupSize
+    VkShaderStageFlags sg_supported_stages;  // stages permitted to execute subgroup operations
     int gpl;                           // VK_EXT_graphics_pipeline_library enabled with fast linking (XC2_GPL=0: off)
     int amd;                           // an AMD GPU (vendor 0x1002), any driver
     int amd_sc;                        // AMD's Windows driver branch for RDNA 1 and 2 ("AMD proprietary shader compiler")
