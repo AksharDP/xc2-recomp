@@ -2,6 +2,26 @@
 // never the scene viewport beyond the frame. The present scales that image to the window.
 #pragma once
 
+// Validate both sides before replacing the caller's default. Stop at the
+// dimension limit so even a very long invalid value cannot wrap around.
+static inline int xc2_frame_size(const char *s, unsigned *width, unsigned *height) {
+    if (!s) return 0;
+    unsigned w = 0, h = 0;
+    while (*s >= '0' && *s <= '9') {
+        w = 10 * w + (*s++ - '0');
+        if (w > 7680) return 0;
+    }
+    if (w < 426 || *s++ != 'x') return 0;
+    while (*s >= '0' && *s <= '9') {
+        h = 10 * h + (*s++ - '0');
+        if (h > 4320) return 0;
+    }
+    if (h < 240 || *s) return 0;
+    *width = w;
+    *height = h;
+    return 1;
+}
+
 static inline unsigned xc2_frame_gcd(unsigned a, unsigned b) {
     while (b) { unsigned t = a % b; a = b; b = t; }
     return a;
