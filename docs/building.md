@@ -17,7 +17,6 @@ Versions are the ones the build was verified with; newer patch releases are fine
 | .NET SDK | 10.0 | winget `Microsoft.DotNet.SDK.10` | the shader translator (`xc2_xlate.exe`) |
 | Vulkan SDK | 1.4.363 | winget `KhronosGroup.VulkanSDK` | validation layers, `vulkaninfo` |
 | uv | 0.13 | standalone installer from astral.sh | the two Python environments |
-| hactool | 1.4.0 @ `1d64a83` | `.venv\Scripts\python tools\build_hactool.py`, see below | NCA and update extraction |
 
 MSYS2 packages, after `pacman -Syuu` (run it twice; the first pass updates the core and exits):
 
@@ -34,18 +33,6 @@ PATH:
   the publish fails at the link step (MSB3073).
 - Another `cmake` or `ninja` earlier on PATH (a 32-bit winlibs MinGW, for example) is picked up by accident. The build
   scripts call Ninja from `C:\msys64\ucrt64\bin` themselves; from a shell, put `C:\msys64\ucrt64\bin` first.
-
-### hactool
-
-`tools/build_hactool.py` fetches SciresM/hactool at `1d64a83` into `toolchain\src\hactool`, applies the two patches in
-`tools/hactool/` and builds a static `toolchain\hactool\hactool.exe` with MSYS2 UCRT64 gcc (a few seconds):
-
-- `portable.patch`: the parts of MacNativeGames' `build_hactool()` that run on Windows, the `MNG_TITLE_KEYS` variable and
-  the two BKTR fixes in `nca.c` for the subsection table padding and the subsection layout of newer cumulative updates;
-- `unicode.patch`: a manifest with `<activeCodePage>UTF-8</activeCodePage>`, so paths under a non-ASCII user profile
-  reach it intact.
-
-hactool reads `-k <prod.keys>`; MSYS2 shells set `HOME`, which hides its default key location, so pass `-k` there.
 
 ## Build
 
@@ -194,8 +181,8 @@ Requirements:
 
 The steps are the Windows ones with POSIX paths: `.venv/bin/python` in place of `.venv\Scripts\python`, and `xc2` in
 place of `xc2.exe`. `build_game.py` takes clang, lld and Ninja from PATH (or the ones in `<dir>/bin` with
-`--toolchain <dir>`) and links against the system libraries, with `libstdc++` static and an `$ORIGIN` rpath;
-`build_hactool.py` builds `hactool` with make. `tools/prepare_shaders.py` reads the shader list from
+`--toolchain <dir>`) and links against the system libraries, with `libstdc++` static and an `$ORIGIN` rpath.
+`tools/prepare_shaders.py` reads the shader list from
 `refs/MacNativeGames` at `origin/HEAD`, which must be the pinned commit with its history (the list format changed later).
 
 `--make-runtime-lib` checks that an archiver runs successfully with `--version` before compiling (a five-second
@@ -276,10 +263,8 @@ disabled or a failed render condition, an empty scissor) and the ones `XC2_ONLY_
 `draws skipped` points at the replay. Empty direct draws and dispatches are in neither. An indirect draw is counted as recorded even if its GPU-side count is zero. This measures
 replay command omission, not fragment coverage, GPU-side culling, or rendering correctness.
 
-AMD's FSR libraries: `tools\build_game.py` copies what it finds next to `xc2.exe` for a developer build, from
-`build\ffx-sdk-2.4.0\Kits\FidelityFX\signedbin\` or `build\ffx-dlls\`: `amd_fidelityfx_loader_vk.dll`,
-`amd_fidelityfx_upscaler_vk.dll`, `amd_fidelityfx_framegeneration_vk.dll`. `tools\make_release.py` downloads the same
-tagged files and pins their sha256. Without them the game uses its built-in FSR 3.1 and has no FSR 4.
+AMD's FSR: builds use the MIT-licensed FidelityFX SDK 1.1.4 sources compiled into the game (`tools/ffx_sdk.py`).
+Optional prebuilt signed AMD FidelityFX binary DLLs are no longer downloaded, bundled, or copied next to `xc2.exe`.
 
 Shaders: `.venv-py314\Scripts\python tools\shader_census.py --version <ver> --translate` extracts every Maxwell shader
 to `build\<ver>\shaders\` and runs it through the translator and `spirv-val`; failure groups go to `failures.txt`.
