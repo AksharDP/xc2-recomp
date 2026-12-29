@@ -1,6 +1,6 @@
 """Reserve the disk space of a large output file before it is written, without writing it twice.
 
-tools/xc2_merge_romfs.py and tools/xc2_nup.py write the game's RomFS image (about 14 GB) and reserve its space first, so
+tools/xc2_nup.py writes the game's RomFS image (about 14 GB) and reserves its space first, so
 a full disk fails at the start instead of near the end, and the file system can place the image in few extents.
 
 f.truncate(size) cannot do that on Windows: CPython grows a file there by writing zeros up to the new size, so the

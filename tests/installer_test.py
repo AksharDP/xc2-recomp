@@ -686,7 +686,7 @@ class EventsTest(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         rep = LauncherReporter(out=out, err=err, inputs={'base': Path('a'), 'update': Path('b'),
                                                        'dlc2': Path('same'), 'torna': Path('same')})
-        rep.error('check.keys_wrong', {'input': 'base'})
+        rep.error('check.not_game_file', {'input': 'base'})
         rep.error('check.base_not_game', {'detail': 'bad\r\nwrong-input keys injected'})
         rep.error('check.update_is_base', {})
         rep.error('check.input_damaged', {'input': 'base', 'path': 'b', 'detail': 'short'})
@@ -696,10 +696,9 @@ class EventsTest(unittest.TestCase):
         messages = err.getvalue().splitlines()
         self.assertEqual(len(messages), 7)
         self.assertEqual(out.getvalue().splitlines(), [
-            f'wrong-input {name} {text}' for name, text in zip(('keys', 'base', 'update', 'update'), messages)])
+            f'wrong-input {name} {text}' for name, text in zip(('base', 'base', 'update', 'update'), messages)])
 
     def test_launcher_sparse_addons_and_legacy_arguments(self):
-        manifest = json.loads((ROOT / 'recomplauncher.json').read_text(encoding='utf-8'))
         def fail(steps, ctx):
             self.assertEqual(ctx.options.dlc, [Path(p) for p in files])
             ctx.reporter.error('check.input_missing', {'input': 'dlc', 'path': str(ctx.options.dlc[-1])})
@@ -708,14 +707,11 @@ class EventsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(cli.signal, 'signal'), \
                 mock.patch.object(cli, 'run_steps', side_effect=fail):
             for slot in ('dlc3', 'torna', None):
-                files = ['older.nsp', 'group.nsp', 'again.nsp']
-                args = ['--dlc', *files[:2], '--dlc=' + files[2], '--temp', tmp]
-                for arg in manifest['prepare']['args'][2:]:
-                    if '{input:' not in arg:
-                        args.append(arg.replace('{install}', tmp))
-                    elif slot and '{input:' + slot + '}' in arg:
-                        files.append('extra pack.nsp')
-                        args.append(arg.replace('{input:' + slot + '}', files[-1]))
+                files = ['older.nup', 'group.nup', 'again.nup']
+                args = ['--dlc', *files[:2], '--dlc=' + files[2], '--temp', tmp, '--progress-lines', '--dest', tmp]
+                if slot:
+                    files.append('extra pack.nup')
+                    args.append(f'--{slot}={files[-1]}')
                 out, err = io.StringIO(), io.StringIO()
                 with mock.patch('sys.stdout', out), mock.patch('sys.stderr', err):
                     self.assertEqual(cli.main(args), 1)
@@ -848,14 +844,6 @@ class NupTest(unittest.TestCase):
             steps.nup_aoc([], steps.xc2_titles.DEFAULT)
         self.assertEqual(cm.exception.params['title'], '0000000000000000')
         self.assertEqual(rep.wrong_input(cm.exception.id, cm.exception.params), 'base')
-        path = self.tmp / 'extra.nsp'
-        path.touch()
-        for detail, field in [('Expected NCA3', 'keys'), ('unknown format', 'dlc4')]:
-            with mock.patch.object(steps, 'container_entries', return_value=(None, [])), \
-                    mock.patch.object(steps, 'nca_inventory', side_effect=ValueError(detail)), \
-                    self.assertRaises(runner.InstallError) as cm:
-                steps.dlc_record(None, path, {}, steps.xc2_titles.DEFAULT)
-            self.assertEqual(rep.wrong_input(cm.exception.id, cm.exception.params), field)
 
     def test_packages_and_layered_romfs(self):
         n = self.nup.Nup(self.path)
@@ -1078,15 +1066,15 @@ class NupTest(unittest.TestCase):
             self.nup.write_romfs(sources, out)
         self.assertEqual(list(out.parent.iterdir()), [])
 
-    def test_window_asks_no_keys_for_a_nup(self):
+    def test_window_rejects_non_nup_and_asks_no_keys(self):
         from installer import guilogic
         form = guilogic.Form(base=str(self.path), lang='en-US', dest=str(self.tmp / 'install'))
         self.assertEqual(form.problems(), [])
-        self.assertEqual(guilogic.probe_inputs(str(self.path), '', ''), (str(self.path), None, None))
-        self.assertNotIn('--keys', guilogic.probe_command('python', (str(self.path), None, None)))
+        self.assertEqual(guilogic.probe_inputs(str(self.path), ''), (str(self.path), None))
+        self.assertNotIn('--keys', guilogic.probe_command('python', (str(self.path), None)))
         nsp = self.tmp / 'game.nsp'
         nsp.write_bytes(b'PFS0')
-        self.assertIn('ui.need_keys', guilogic.Form(base=str(nsp), lang='en-US', dest=str(self.tmp / 'x')).problems())
+        self.assertIn('ui.not_nup_base', guilogic.Form(base=str(nsp), lang='en-US', dest=str(self.tmp / 'x')).problems())
 
 
 def gpu(name, api=(1, 4, 0), type_=1, usable=True, missing=(), host_import=True):

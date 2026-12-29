@@ -183,14 +183,14 @@ class FormTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)
-        for name in ('base.nsp', 'upd.nsp', 'prod.keys'):
-            (self.dir / name).write_bytes(b'x')
+        for name in ('base.nup', 'upd.nup'):
+            (self.dir / name).write_bytes(b'NUP\x01')
 
     def tearDown(self):
         self.tmp.cleanup()
 
     def form(self, **kw):
-        values = dict(base=str(self.dir / 'base.nsp'), update=str(self.dir / 'upd.nsp'), keys=str(self.dir / 'prod.keys'),
+        values = dict(base=str(self.dir / 'base.nup'), update=str(self.dir / 'upd.nup'),
                       lang='en-US', dest=str(self.dir / 'out'))
         values.update(kw)
         return Form(**values)
@@ -199,12 +199,16 @@ class FormTest(unittest.TestCase):
         self.assertEqual(self.form().problems(), [])
 
     def test_empty_form(self):
-        self.assertEqual(Form().problems(), ['ui.need_dest', 'ui.need_base', 'ui.need_update', 'ui.need_keys',
-                                             'ui.need_lang'])
+        self.assertEqual(Form().problems(), ['ui.need_dest', 'ui.need_base', 'ui.need_lang'])
 
     def test_missing_files(self):
-        self.assertEqual(self.form(base=str(self.dir / 'no.nsp'), keys=str(self.dir / 'no.keys')).problems(),
-                         ['ui.missing_base', 'ui.missing_keys'])
+        self.assertEqual(self.form(base=str(self.dir / 'no.nup'), update=str(self.dir / 'no-upd.nup')).problems(),
+                         ['ui.missing_base', 'ui.missing_update'])
+
+    def test_non_nup_rejected(self):
+        nsp = self.dir / 'game.nsp'
+        nsp.write_bytes(b'PFS0')
+        self.assertIn('ui.not_nup_base', self.form(base=str(nsp)).problems())
 
     def test_unknown_language(self):
         self.assertEqual(self.form(lang='xx').problems(), ['ui.need_lang'])
@@ -212,8 +216,9 @@ class FormTest(unittest.TestCase):
     def test_command(self):
         cmd = self.form().command('py.exe', root=ROOT, temp=self.dir / 't', verify=True)
         self.assertEqual(cmd[:3], ['py.exe', '-m', 'installer'])
-        for flag in ('--base', '--update', '--keys', '--lang', '--dest', '--root', '--temp', '--verify'):
+        for flag in ('--base', '--update', '--lang', '--dest', '--root', '--temp', '--verify'):
             self.assertIn(flag, cmd)
+        self.assertNotIn('--keys', cmd)
         self.assertEqual(cmd[cmd.index('--lang') + 1], 'en-US')
 
     def test_installed_folder_needs_only_itself(self):
@@ -226,20 +231,19 @@ class FormTest(unittest.TestCase):
         self.assertEqual(cmd, ['py.exe', '-m', 'installer', '--dest', str(out)])
 
     def test_padded_saved_paths(self):
-        saved = {'dlc': []}
-        for key in ('base', 'update', 'keys'):
+        saved = {}
+        for key in ('base', 'update'):
             path = self.dir / key
-            path.touch()
+            path.write_bytes(b'NUP\x01')
             saved[key] = f' {path} '
         restored = guilogic.available_sources(saved)
-        for key in ('base', 'update', 'keys'):
+        for key in ('base', 'update'):
             self.assertEqual(restored[key], saved[key].strip())
 
     def test_deleted_saved_inputs_do_not_block_update(self):
         out = self._mkdir(self.dir / 'out')
         statefile.save(out, statefile.empty('r0'))
-        saved = dict(dest=str(out), base=str(self.dir / 'gone.nsp'), update=str(self.dir / 'gone-update.nsp'),
-                     keys=str(self.dir / 'gone.keys'), dlc=[str(self.dir / 'gone-dlc.nsp')])
+        saved = dict(dest=str(out), base=str(self.dir / 'gone.nup'), update=str(self.dir / 'gone-update.nup'))
         form = Form(**guilogic.available_sources(saved))
         self.assertEqual(form.problems(), [])
         self.assertEqual(form.command('py.exe'), ['py.exe', '-m', 'installer', '--dest', str(out)])
@@ -247,7 +251,7 @@ class FormTest(unittest.TestCase):
     def test_installed_folder_still_checks_given_files(self):
         out = self.dir / 'out'
         statefile.save(self._mkdir(out), statefile.empty('r0'))
-        self.assertEqual(Form(dest=str(out), base=str(self.dir / 'no.nsp')).problems(), ['ui.missing_base'])
+        self.assertEqual(Form(dest=str(out), base=str(self.dir / 'no.nup')).problems(), ['ui.missing_base'])
 
     def test_broken_state_is_a_new_install(self):
         out = self._mkdir(self.dir / 'out')
@@ -262,26 +266,24 @@ class FormTest(unittest.TestCase):
         self.assertEqual(self.form(lang='ko').problems(), [])   # languages not read yet: the check decides
 
     def test_probe_inputs_and_command(self):
-        base, upd, keys = (str(self.dir / n) for n in ('base.nsp', 'upd.nsp', 'prod.keys'))
-        self.assertIsNone(probe_inputs('', upd, keys))
-        self.assertIsNone(probe_inputs(base, upd, str(self.dir / 'no.keys')))
-        self.assertEqual(probe_inputs(f' {base} ', str(self.dir / 'no.nsp'), keys), (base, None, keys))
-        inputs = probe_inputs(base, upd, keys)
-        self.assertEqual(inputs, (base, upd, keys))
+        base, upd = (str(self.dir / n) for n in ('base.nup', 'upd.nup'))
+        self.assertIsNone(probe_inputs('', upd))
+        self.assertEqual(probe_inputs(f' {base} ', str(self.dir / 'no.nup')), (base, None))
+        inputs = probe_inputs(base, upd)
+        self.assertEqual(inputs, (base, upd))
         self.assertEqual(probe_command('py.exe', inputs),
-                         ['py.exe', '-m', 'installer.probe', '--base', base, '--keys', keys, '--update', upd])
-        self.assertNotIn('--update', probe_command('py.exe', (base, None, keys)))
+                         ['py.exe', '-m', 'installer.probe', '--base', base, '--update', upd])
+        self.assertNotIn('--update', probe_command('py.exe', (base, None)))
 
     def test_parse_probe(self):
         event = {'type': 'languages', 'region': 'jp', 'release': 'Japan', 'languages': ['ja', 'zh-CN', 'zh-TW']}
         self.assertEqual(parse_probe('noise\n' + json.dumps(event) + '\n'), event)
-        self.assertEqual(parse_probe(json.dumps({'type': 'error', 'id': 'check.keys_wrong'}))['id'], 'check.keys_wrong')
+        self.assertEqual(parse_probe(json.dumps({'type': 'error', 'id': 'check.not_game_file'}))['id'], 'check.not_game_file')
         self.assertIsNone(parse_probe('Traceback (most recent call last):\n'))
 
     def test_probe_reports_errors_with_check_ids(self):
         # a file that is no game: the probe answers with the check step's message id, as the install would
-        cmd = [sys.executable, '-m', 'installer.probe', '--base', str(self.dir / 'base.nsp'),
-               '--keys', str(self.dir / 'prod.keys')]
+        cmd = [sys.executable, '-m', 'installer.probe', '--base', str(self.dir / 'base.nup')]
         r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=120)
         event = parse_probe(r.stdout)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
@@ -322,7 +324,7 @@ class UpdateLanguageChoiceTest(unittest.TestCase):
         self.dest.mkdir()
         statefile.save(self.dest, statefile.empty('r0') | {'lang': 'en-US', 'languages': ['en-US', 'ko']})
         app = self.app = App.__new__(App)
-        app.vars = {key: self.Variable() for key in ('base', 'update', 'keys', 'dlc', 'lang', 'dest')}
+        app.vars = {key: self.Variable() for key in ('base', 'update', 'lang', 'dest')}
         app.vars['dest'].set(str(self.dest))
         app.cat = Catalog('en')
         app.all_cats = {code: Catalog(code) for code in ('en', 'zh-Hans', 'zh-Hant')}
@@ -466,8 +468,8 @@ class LanguageWindowTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.dir = Path(self.tmp.name)
-        for name in ('us.nsp', 'jp.nsp', 'prod.keys'):
-            (self.dir / name).write_bytes(b'x')
+        for name in ('us.nup', 'jp.nup'):
+            (self.dir / name).write_bytes(b'NUP\x01')
         self.made = []
         made = self.made
 
@@ -486,8 +488,7 @@ class LanguageWindowTest(unittest.TestCase):
     def test_temporarily_missing_sources(self):
         from installer import preferences, gui
         config = self.dir / 'prefs.json'
-        saved = dict(preferences.defaults(), base='absent.nsp', update='absent-update.nsp',
-                     keys='offline.keys', dlc=['offline-dlc.nsp'])
+        saved = dict(preferences.defaults(), base='absent.nup', update='absent-update.nup')
         preferences.save(saved, config)
         with mock.patch.object(preferences, 'config_path', return_value=config):
             app = gui.App(self.root, layouts.find(ROOT), remember=True, ui_lang='en', update_check=False)
@@ -503,7 +504,6 @@ class LanguageWindowTest(unittest.TestCase):
 
     def choose(self, base, start=True):
         self.app.vars['base'].set(str(self.dir / base) if base else '')
-        self.app.vars['keys'].set(str(self.dir / 'prod.keys'))
         if start:
             self.app.start_probe()
 
@@ -516,8 +516,8 @@ class LanguageWindowTest(unittest.TestCase):
             return [timer for timer in self.root.tk.call('after', 'info')
                     if 'poll_probe' in self.root.tk.call('after', 'info', timer)[0]]
 
-        self.choose('us.nsp')
-        self.choose('jp.nsp')
+        self.choose('us.nup')
+        self.choose('jp.nup')
         self.assertEqual(len(self.made), 2)
         self.assertEqual(len(polls()), 1)
         from installer import gui
@@ -529,13 +529,13 @@ class LanguageWindowTest(unittest.TestCase):
         self.assertEqual(self.app.languages, self.JP)
 
     def test_returning_to_the_files_shown_drops_the_other_read(self):
-        self.choose('us.nsp')
+        self.choose('us.nup')
         a = self.made[-1]
         self.finish(a, self.US)
-        self.choose('jp.nsp')
+        self.choose('jp.nup')
         b = self.made[-1]
         self.assertIsNot(a, b)
-        self.choose('us.nsp')   # A, B, A: no new read, and B's result must not land on A
+        self.choose('us.nup')   # A, B, A: no new read, and B's result must not land on A
         self.assertEqual(len(self.made), 2)
         self.assertIsNone(self.app.probe)
         self.finish(b, self.JP)
@@ -543,12 +543,12 @@ class LanguageWindowTest(unittest.TestCase):
         self.assertEqual(self.app.selected_lang(), 'en-US')
 
     def test_a_result_for_files_no_longer_chosen_is_dropped(self):
-        self.choose('us.nsp')
+        self.choose('us.nup')
         self.finish(self.made[-1], self.US)
         shown = self.app.langs_label.cget('text')
-        self.choose('jp.nsp')
+        self.choose('jp.nup')
         b = self.made[-1]
-        self.choose('us.nsp', start=False)   # the field changed; its own read waits for the debounce
+        self.choose('us.nup', start=False)   # the field changed; its own read waits for the debounce
         self.finish(b, self.JP)
         self.assertEqual(self.app.languages, self.US)
         self.app.start_probe()  # the queued refresh runs after the stale result was discarded
@@ -561,7 +561,7 @@ class LanguageWindowTest(unittest.TestCase):
             folder.mkdir()
             statefile.save(folder, statefile.empty('r0') | {'lang': lang, 'languages': langs})
         self.app.vars['dest'].set(str(jp))
-        self.choose('us.nsp')
+        self.choose('us.nup')
         self.made[-1].result = {'type': 'error', 'id': 'check.languages_unreadable'}
         self.app.poll_probe()
         self.assertEqual(self.app.languages, self.JP)   # the folder's list stands in for the unreadable files
@@ -574,7 +574,7 @@ class LanguageWindowTest(unittest.TestCase):
         self.assertEqual(self.app.selected_lang(), '')
 
     def test_a_failed_read_is_translated_after_a_language_change(self):
-        self.choose('us.nsp')
+        self.choose('us.nup')
         self.made[-1].result = {'type': 'error', 'id': 'check.languages_unreadable'}
         self.app.poll_probe()
         self.assertIn(Catalog('en')('check.languages_unreadable'), self.app.langs_label.cget('text'))

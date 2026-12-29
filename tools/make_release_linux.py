@@ -382,7 +382,7 @@ def build_python(out, llvm, sysroot):
     # The release folder, tools/ and recomp/ on sys.path, as the Windows python's ._pth does: `python -m installer` and
     # the tools importing their siblings work from any directory
     (site / 'xc2-release.pth').write_text('../../../..\n../../../../tools\n../../../../recomp\n', encoding='utf-8')
-    check = subprocess.run([str(exe), '-c', 'import tkinter, numpy, lz4.block, cryptography, cffi, pycparser; '
+    check = subprocess.run([str(exe), '-c', 'import tkinter, numpy, lz4.block; '
                             'print("python ok: Tcl", tkinter.Tcl().eval("info patchlevel"), "numpy", numpy.__version__)'],
                            cwd='/', capture_output=True, text=True)
     if check.returncode:
@@ -471,8 +471,8 @@ def write_appimage(out, path):
 
 # ---- checks -------------------------------------------------------------------------------------------------------------
 
-# The newest glibc any program or library in the folder may need: the official LLVM binaries and the cryptography
-# wheel are built against 2.34 (Ubuntu 22.04, Debian 12, SteamOS 3 have it); the game itself links the sysroot's 2.31.
+# The newest glibc any program or library in the folder may need: the official LLVM binaries are built against 2.34
+# (Ubuntu 22.04, Debian 12, SteamOS 3 have it); the game itself links the sysroot's 2.31.
 GLIBC_FLOOR = (2, 34)
 
 

@@ -768,24 +768,6 @@ def copy_translator(exe_dir):
     print(f'build_game: translator from {src_dir}')
 
 
-def copy_fsr3(exe_dir):
-    """Put AMD's signed FSR libraries next to xc2.exe, where runtime/vk_fsr3.c and runtime/vk_fg.c look for them: the FSR
-    SDK 2.4 Vulkan loader with the upscaler and the frame generation effect, and FidelityFX SDK 1.1.4's single
-    amd_fidelityfx_vk.dll when it is unpacked too (the older path, also the name OptiScaler replaces). Without them the
-    game uses the FSR 3.1 built into it (runtime/vk_ffx.cpp)."""
-    dirs = (ROOT / 'build' / 'ffx-sdk-2.4.0' / 'Kits' / 'FidelityFX' / 'signedbin', ROOT / 'build' / 'ffx-dlls',
-            ROOT / 'build' / 'ffx-sdk-1.1.4' / 'PrebuiltSignedDLL')
-    names = ('amd_fidelityfx_loader_vk.dll', 'amd_fidelityfx_upscaler_vk.dll', 'amd_fidelityfx_framegeneration_vk.dll',
-             'amd_fidelityfx_vk.dll')
-    if not WIN:
-        return
-    for d in dirs:
-        for n in names:
-            src = d / n
-            if src.is_file():
-                shutil.copy2(src, exe_dir / n)
-
-
 def unlink_shared(out, mods):
     """Drop generated objects still hardlinked to another build, so the next compile writes a new file."""
     for mod, files in mods.items():
@@ -1411,7 +1393,7 @@ def main():
     for dll in dlls:   # dynamic SDL3 (zlib) and its libiconv (LGPL, unmodified DLL), found next to xc2.exe
         shutil.copy2(dll, exe.parent / dll.name)
     copy_translator(exe.parent)
-    copy_fsr3(exe.parent)
+    # Optional third-party FidelityFX binary DLLs are not copied next to xc2.exe; the source-built FSR 3.1 is used.
     sections, image = pe_sections(exe) if WIN else elf_sections(exe)
     print(f'{below_root(exe)}: file {mib(exe.stat().st_size)}, '
           f'image {mib(image)}; ' + ', '.join(f'{k} {mib(v)}' for k, v in sections.items() if k.startswith('.') and v))

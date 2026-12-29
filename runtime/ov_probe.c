@@ -4,7 +4,7 @@
 // values: language, operation mode, notification messages, account, time round trips, controllers, codec state,
 // graphics records, the system events behind nfp and vi, the software keyboard with arguments built by the guest SDK
 // (answers from XC2_SWKBD_ANSWER, then the window pressed by XC2_SWKBD_TEST) and the shared fonts when
-// tools/extract_fonts.py has written them. The named fatal stubs, and the account UID of a second run, are checked in
+// pre-extracted fonts are present. The named fatal stubs, and the account UID of a second run, are checked in
 // child processes (this executable again, XC2_PROBE_SERVICES_CHILD=<case>).
 #include <math.h>
 #include <stdio.h>
@@ -912,7 +912,7 @@ static void probe_fonts(void) {
     snprintf(path, sizeof path, "%s/0-standard.bfttf", ov_shared_font_dir(dir, sizeof dir));
     FILE *f = fopen(path, "rb");
     if (!f) {
-        printf("pl: no shared fonts in %s (tools/extract_fonts.py); Address/Size checked as named fatals only\n", dir);
+        printf("pl: no shared fonts in %s; Address/Size checked as named fatals only\n", dir);
         return;
     }
     uint8_t head[12];

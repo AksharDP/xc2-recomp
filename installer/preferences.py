@@ -24,7 +24,7 @@ def config_path():
 def defaults():
     """Return empty values for the installer's remembered fields. check_updates: whether the window asks GitHub for a
     newer setup when it opens (installer/selfupdate.py); "check_updates": false in the file turns that off."""
-    return {'base': '', 'update': '', 'dlc': [], 'keys': '', 'dest': '', 'check_updates': True}
+    return {'base': '', 'update': '', 'dest': '', 'check_updates': True}
 
 
 def load(target=None):
@@ -38,13 +38,10 @@ def load(target=None):
         return defaults()
 
     values = defaults()
-    for name in ('base', 'update', 'keys', 'dest'):
+    for name in ('base', 'update', 'dest'):
         value = data.get(name)
         if isinstance(value, str):
             values[name] = value
-    dlc = data.get('dlc')
-    if isinstance(dlc, list):
-        values['dlc'] = [path for path in dlc if isinstance(path, str)]
     if isinstance(data.get('check_updates'), bool):
         values['check_updates'] = data['check_updates']
     return values
@@ -54,11 +51,9 @@ def save(values, target=None):
     """Write preferences atomically using a unique temporary file; failures must not block an install."""
     path = Path(target) if target is not None else config_path()
     data = {'format': FORMAT}
-    for name in ('base', 'update', 'keys', 'dest'):
+    for name in ('base', 'update', 'dest'):
         value = values.get(name, '')
         data[name] = value if isinstance(value, str) else ''
-    dlc = values.get('dlc', ())
-    data['dlc'] = [item for item in dlc if isinstance(item, str)] if isinstance(dlc, (list, tuple)) else []
     data['check_updates'] = values.get('check_updates', True) is not False
     temporary = None
     try:

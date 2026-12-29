@@ -1,18 +1,11 @@
-# Copy to config.local.toml (ignored by git) and point it at your own files.
+# Copy to config.local.toml (ignored by git) and point it at your own unencrypted/pre-extracted files.
+# Encrypted Switch containers (NSP/XCI) and prod.keys decryption are not supported.
 
 [input]
-# Base game 1.0.0, title id 0100E95004038000 (the Americas and Europe) or 0100F3400332C000 (Japan: tools/extract.py
-# --region jp), as NSP or XCI.
-base = 'C:\Games\XC2\base.nsp'
-# Cumulative update NSPs, title id 0100E95004038800 (Japan: 0100F3400332C800). Each is identified by its code hash;
-# 3.0.1 is supported.
-updates = ['C:\Games\XC2\update-3.0.1.nsp']
-# Keys dumped from your own console. Never printed or copied by the tools.
-keys = 'C:\Switch\prod.keys'
-# Optional: a firmware NCA directory (an unpacked firmware, or an emulator's installed registered/ directory).
-# tools/extract_fonts.py takes the system shared fonts from it. The Americas and Europe release never asks for them;
-# the Japanese release with Chinese text is unchecked.
-# firmware = 'C:\Switch\firmware'
+# Unencrypted .nup package containing base game 1.0.0, update 3.0.1 (or 3.0.0 for Japan), and optional add-on content.
+base = 'C:\Games\XC2\xc2.nup'
+# Optional second .nup containing the update if the base .nup does not include it.
+# updates = ['C:\Games\XC2\xc2-update-3.0.1.nup']
 
 [work]
 # Extracted files, generated C and builds go here. Allow about 60 GB.

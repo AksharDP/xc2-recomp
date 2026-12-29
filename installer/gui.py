@@ -84,7 +84,7 @@ class App:
         original = preferences.load(self.preferences_path) if remember else preferences.defaults()
         saved = available_sources(original)
         # An unplugged drive should only affect the prefill. A write to a field supersedes its saved path.
-        self.omitted = {k: original[k] for k in ('base', 'update', 'keys', 'dlc') if saved[k] != original[k]}
+        self.omitted = {k: original[k] for k in ('base', 'update') if saved[k] != original[k]}
         self.preference_save_after = None
         self.check_updates = saved['check_updates']
         self.update_check = None         # the selfupdate.Check running, or None
@@ -95,8 +95,6 @@ class App:
         self.vars = {
             'base': tk.StringVar(value=saved['base']),
             'update': tk.StringVar(value=saved['update']),
-            'dlc': tk.StringVar(value='; '.join(saved['dlc'])),
-            'keys': tk.StringVar(value=saved['keys']),
             'dest': tk.StringVar(value=saved['dest']),
         }
         self.vars['lang'] = tk.StringVar()
@@ -149,10 +147,10 @@ class App:
         self.frames = {'form': self.build_form(), 'run': self.build_run(), 'finish': self.build_finish()}
         self.vars['lang'].set(self.lang_label(self.lang_code))
         if remember:
-            for name in ('base', 'update', 'dlc', 'keys', 'dest'):
+            for name in ('base', 'update', 'dest'):
                 self.vars[name].trace_add('write', lambda *_, field=name: self.queue_preferences_save(field))
         self.vars['dest'].trace_add('write', lambda *_: self.refresh_form())
-        for name in ('base', 'update', 'keys', 'dest'):   # dest: an install folder's recorded languages
+        for name in ('base', 'update', 'dest'):   # dest: an install folder's recorded languages
             self.vars[name].trace_add('write', self.queue_probe)
         self.refresh_form()
         self.show('form')
@@ -282,20 +280,12 @@ class App:
         grid = ttk.Frame(f)
         grid.pack(fill='x')
         grid.columnconfigure(1, weight=1)
-        rows = (('base', 'ui.base', 'ui.pick_game'), ('update', 'ui.update', 'ui.pick_update'),
-                ('dlc', 'ui.dlc', 'ui.pick_dlc'), ('keys', 'ui.keys', 'ui.pick_keys'))
+        rows = (('base', 'ui.base', 'ui.pick_game'), ('update', 'ui.update', 'ui.pick_update'))
         self.form_rows = {}
         for i, (name, label_id, pick_id) in enumerate(rows):
             lab = self.label(grid, label_id)
             lab.grid(row=i, column=0, sticky='w', pady=4, padx=(0, 10))
-            if name == 'dlc':   # several paths joined by '; ': typed, added with the picker, emptied with Clear
-                cell = ttk.Frame(grid)
-                cell.columnconfigure(0, weight=1)
-                ttk.Entry(cell, textvariable=self.vars[name]).grid(row=0, column=0, sticky='ew')
-                self.button(cell, 'ui.clear', self.clear_dlc).grid(row=0, column=1, padx=(8, 0))
-                cell.grid(row=i, column=1, sticky='ew', pady=4)
-            else:
-                ttk.Entry(grid, textvariable=self.vars[name]).grid(row=i, column=1, sticky='ew', pady=4)
+            ttk.Entry(grid, textvariable=self.vars[name]).grid(row=i, column=1, sticky='ew', pady=4)
             b = self.button(grid, 'ui.browse', lambda n=name, p=pick_id: self.pick_file(n, p))
             b.grid(row=i, column=2, padx=(8, 0))
             self.form_rows[name] = lab
@@ -315,7 +305,6 @@ class App:
         self.update_hint.pack(anchor='w', pady=(8, 0))
         self.form_error = ttk.Label(f, style='Err.TLabel', wraplength=620, justify='left')
         self.form_error.pack(anchor='w', pady=(8, 0))
-        self.label(f, 'ui.keys_private', wraplength=620, justify='left').pack(anchor='w', pady=(8, 0))
         return f
 
     def build_update_banner(self, f):
@@ -381,8 +370,8 @@ class App:
     # ---- form -----------------------------------------------------------------------------------------------------
 
     def form(self):
-        return Form(base=self.vars['base'].get(), update=self.vars['update'].get(), dlc=tuple(self.dlc_paths()),
-                    keys=self.vars['keys'].get(), lang=self.selected_lang(), dest=self.vars['dest'].get(),
+        return Form(base=self.vars['base'].get(), update=self.vars['update'].get(),
+                    lang=self.selected_lang(), dest=self.vars['dest'].get(),
                     languages=tuple(self.languages or ()))
 
     # ---- the languages of the game files ---------------------------------------------------------------------------
@@ -456,7 +445,7 @@ class App:
         self.probe_done_status = self.probe_status
 
     def current_inputs(self):
-        return probe_inputs(self.vars['base'].get(), self.vars['update'].get(), self.vars['keys'].get())
+        return probe_inputs(self.vars['base'].get(), self.vars['update'].get())
 
     def recorded_languages(self):
         """The languages an install folder recorded (xc2-install.json), shown before the game files are chosen."""
@@ -497,14 +486,12 @@ class App:
         self.write_preferences()
 
     def write_preferences(self):
-        """Persist form paths without ever reading or storing key-file contents."""
+        """Persist form paths."""
         if self.preferences_path is None:
             return
         preferences.save({
             'base': self.vars['base'].get(),
             'update': self.vars['update'].get(),
-            'dlc': self.dlc_paths(),
-            'keys': self.vars['keys'].get(),
             'dest': self.vars['dest'].get(),
             'check_updates': self.check_updates,
             **self.omitted,
@@ -521,20 +508,9 @@ class App:
         self.fit()
 
     def pick_file(self, name, pick_id):
-        types = [(self.cat('ui.type_game'), '*.nup *.nsp *.xci'), (self.cat('ui.type_all'), '*.*')]
-        if name == 'update':   # a second .nup holds the update of a .nup of the base game alone
-            types = [(self.cat('ui.type_update'), '*.nup *.nsp'), (self.cat('ui.type_all'), '*.*')]
-        if name == 'dlc':
-            types = [(self.cat('ui.type_nsp'), '*.nsp'), (self.cat('ui.type_all'), '*.*')]
-        if name == 'keys':
-            types = [(self.cat('ui.type_keys'), '*.keys'), (self.cat('ui.type_all'), '*.*')]
-        if name == 'dlc':   # the add-on packs are separate NSPs: each pick adds to the list, so they can come in batches
-            paths = filedialog.askopenfilenames(title=self.cat(pick_id), filetypes=types)
-            # the result is a tuple, or on some Tk builds one Tcl list string
-            picked = [os.path.normpath(p) for p in (self.root.tk.splitlist(paths) if paths else ())]
-            have = self.dlc_paths()
-            self.set_dlc(have + [p for p in picked if p not in have])
-            return
+        types = [(self.cat('ui.type_game'), '*.nup'), (self.cat('ui.type_all'), '*.*')]
+        if name == 'update':
+            types = [(self.cat('ui.type_update'), '*.nup'), (self.cat('ui.type_all'), '*.*')]
         path = filedialog.askopenfilename(title=self.cat(pick_id), filetypes=types)
         if path:
             self.vars[name].set(os.path.normpath(path))
@@ -967,10 +943,8 @@ def selftest(layout, shots=None):
             app.switch_language()
             tag = lang
             app.vars['dest'].set('Z:/selftest/XC2')
-            app.vars['base'].set('Z:/selftest/xc2.nsp')
-            app.vars['update'].set('Z:/selftest/xc2-3.0.1.nsp')
-            app.set_dlc([f'Z:/selftest/xc2-dlc{i}.nsp' for i in (1, 2, 3)])
-            app.vars['keys'].set('Z:/selftest/prod.keys')
+            app.vars['base'].set('Z:/selftest/xc2.nup')
+            app.vars['update'].set('Z:/selftest/xc2-3.0.1.nup')
             app.show('form')
             app.start()   # missing files: shows the problems
             steps.append(app.form_error.cget('text'))

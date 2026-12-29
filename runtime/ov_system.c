@@ -11,7 +11,7 @@
 //   XC2_OPERATION_MODE=docked|handheld   operation and performance mode reported to the game (default docked)
 //   XC2_ASSUME_FOCUS=0|1              1 (default): GetCurrentFocusState always reports in focus, so the game keeps
 //                                      running behind other windows; 0: the window's focus, as on the Switch
-//   XC2_SHARED_FONTS=<dir>            nn::pl shared fonts (tools/extract_fonts.py output), default
+//   XC2_SHARED_FONTS=<dir>            optional nn::pl shared fonts directory, default
 //                                      <romfs>/../../firmware/shared-fonts
 #include <ctype.h>
 #include <stdio.h>
@@ -951,7 +951,7 @@ static void ov_location_updated(Cpu *c) {
 }
 
 // ==== nn::pl shared fonts (shared_font.c). XCX asks for them only from its font loader, only with Simplified Chinese,
-// Korean or Traditional Chinese text, and only for type 0; tools/extract_fonts.py writes
+// Korean or Traditional Chinese text, and only for type 0; optional pre-extracted shared fonts live at
 // them from the user's firmware. XC2's main of the Americas and Europe release (3.0.1) imports no nn::pl function: it
 // draws Korean with menu/font/standard_kr.wifnt from bf2.arh, and runs in Korean to the opening without these files.
 // The overrides stay for the Japanese release, whose Chinese text is unchecked. Each type is read on first use into
@@ -985,7 +985,7 @@ const char *ov_shared_font_dir(char *buf, size_t n) {
 static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
 
 // The decoded font size of a BFTTF image, 0 if it is not one: big-endian words XORed with key = word0 ^ BFTTF_MAGIC,
-// word1 = font size, then an sfnt (TrueType or OpenType) font (MNG extract_shared_fonts.py bfttf_size).
+// word1 = font size, then an sfnt (TrueType or OpenType) font.
 uint64_t ov_bfttf_size(const uint8_t *p, uint64_t len) {
     if (len < 12) return 0;
     uint32_t key = be32(p) ^ BFTTF_MAGIC, size = be32(p + 4) ^ key, first = be32(p + 8) ^ key;
@@ -1010,7 +1010,7 @@ static const uint8_t *font_data(Cpu *c, const char *fn, int64_t t) {
         FILE *f = fopen(path, "rb");
         if (!f)
             rt_fatal("nn::pl::%s(%lld) from %s: no shared font %s (the game asked for a Switch system font); run "
-                     "tools/extract_fonts.py --firmware <firmware NCA dir> or set XC2_SHARED_FONTS", fn, (long long)t,
+                     "provide pre-extracted fonts via XC2_SHARED_FONTS", fn, (long long)t,
                      caller(c, lr, sizeof lr), path);
         plat_fseek64(f, 0, SEEK_END);
         int64_t len = plat_ftell64(f);

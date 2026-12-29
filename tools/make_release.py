@@ -14,8 +14,7 @@ cached in toolchain/release-dl/ and checked against the sha256 in PINS; a mismat
     runtime/   libxc2rt.a (build_game.py --make-runtime-lib with llvm/), the runtime headers, the sources of
                build_game.py INSTALL_SIDE (compiled per install) and tools/mod_abi.py SOURCES (compiled into mod
                libraries), deps/ (headers and import libraries of SDL3, Opus, libvpx, Vulkan and VMA)
-    bin/       xc2_xlate.exe (+ .id), SDL3.dll (upstream), libopus-0.dll, ninja.exe, amd_fidelityfx_vk.dll (AMD's signed
-               build, out of the FidelityFX SDK release)
+    bin/       xc2_xlate.exe (+ .id), SDL3.dll (upstream), libopus-0.dll, ninja.exe
     recomp/, tools/, data/, installer/, licenses/, THIRD_PARTY_NOTICES.md, xc2.ini.example
     recomplauncher.json  how RecompLauncher sets the game up and starts it (docs/installer.md, "RecompLauncher")
     VERSION    the repository's VERSION plus the commit, 0.1.0+973c626 (VERSION alone outside a git checkout); the
@@ -62,11 +61,6 @@ WORK = MAIN_ROOT / 'toolchain' / 'release-work'   # unpacked downloads
 MSYS2 = 'https://repo.msys2.org/mingw/ucrt64/'
 SDL_VERSION = '3.4.18'
 LLVM_VERSION = '20261020'
-# AMD FSR SDK 2.4: the Vulkan loader, the upscaler (FSR Upscaling 4.1.2, 3.1.6 and 2.3.4 in one DLL) and the frame
-# generation effect (FSR Frame Generation 4.0.2 and 3.1.7). runtime/vk_fsr3.c and runtime/vk_fg.c load them from next to
-# xc2.exe; they come from the SDK's repository, pinned per file.
-FFX_RAW = 'https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0/Kits/FidelityFX/signedbin/'
-FFX_DLLS = ('amd_fidelityfx_loader_vk.dll', 'amd_fidelityfx_upscaler_vk.dll', 'amd_fidelityfx_framegeneration_vk.dll')
 # name: (url, sha256)
 PINS = {
     'python-embed': ('https://www.python.org/ftp/python/3.14.9/python-3.14.9-embed-amd64.zip',
@@ -109,12 +103,6 @@ PINS = {
                '80b2497f019977dd9528b1abc8621b1328a0115ab1f724047ccbb56bf323f11d'),
     'libwinpthread': (MSYS2 + 'mingw-w64-ucrt-x86_64-libwinpthread-14.0.0.r598.ge3d18511f-1-any.pkg.tar.zst',
                       'c35d6be83d141c8cfbb61f1637dd4b53aac8f5562d766aa26d0741c40bad4e4d'),
-    'ffx-loader-vk': (FFX_RAW + 'amd_fidelityfx_loader_vk.dll',
-                      '38a56a01fb3565c0757d9f5c1e4e69de4b65e5f2e5769b323b200dc1f142bab9'),
-    'ffx-upscaler-vk': (FFX_RAW + 'amd_fidelityfx_upscaler_vk.dll',
-                        '4a7e895af6e0b615d40a84d59eb8c2b1054ad91cdd0c739567940270d51bdab7'),   # 36 MiB
-    'ffx-framegen-vk': (FFX_RAW + 'amd_fidelityfx_framegeneration_vk.dll',
-                        'd002dabff8c5e71eaa715fc99438cd4dc81230262a7897b16bc402efec3498b4'),   # 37 MiB
 }
 # The component MSI inside the python.org installer that carries Tcl/Tk and tkinter (Burn names its payloads a0..a27).
 TCLTK_PAYLOAD = ('a12', 'ac87609db3f715404dd41a989c2f1706ea1512f3d86217f938d11c63af8eb505')
@@ -131,12 +119,10 @@ LLVM_SKIP_DIRS = {'aarch64-w64-mingw32', 'armv7-w64-mingw32', 'i686-w64-mingw32'
 LLVM_SKIP_SUFFIXES = {'.idl', '.tlb'}
 
 # tools/ files the installer steps run (and what they import), copied from the repo.
-TOOLS_FILES = ['build_game.py', 'build_shaders.py', 'check_content.py', 'extract.py', 'package_select.py', 'romfs_index.py',
-               'xc2_extract.py',   # XC2's Program NCA selection and add-on extraction (package_select.py, installer Dlc)
-               'xc2_titles.py',   # the releases and their title ids (installer, xc2_extract.py, build_game.py)
-               'xc2_merge_romfs.py',   # the update applied to the game data in place (extract.py, installer Extract)
+TOOLS_FILES = ['build_game.py', 'build_shaders.py', 'check_content.py', 'extract.py', 'romfs_index.py',
+               'xc2_titles.py',   # the releases and their title ids (installer, build_game.py)
                'xc2_nup.py',   # a .nup package read without keys (installer Check, Extract, Dlc and probe)
-               'preallocate.py',   # the RomFS image's space reserved without a zero fill (both of the above)
+               'preallocate.py',   # the RomFS image's space reserved without a zero fill
                'cheats.py', 'exefs_patches.py', 'mod_code.py', 'mod_abi.py',   # the mods' code (the game runs mod_code.py)
                'xc2_prompts.py',   # the button prompts (installer Prepare)
                'xc2_languages.py',   # the game languages the game files have text for (installer ini, check, probe)
@@ -284,14 +270,14 @@ def build_python(out):
     run(['uv', 'pip', 'install', '--target', py / 'Lib' / 'site-packages', '--python', sys.executable,
          '--python-platform', 'windows', '--python-version', '3.14', '--only-binary', ':all:',
          '-r', ROOT / 'tools' / 'requirements-installer.txt'], env=env)
-    shutil.rmtree(py / 'Lib' / 'site-packages' / 'bin', ignore_errors=True)   # numpy/cffi console scripts
+    shutil.rmtree(py / 'Lib' / 'site-packages' / 'bin', ignore_errors=True)   # numpy console scripts
     tk = tcltk_files()
     for dll in ('_tkinter.pyd', 'tcl90.dll', 'tcl9tk90.dll', 'zlib1.dll'):
         shutil.copy2(tk / 'DLLs' / dll, py / dll)
     copy_tree(tk / 'Lib' / 'tkinter', py / 'tkinter', lambda r: r.startswith('__pycache__'))
     copy_tree(tk / 'tcl', py / 'tcl', lambda r: r.endswith(('.lib', '.sh')) or r.startswith('nmake'))
     check = subprocess.run([str(py / 'python.exe'), '-I', '-c',
-                            'import tkinter, numpy, lz4.block, cryptography, cffi, pycparser; '
+                            'import tkinter, numpy, lz4.block; '
                             'print("python ok: Tcl", tkinter.Tcl().eval("info patchlevel"), "numpy", numpy.__version__)'],
                            env=clean_env(py), capture_output=True, text=True)
     if check.returncode:
@@ -334,18 +320,6 @@ def build_bin(out):
     shutil.copy2(dll, b / 'SDL3.dll')
     shutil.copy2(unpack('opus') / 'ucrt64' / 'bin' / 'libopus-0.dll', b / 'libopus-0.dll')
     shutil.copy2(unpack('ninja') / 'ninja.exe', b / 'ninja.exe')
-
-
-def take_ffx(out):
-    """AMD's signed FSR libraries into bin/ and their notices into licenses/. The FSR SDK 2.4 Vulkan loader with the
-    upscaler and the frame generation effect, each pinned by sha256; separate from build_bin, as --from's earlier
-    releases do not have them."""
-    (out / 'bin').mkdir(parents=True, exist_ok=True)
-    for pin, dll in zip(('ffx-loader-vk', 'ffx-upscaler-vk', 'ffx-framegen-vk'), FFX_DLLS):
-        shutil.copy2(fetch(pin), out / 'bin' / dll)
-    (out / 'licenses').mkdir(parents=True, exist_ok=True)
-    shutil.copy2(ROOT / 'runtime' / 'ffx_api' / 'LICENSE.txt', out / 'licenses' / 'FidelityFX-SDK-LICENSE.txt')
-    shutil.copy2(ROOT / 'runtime' / 'ffx_api' / 'REDISTRIBUTION.txt', out / 'licenses' / 'FSR-SDK-REDISTRIBUTION.txt')
 
 
 def build_deps(out):
@@ -469,6 +443,8 @@ def build_sources(out):
     shutil.copy2(ROOT / 'xc2.ini.example', out / 'xc2.ini.example')
     shutil.copy2(ROOT / 'recomplauncher.json', out / 'recomplauncher.json')   # RecompLauncher reads it from the zip's top and the AppImage's root
     shutil.copy2(ROOT / 'LICENSE', out / 'LICENSE')
+    shutil.copy2(ROOT / 'NOTICE', out / 'NOTICE')
+    shutil.copy2(ROOT / 'SOURCE_OFFER.md', out / 'SOURCE_OFFER.md')
     shutil.copy2(ROOT / 'THIRD_PARTY_NOTICES.md', out / 'THIRD_PARTY_NOTICES.md')
     lic = out / 'licenses'
     lic.mkdir(exist_ok=True)
@@ -679,7 +655,6 @@ def main():
         llvm = build_llvm(out)
         build_bin(out)
         build_deps(out)
-    take_ffx(out)
     runtime_lib(out, llvm)
     build_sources(out)
     build_launcher(out, llvm)

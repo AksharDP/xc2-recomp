@@ -148,15 +148,11 @@ def amount(cat, done, total, unit):
 def available_sources(saved):
     """Restore only usable source sets. Users can remove the dumps after installation."""
     saved = saved.copy()
-    for field in ('base', 'update', 'keys'):
-        saved[field] = saved[field].strip()
-    if not saved['keys'] or not Path(saved['keys']).is_file():
-        saved['keys'] = ''
-        saved['dlc'] = []
-    else:
-        saved['dlc'] = [p for p in saved['dlc'] if Path(p).is_file()]
+    for field in ('base', 'update'):
+        saved[field] = saved.get(field, '').strip()
+    saved['dlc'] = []
     if any(saved[k] and not Path(saved[k]).is_file() for k in ('base', 'update')) or (
-            saved['base'] and not is_nup(saved['base']) and not saved['keys']):
+            saved['base'] and not is_nup(saved['base'])):
         saved['base'] = saved['update'] = ''
     return saved
 
@@ -165,8 +161,7 @@ def available_sources(saved):
 class Form:
     base: str = ''
     update: str = ''
-    dlc: tuple = ()        # optional: the add-on content NSPs, any number
-    keys: str = ''
+    dlc: tuple = ()
     lang: str = ''
     dest: str = ''
     languages: tuple = ()  # the languages the chosen game files have (LanguageProbe); empty while unknown
@@ -185,40 +180,38 @@ class Form:
 
     def problems(self):
         """Ids of the entries that are missing or wrong, in screen order. A folder with xc2-install.json needs only
-        itself; the CLI asks for the game files when it must extract again."""
+        itself; the CLI asks for the game files when it must extract again. Only unencrypted .nup packages are
+        supported."""
         found = []
         update = self.update_mode()
         if not self.dest.strip():
             found.append('ui.need_dest')
-        nup = is_nup(self.base.strip()) if self.base.strip() else False
+        base = self.base.strip()
+        upd = self.update.strip()
         if not update:
-            # a .nup needs no keys, and its update may be inside it (the CLI says so when it is not)
-            for name in ('base',) if nup else ('base', 'update', 'keys'):
-                value = getattr(self, name).strip()
-                if not value:
-                    found.append(f'ui.need_{name}')
-                elif not Path(value).is_file():
-                    found.append(f'ui.missing_{name}')
+            if not base:
+                found.append('ui.need_base')
+            elif not Path(base).is_file():
+                found.append('ui.missing_base')
+            elif not is_nup(base):
+                found.append('ui.not_nup_base')
+            if upd and not Path(upd).is_file():
+                found.append('ui.missing_update')
+            elif upd and Path(upd).is_file() and not is_nup(upd):
+                found.append('ui.not_nup_update')
             if self.lang not in ini.LANGUAGES:
                 found.append('ui.need_lang')
             elif self.languages and self.lang not in self.languages:
                 found.append('ui.lang_not_in_game')
         else:
-            for name in ('base', 'update', 'keys'):
-                value = getattr(self, name).strip()
-                if value and not Path(value).is_file():
-                    found.append(f'ui.missing_{name}')
-            if self.dlc_paths() and not self.keys.strip():   # add-ons are encrypted: adding them needs the keys
-                found.append('ui.need_keys')
-        if not update and nup:   # a chosen update or keys file must still exist; add-on NSPs need the keys
-            for name in ('update', 'keys'):
-                value = getattr(self, name).strip()
-                if value and not Path(value).is_file():
-                    found.append(f'ui.missing_{name}')
-            if self.dlc_paths() and not self.keys.strip():
-                found.append('ui.need_keys')
-        if any(not Path(p).is_file() for p in self.dlc_paths()):
-            found.append('ui.missing_dlc')
+            if base and not Path(base).is_file():
+                found.append('ui.missing_base')
+            elif base and Path(base).is_file() and not is_nup(base):
+                found.append('ui.not_nup_base')
+            if upd and not Path(upd).is_file():
+                found.append('ui.missing_update')
+            elif upd and Path(upd).is_file() and not is_nup(upd):
+                found.append('ui.not_nup_update')
         return found
 
     def dlc_paths(self):
@@ -226,12 +219,10 @@ class Form:
 
     def command(self, python, root=None, temp=None, verify=False):
         cmd = [str(python), '-m', 'installer']
-        for flag, value in (('--base', self.base), ('--update', self.update), ('--keys', self.keys),
+        for flag, value in (('--base', self.base), ('--update', self.update),
                             ('--lang', self.lang), ('--dest', self.dest)):
             if value.strip():
                 cmd += [flag, value.strip()]
-        if self.dlc_paths():
-            cmd += ['--dlc', *self.dlc_paths()]
         if root:
             cmd += ['--root', str(root)]
         if temp:
@@ -243,20 +234,18 @@ class Form:
 
 # ---- the languages of the game files -----------------------------------------------------------------------------
 
-def probe_inputs(base, update, keys):
-    """(base, update or None, keys) the probe reads, or None while the base game or the keys are not chosen files. An
-    update that is not a file yet is left out: the base's languages show until it is. A .nup needs no keys (None)."""
-    base, update, keys = base.strip(), update.strip(), keys.strip()
-    if base and Path(base).is_file() and is_nup(base):
-        return base, (update if update and Path(update).is_file() else None), None
-    if not base or not keys or not Path(base).is_file() or not Path(keys).is_file():
+def probe_inputs(base, update):
+    """(base, update or None) the probe reads, or None while the base game is not a chosen .nup file."""
+    base, update = base.strip(), update.strip()
+    if not base or not Path(base).is_file() or not is_nup(base):
         return None
-    return base, (update if update and Path(update).is_file() else None), keys
+    upd = update if update and Path(update).is_file() and is_nup(update) else None
+    return base, upd
 
 
 def probe_command(python, inputs):
-    base, update, keys = inputs
-    cmd = [str(python), '-m', 'installer.probe', '--base', base] + (['--keys', keys] if keys else [])
+    base, update = inputs
+    cmd = [str(python), '-m', 'installer.probe', '--base', base]
     return cmd + ['--update', update] if update else cmd
 
 

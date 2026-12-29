@@ -151,9 +151,6 @@ class LauncherReporter(Reporter):
     def wrong_input(self, id_, params):
         if not id_.startswith('check.'):
             return None
-        # The file that failed to decrypt can be perfectly good.
-        if id_.startswith('check.keys_') or id_ == 'check.dlc_keys_needed':
-            return 'keys'
         if id_ in ('check.input_missing', 'check.input_damaged', 'check.file_unreadable',
                    'check.base_wrong_version', 'check.update_wrong_version',
                    'check.nup_no_npdm', 'check.dlc_not_game', 'check.dlc_other_region') and params.get('path'):
@@ -165,9 +162,9 @@ class LauncherReporter(Reporter):
             return 'base'
         if id_.startswith('check.update_'):
             return 'update' if self.inputs.get('update') else None
-        if id_ in ('check.not_game_file', 'check.ticket_personalized', 'check.ticket_missing', 'check.file_unreadable'):
+        if id_ in ('check.not_game_file', 'check.file_unreadable'):
             name = params.get('input')
-            return name if name in ('base', 'update', 'keys') else None
+            return name if name in ('base', 'update') else None
         return None
 
     def write(self, event):

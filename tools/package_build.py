@@ -24,8 +24,6 @@ ROOT = Path(__file__).resolve().parent.parent
 EXE = '.exe' if os.name == 'nt' else ''
 # A Linux source build links the system's SDL3, Opus and libvpx: the other machine needs them installed
 DLLS = ('SDL3.dll', 'libopus-0.dll', 'libiconv-2.dll') if os.name == 'nt' else ()
-OPTIONAL_DLLS = ('amd_fidelityfx_loader_vk.dll', 'amd_fidelityfx_upscaler_vk.dll',
-                 'amd_fidelityfx_framegeneration_vk.dll', 'amd_fidelityfx_vk.dll') if os.name == 'nt' else ()
 # Prepared state next to the exe: translator answers, programs, the prepared list, pipeline cache and its keys, and the
 # variant lists `xc2.exe --prepare-shaders` reads (the driver keys its library cache by exe path, so each copy runs it).
 STATE = ('romfs-index.bin', 'pipeline-cache.bin', 'pipeline-keys.bin', 'shader-answers.bin', 'shader-programs.bin',
@@ -91,9 +89,6 @@ def main():
     copy(exe, out / f'xc2{EXE}')
     for d in DLLS:
         copy(build / d, out / d)
-    for d in OPTIONAL_DLLS:
-        if (build / d).is_file():
-            copy(build / d, out / d)
     copy(a.xlate, out / f'xc2_xlate{EXE}')
     idf = a.xlate.with_suffix('.id')
     if idf.exists():

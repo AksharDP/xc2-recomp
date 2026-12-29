@@ -1,0 +1,41 @@
+XC2 Recomp — Apache License 2.0 Notices
+=======================================
+
+This project's own code is licensed under the MIT License (see `LICENSE`).
+The following components distributed or referenced by XC2 Recomp releases include
+code licensed under the Apache License, Version 2.0 (see individual license
+texts in `licenses/`):
+
+1. LLVM, Clang, LLD, libc++, libunwind, and compiler-rt
+   - Windows release: llvm-mingw 20261020
+     https://github.com/mstorsjo/llvm-mingw/releases/tag/20261020
+   - Linux release: LLVM 23.1.4 (llvmorg-23.1.4)
+     https://github.com/llvm/llvm-project/releases/tag/llvmorg-23.1.4
+   - License: Apache License 2.0 with LLVM Exception
+     (`licenses/llvm-mingw-LICENSE.txt`, `licenses/llvm-LICENSE.txt`)
+
+2. Ninja 1.13.2
+   - https://github.com/ninja-build/ninja/releases/tag/v1.13.2
+   - License: Apache License 2.0 (`licenses/ninja-COPYING.txt`)
+
+3. Khronos Vulkan-Headers and Vulkan-Loader (1.4.363 / 1.4.363.0)
+   - https://github.com/KhronosGroup/Vulkan-Headers/tree/v1.4.363
+   - https://github.com/KhronosGroup/Vulkan-Loader
+   - License: Apache License 2.0 OR MIT
+     (`licenses/vulkan-headers-LICENSE.txt`, `licenses/vulkan-loader-LICENSE.txt`,
+      `licenses/vulkan-loader-copyright.txt`)
+
+4. Roboto Medium Font (`runtime/ui/fonts/Roboto-Medium.ttf`)
+   - Copyright 2011 Google Inc.
+   - https://fonts.google.com/specimen/Roboto
+   - License: Apache License 2.0 (`licenses/Roboto-LICENSE.txt`)
+
+5. OpenSSL (bundled inside CPython 3.14.9 / python-build-standalone 20261026)
+   - License: Apache License 2.0 (see bundled `python/` license files)
+
+Notice of modifications:
+- The third-party components listed above are redistributed unmodified unless
+  documented in `THIRD_PARTY_NOTICES.md`.
+- Note: Optional prebuilt AMD FidelityFX signed binary DLLs and the `cryptography`
+  wheel (previously used for Switch container decryption) are no longer bundled
+  in releases.

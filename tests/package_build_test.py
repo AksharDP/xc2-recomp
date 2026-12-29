@@ -48,7 +48,7 @@ class PortableTest(unittest.TestCase):
             build, extracted, xlate, out = [root / n for n in ('compiled', 'extracted', 'translator', 'portable')]
             for p in (build, extracted / 'exefs', xlate):
                 p.mkdir(parents=True)
-            for name in (f'xc2{pkg.EXE}', 'romfs-index.bin', *pkg.DLLS, *pkg.OPTIONAL_DLLS):
+            for name in (f'xc2{pkg.EXE}', 'romfs-index.bin', *pkg.DLLS):
                 (build / name).write_bytes(b'fixture')
             (extracted / 'exefs' / 'main').write_bytes(b'fixture')
             translator = xlate / f'xc2_xlate{pkg.EXE}'
@@ -62,8 +62,6 @@ class PortableTest(unittest.TestCase):
             self.assertFalse((out / 'shared-fonts').exists())
             self.assertFalse((out / 'aoc').exists())
             self.assertFalse((out / 'prompts').exists())
-            for name in pkg.OPTIONAL_DLLS:
-                self.assertEqual((out / name).read_bytes(), b'fixture')
             fonts = extracted.parent / 'firmware' / 'shared-fonts'
             fonts.mkdir(parents=True)
             (fonts / 'font.bin').write_bytes(b'optional font fixture')

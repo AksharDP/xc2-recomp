@@ -1,5 +1,4 @@
-"""The releases of tools/xc2_titles.py, how the extraction and the installer tell them apart, and that mods laid out for
-either are found. Needs no game files; needs cryptography (tools/vendor/macnativegames/extract_exefs.py) and lz4
+"""The releases of tools/xc2_titles.py and that mods laid out for either are found. Needs no game files; needs lz4
 (recomp/nso.py).
 
     python tests/regions_test.py
@@ -16,12 +15,8 @@ sys.path.insert(0, str(ROOT))
 
 import cheats  # noqa: E402
 import exefs_patches  # noqa: E402
-import package_select  # noqa: E402
-import xc2_extract  # noqa: E402
 import xc2_titles  # noqa: E402
 from installer import layout as install_layout  # noqa: E402
-from installer import steps  # noqa: E402
-from installer.runner import InstallError  # noqa: E402
 
 US, JP = xc2_titles.BY_KEY['us'], xc2_titles.BY_KEY['jp']
 
@@ -89,30 +84,6 @@ class TitlesTest(unittest.TestCase):
         self.assertTrue((ROOT / 'recomp' / JP.patch_table('3.0.1')).is_file())
 
 
-class SelectTest(unittest.TestCase):
-    def test_base_of_either_release(self):
-        for r in (US, JP):
-            records = [(rec(r.title, 1), header()), (rec(r.title, 0), header())]
-            self.assertEqual(xc2_extract.program_nca(records)[0]['title_id'], r.title)
-
-    def test_update_of_either_release(self):
-        for r in (US, JP):
-            records = [(rec(r.update_title, 1), header()), (rec(r.title, 0), header(bktr=True))]
-            self.assertEqual(xc2_extract.program_nca(records, update=True)[0]['title_id'], r.title)
-
-    def test_mixed_releases_refused(self):
-        with self.assertRaises(ValueError):
-            xc2_extract.program_nca([(rec(US.title, 1), header()), (rec(JP.title, 0), header())])
-        with self.assertRaises(ValueError):
-            xc2_extract.program_nca([(rec(JP.update_title, 1), header()), (rec(US.title, 0), header(bktr=True))],
-                                    update=True)
-
-    def test_combined_cartridge(self):
-        records = [(rec(JP.title, 1), header()), (rec(JP.title, 0), header()),
-                   (rec(JP.update_title, 1), header()), (rec(JP.title, 0), header(bktr=True))]
-        self.assertEqual(package_select.program_nca(records)[0]['title_id'], JP.title)
-
-
 class InstallerTest(unittest.TestCase):
     def test_supported_releases(self):
         lay = install_layout.find(ROOT)
@@ -133,22 +104,6 @@ class InstallerTest(unittest.TestCase):
             self.assertTrue(lay.supports(JP))
             (data / 'expected-xc2-jp-1.0.0.json').unlink()
             self.assertFalse(lay.supports(JP))
-
-    def test_dlc_of_another_release(self):
-        class Fake:
-            def stat(self):
-                return type('S', (), {'st_size': 1})()
-
-        saved = steps.container_entries, steps.nca_inventory
-        try:
-            steps.container_entries = lambda f, size: ('nsp', [])
-            steps.nca_inventory = lambda f, entries, keys: [(rec('0100F3400332D001', 5), header())]
-            self.assertEqual(steps.dlc_record(None, Fake(), {}, JP)[0], '0100F3400332D001')
-            with self.assertRaises(InstallError) as e:
-                steps.dlc_record(None, Fake(), {}, US)
-            self.assertEqual(e.exception.id, 'check.dlc_other_region')
-        finally:
-            steps.container_entries, steps.nca_inventory = saved
 
 
 class ModPlacesTest(unittest.TestCase):

@@ -69,7 +69,7 @@ def tool(name):
 
 
 def compile_one(src):
-    target = "vulkan1.2" if src.stem.startswith("rtao_") else TARGET
+    target = TARGET
     with tempfile.TemporaryDirectory() as tmp:
         spv = Path(tmp) / 'out.spv'
         subprocess.run([tool('glslc'), '-O', f'--target-env={target}', '-fshader-stage=compute',
