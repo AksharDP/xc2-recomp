@@ -158,6 +158,9 @@ void vk_exec_inline_end(int reopen);
 // vk_exec_draw.c: forget what the command buffer being recorded has bound (pipeline, sets, dynamic state, vertex
 // buffers): the replay continues in a new one (vk_sync_split).
 void vk_exec_draw_new_cb(void);
+// vk_exec.c: outside a pass, sends the part of the submission recorded so far to the queue (vk_sync_split) and goes on in
+// ex->cb, a new command buffer. Afterwards a device wait covers every command recorded before the call.
+void vk_exec_split(VkExec *ex);
 // vk_exec_draw.c: the replay (replay.c) calls this once before its first submission. Its draws then wait for their shader
 // and pipeline instead of being skipped while those build, because the replay has no frame clock to skip into.
 void vk_exec_deterministic(int on);
