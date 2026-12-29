@@ -58,7 +58,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_PERF_LINE_FPS_FG] = "%.0f / %.0f fps",
     [UI_MENU_GRAPHICS] = "Picture",
     [UI_MENU_OUTPUT_RES] = "Game resolution",
-    [UI_MENU_OUTPUT_RES_DESC] = "The size the game draws its picture and interface in; the game's own is 1280 x 720. Above it the game needs "
+    [UI_MENU_OUTPUT_RES_DESC] = "The size the game draws its picture and interface in; the game's own is 1280 x 720. Below it, text "
+                                "and menus are blurrier too; to keep them sharp, lower the 3D render scale instead. Above it the game needs "
                                 "more video memory and GPU time. A size beyond the game's graphics memory is drawn "
                                 "smaller at the same shape (3840 x 1600 as 3528 x 1470, 5120 x 1440 as 4288 x 1206) "
                                 "and scaled to the window. The 21:9, 32:9 and 48:9 sizes show more of the world at the "
@@ -460,7 +461,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_PERF_LINE_FPS_FG] = "%.0f / %.0f FPS",
     [UI_MENU_GRAPHICS] = "图像与分辨率",
     [UI_MENU_OUTPUT_RES] = "游戏内部分辨率",
-    [UI_MENU_OUTPUT_RES_DESC] = "游戏渲染画面与 UI 界面的分辨率；主机原版为 1280 × 720。提高此分辨率会占用更多显存和 GPU 性能。"
+    [UI_MENU_OUTPUT_RES_DESC] = "游戏渲染画面与 UI 界面的分辨率；主机原版为 1280 × 720。低于此分辨率时，文字和菜单也会变模糊；若要保持清晰，请改为降低“3D 渲染比例”。提高此分辨率会占用更多显存和 GPU 性能。"
                                 "超出游戏显存上限的尺寸会以相同比例缩小绘制（3840 × 1600 为 3528 × 1470，5120 × 1440 为 4288 × 1206），再缩放到窗口。"
                                 "21:9、32:9 与 48:9 会在两侧显示更多场景；除非开启“界面适配宽屏”，否则界面会留在左侧的 16:9 区域内。",
     [UI_MENU_HUD_CENTER] = "界面适配宽屏",
@@ -811,7 +812,7 @@ static const char *const text_zh_hant[UI_TEXT_COUNT] = {
     [UI_PERF_LINE_FPS_FG] = "%.0f / %.0f FPS",
     [UI_MENU_GRAPHICS] = "影像與解析度",
     [UI_MENU_OUTPUT_RES] = "遊戲內部解析度",
-    [UI_MENU_OUTPUT_RES_DESC] = "遊戲繪製畫面與介面所使用的解析度；主機原版為 1280 × 720。提高此解析度會增加顯示記憶體與 GPU 負載。"
+    [UI_MENU_OUTPUT_RES_DESC] = "遊戲繪製畫面與介面所使用的解析度；主機原版為 1280 × 720。低於此解析度時，文字與選單也會變模糊；若要保持清晰，請改為降低「3D 算繪比例」。提高此解析度會增加顯示記憶體與 GPU 負載。"
                                 "超出遊戲顯示記憶體上限的尺寸會以相同比例縮小繪製（3840 × 1600 為 3528 × 1470，5120 × 1440 為 4288 × 1206），再縮放到視窗。"
                                 "21:9、32:9 與 48:9 會在兩側顯示更多場景；除非開啟「介面適配寬螢幕」，否則介面會留在左側的 16:9 區域內。",
     [UI_MENU_HUD_CENTER] = "介面適配寬螢幕",

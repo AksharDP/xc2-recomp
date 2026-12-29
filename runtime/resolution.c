@@ -342,8 +342,8 @@ static int xc2_res_init(void) {
     }
     R.ow = X.w, R.oh = X.h;
     // +0x80: the camera viewport the markers are placed with (patches-v301.txt), 1280x720 at 16:9; the camera takes its
-    // aspect ratio from it, so another shape keeps the height and widens or narrows
-    uint32_t ui_w = (uint32_t)((double)XC2_H * X.w / X.h + 0.5);
+    // aspect ratio from it, so another shape keeps the height and widens or narrows (xc2_frame.h xc2_frame_ui_width)
+    uint32_t ui_w = xc2_frame_ui_width(X.w, X.h);
     uint32_t v[6] = {X.w, X.h, (uint32_t)(XC2_PIXEL_HEAP + grow), (uint32_t)(XC2_GFX_BLOCK + grow), ui_w, XC2_H};
     memcpy(page + 0x70, v, sizeof v);
     float pivot = (float)XC2_H / X.h;   // +0x88: rotated interface panes' pivot back in interface units
