@@ -58,11 +58,11 @@ static void decide(void) {
     R.oh = BASE_H;
     const char *o = cfg_value("XC2_OUTPUT_RES");
     unsigned w, h;
-    if (parse(o, &w, &h)) {
+    if (xc2_frame_size(o, &w, &h)) {
         R.ow = w & ~1u;
         R.oh = h & ~1u;
     } else {
-        rt_log("resolution: XC2_OUTPUT_RES=%s is not <width>x<height> in 640x360..7680x4320; 1920x1080", o);
+        rt_log("resolution: XC2_OUTPUT_RES=%s is not <width>x<height> in 426x240..7680x4320; 1920x1080", o);
     }
     const char *s = cfg_value("XC2_RENDER_SCALE");
     int pct = s ? atoi(s) : 0;
@@ -122,7 +122,8 @@ static int xc2_decide(void) {
     if (X.decided < 0) return 0;
     const char *o = cfg_value("XC2_OUTPUT_RES");
     unsigned w = XC2_W, h = XC2_H;
-    if (!parse(o, &w, &h)) rt_log("resolution: XC2_OUTPUT_RES=%s is not <width>x<height> in 640x360..7680x4320; %ux%u", o, XC2_W, XC2_H);
+    if (!xc2_frame_size(o, &w, &h))
+        rt_log("resolution: invalid XC2_OUTPUT_RES=%s (expected 426x240..7680x4320), using %ux%u", o, XC2_W, XC2_H);
     double area = (double)w * h / (XC2_W * XC2_H), most = 1 + XC2_EXTRA_MAX_MIB / XC2_MIB_PER_AREA;
     if (area > most) {
         // The smaller size keeps the requested shape exactly, a whole multiple of the reduced ratio with even sides:
