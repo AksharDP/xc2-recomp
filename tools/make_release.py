@@ -82,6 +82,8 @@ PINS = {
                    '049b9dd711e3fb3f8d84feb998dfec54a75e17cf539c4a80ff4d058d839771cf'),
     'ninja': ('https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-win.zip',
               '07fc8261b42b20e71d1720b39068c2e14ffcee6396b76fb7a795fb460b78dc65'),
+    'ninja-license': ('https://raw.githubusercontent.com/ninja-build/ninja/v1.13.2/COPYING',
+                      'eb7e9ab9690124c5c9f42bdc81383d886a3dede26345b6ed15bbad7caf81f7ea'),
     'opus': (MSYS2 + 'mingw-w64-ucrt-x86_64-opus-1.6.1-2-any.pkg.tar.zst',
              'bb114bcf26225f50f874497ebfd6b8224fff2a20bda3f8ee45cd07ce5f02657b'),
     'libvpx': (MSYS2 + 'mingw-w64-ucrt-x86_64-libvpx-1.17.0-1-any.pkg.tar.zst',
@@ -401,6 +403,7 @@ def collect_licenses(out):
         (unpack('zstd') / 'ucrt64' / 'share' / 'licenses' / 'zstd' / 'LICENSE', 'zstd-LICENSE.txt'),
         (ROOT / 'runtime' / 'shaders' / 'ffx' / 'LICENSE.txt', 'FidelityFX-FSR-LICENSE.txt'),
         (ffx_sdk.ensure(glslang()) / 'LICENSE.txt', 'FidelityFX-SDK-1.1.4-LICENSE.txt'),
+        (fetch('ninja-license'), 'ninja-COPYING.txt'),
         (mng_license(), 'MacNativeGames-LICENSE.txt'),
     ]
     for src, name in pairs:
@@ -465,9 +468,19 @@ def build_sources(out):
     copy_tree(ROOT / 'installer', out / 'installer', lambda r: '__pycache__' in r or r.startswith('launcher/'))
     shutil.copy2(ROOT / 'xc2.ini.example', out / 'xc2.ini.example')
     shutil.copy2(ROOT / 'recomplauncher.json', out / 'recomplauncher.json')   # RecompLauncher reads it from the zip's top and the AppImage's root
+    shutil.copy2(ROOT / 'LICENSE', out / 'LICENSE')
     shutil.copy2(ROOT / 'THIRD_PARTY_NOTICES.md', out / 'THIRD_PARTY_NOTICES.md')
-    (out / 'licenses').mkdir(exist_ok=True)
-    shutil.copy2(ROOT / 'runtime' / 'fma-LICENSE.txt', out / 'licenses' / 'musl-fma-LICENSE.txt')   # runtime/fma.c
+    lic = out / 'licenses'
+    lic.mkdir(exist_ok=True)
+    for src, name in (
+        (ROOT / 'runtime' / 'fma-LICENSE.txt', 'musl-fma-LICENSE.txt'),   # runtime/fma.c
+        (ROOT / 'runtime' / 'ui' / 'fonts' / 'LICENSE-Roboto.txt', 'Roboto-LICENSE.txt'),   # Apache-2.0
+        (ROOT / 'runtime' / 'third_party' / 'imgui' / 'LICENSE.txt', 'imgui-LICENSE.txt'),
+        (ROOT / 'tools' / 'vendor' / 'ryujinx' / 'LICENSE.txt', 'ryujinx-LICENSE.txt'),
+        (ROOT / 'tools' / 'vendor' / 'ryujinx' / 'src' / 'Spv.Generator' / 'LICENSE', 'spv-generator-LICENSE.txt'),
+        (ROOT / 'tools' / 'data' / 'kenney-input-prompts' / 'License.txt', 'kenney-input-prompts-License.txt'),
+    ):
+        shutil.copy2(src, lic / name)
     (out / 'VERSION').write_text(version() + '\n', encoding='utf-8')
 
 

@@ -83,6 +83,8 @@ PINS = {
                      'ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0'),
     'appimage-runtime': ('https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64',
                          '2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d'),
+    'appimage-runtime-license': ('https://raw.githubusercontent.com/AppImage/type2-runtime/20251108/LICENSE',
+                                 'aa154fc9070614bbe7921f89db11efd1dba7a1f3a41685958110e2230f9c0ca1'),
 }
 mr.PINS.update(PINS)   # one cache (toolchain/release-dl) and one fetch for both releases
 
@@ -407,6 +409,8 @@ def collect_licenses(out, sysroot):
         (out / 'python' / 'lib' / f'python{sys_version(out)}' / 'LICENSE.txt', 'python-LICENSE.txt'),
         (ROOT / 'runtime' / 'shaders' / 'ffx' / 'LICENSE.txt', 'FidelityFX-FSR-LICENSE.txt'),
         (mr.ffx_sdk.ensure() / 'LICENSE.txt', 'FidelityFX-SDK-1.1.4-LICENSE.txt'),
+        (mr.fetch('ninja-license'), 'ninja-COPYING.txt'),
+        (mr.fetch('appimage-runtime-license'), 'appimage-runtime-LICENSE.txt'),
         (mr.mng_license(), 'MacNativeGames-LICENSE.txt'),
     ]
     for src, name in pairs:
@@ -439,7 +443,7 @@ exec "$HERE/python/bin/python3" -m installer.gui "$@"
 DESKTOP = '''[Desktop Entry]
 Type=Application
 Name=XC2 Recomp Setup
-Comment=Builds Tears of the Kingdom for this PC from your own game files
+Comment=Builds Xenoblade Chronicles 2 for this PC from your own game files
 Exec=AppRun
 Icon=xc2-setup
 Categories=Game;
