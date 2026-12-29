@@ -27,6 +27,14 @@ static inline unsigned xc2_frame_gcd(unsigned a, unsigned b) {
     return a;
 }
 
+// The interface width at the game's own height of 720, which follows the frame's shape: 1280 at 16:9. A frame less than
+// one row taller than 16:9 (426x240) counts as 16:9: the game's full-screen fades take this width, and its exact
+// value, 1278, left the frame's last column uncovered.
+static inline unsigned xc2_frame_ui_width(unsigned w, unsigned h) {
+    if (16 * h > 9 * w && 16 * h - 9 * w < 16) return 1280;
+    return (unsigned)(720.0 * w / h + 0.5);
+}
+
 // Start with a valid, even output size. Keep the exact aspect ratio, both sides even and
 // the dimensions within the same limits as output_res. The heap ceiling can limit the gain.
 static inline void xc2_supersample(unsigned *width, unsigned *height, unsigned percent, unsigned max_pixels) {

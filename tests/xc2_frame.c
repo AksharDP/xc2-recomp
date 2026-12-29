@@ -31,8 +31,18 @@ static void check_output_sizes(void) {
     }
 }
 
+static void check_ui_widths(void) {
+    // Within a row of 16:9 the interface keeps its full 1280; other shapes follow the frame.
+    const unsigned sizes[][3] = {{426, 240, 1280}, {568, 320, 1280}, {852, 480, 1280}, {512, 288, 1280}, {854, 480, 1281},
+                                 {1280, 720, 1280}, {3040, 1710, 1280}, {1280, 800, 1152}, {640, 480, 960},
+                                 {2560, 1080, 1707}, {3840, 1080, 2560}};
+    for (unsigned i = 0; i < sizeof sizes / sizeof *sizes; i++)
+        assert(xc2_frame_ui_width(sizes[i][0], sizes[i][1]) == sizes[i][2]);
+}
+
 int main(void) {
     check_output_sizes();
+    check_ui_widths();
     check(426, 240, 200, 852, 480);
     check(640, 360, 150, 960, 540);
     check(1280, 720, 125, 1600, 900);
