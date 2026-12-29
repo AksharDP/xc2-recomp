@@ -8,10 +8,10 @@ The SDK builds its shader "permutation" headers with FidelityFX_SC.exe (a Window
 also writes each shader's resource bindings). This does the same with glslangValidator and a small SPIR-V reader,
 for the permutations used here only: wave32, depth not inverted, low-resolution motion vectors without jitter; SDR luma
 (optical flow); SDR input, as FSR runs on XC2's tone-mapped picture, the reference (not LUT) Lanczos and Savage Wind's
-Catmull-Rom history reprojection, in 32-bit and 16-bit floats (FSR 3 upscaler; its accumulate pass twice, without and
-with sharpening, FFX_FSR3UPSCALER_PASS_ACCUMULATE / _SHARPEN). The backend (ffx_vk.cpp) takes each blob with its bindings
-by name, as FidelityFX_SC writes them. tools/ffx_sdk.py runs this on the SDK it fetched (build): ffx_shaders_vk.h has
-frame interpolation and optical flow, ffx_fsr3upscaler_vk.h the FSR 3 upscaler.
+Catmull-Rom history reprojection, in 32-bit and 16-bit floats (FSR 3 upscaler, but see FU_FLOAT32; its accumulate
+pass twice, without and with sharpening, FFX_FSR3UPSCALER_PASS_ACCUMULATE / _SHARPEN). The backend (ffx_vk.cpp) takes
+each blob with its bindings by name, as FidelityFX_SC writes them. tools/ffx_sdk.py runs this on the SDK it fetched
+(build): ffx_shaders_vk.h has frame interpolation and optical flow, ffx_fsr3upscaler_vk.h the FSR 3 upscaler.
 """
 import os
 import shutil
@@ -43,6 +43,11 @@ FU_PASSES = [  # FfxFsr3UpscalerPass order: (shader, sharpening); None: no shade
     ('prepare_inputs_pass', 0), ('luma_pyramid_pass', 0), ('shading_change_pyramid_pass', 0), ('shading_change_pass', 0),
     ('prepare_reactivity_pass', 0), ('luma_instability_pass', 0), ('accumulate_pass', 0), ('accumulate_pass', 1),
     ('rcas_pass', 0), ('debug_view_pass', 0), ('autogen_reactive_pass', 0), None]
+# These always take 32-bit floats, as in the SDK (ffx_fsr3upscaler_shaderblobs.cpp ignores is16bit for them): with
+# FFX_HALF they run SPD's 16-bit downsampler, for which their headers have only stubs (SpdLoadSourceImageH returns 0,
+# SpdStoreH stores nothing). With the pyramids empty the upscaler sees no change of brightness and
+# keeps the history of what moves without motion vectors: the pages in Adenine's awakening broke into speckles.
+FU_FLOAT32 = {'luma_pyramid_pass', 'shading_change_pyramid_pass'}
 FU_DEFS = ['-DFFX_FSR3UPSCALER_OPTION_UPSAMPLE_SAMPLERS_USE_DATA_HALF=0',
            '-DFFX_FSR3UPSCALER_OPTION_ACCUMULATE_SAMPLERS_USE_DATA_HALF=0',
            '-DFFX_FSR3UPSCALER_OPTION_REPROJECT_SAMPLERS_USE_DATA_HALF=1',
@@ -175,7 +180,8 @@ def write_header(sdk, effects, out, glslang):
             src = os.path.join(shaders, 'fsr3upscaler', 'ffx_fsr3upscaler_%s.glsl' % p)
             jobs.append(('fu%d_%s_%d' % (half, p, sharpen),
                          (glslang, src, [gpu, os.path.join(gpu, 'fsr3upscaler')],
-                          FU_DEFS + ['-DFFX_FSR3UPSCALER_OPTION_APPLY_SHARPENING=%d' % sharpen], half)))
+                          FU_DEFS + ['-DFFX_FSR3UPSCALER_OPTION_APPLY_SHARPENING=%d' % sharpen],
+                          half if p not in FU_FLOAT32 else 0)))
     with ThreadPoolExecutor() as pool:
         spvs = list(pool.map(lambda j: compile_glsl(*j[1]), jobs))
     blobs = [(name, spv, reflect(spv)) for (name, _), spv in zip(jobs, spvs)]  # (c name, spv, reflection)
