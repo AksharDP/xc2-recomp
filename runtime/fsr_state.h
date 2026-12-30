@@ -14,7 +14,8 @@ int vk_fsr3_state(void);
 int vk_scene_aa_off(void);
 // What the menu offers: 1 once FSR, FSR 4 (as a choice) and frame generation have each been loaded here, by a check that
 // the first question starts (it can take a few seconds) or by running, and have not failed since.
-int vk_fsr3_ready(void);                     // -1 while the check runs
+enum { VK_FSR_REQUEST = -2 };              // wait for explicit consent before checking optional libraries
+int vk_fsr3_ready(int requested);                     // -1 while the check runs
 int vk_fsr3_version4(void);
 int vk_fg_ready(void);
 int vk_fsr3_shown(char *buf, size_t size);   // 1 and the version when FSR upscaled within the last second (the overlay)
