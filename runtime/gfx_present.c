@@ -299,9 +299,9 @@ static VkPresentModeKHR pick_present_mode(VkPhysicalDevice pd) {
 }
 
 // Selection is speculative until either the native or frame-generation swapchain succeeds.
-static void record_present_mode(VkResult result, VkPresentModeKHR got, VkSwapchainKHR old) {
+static void record_present_mode(VkResult result, VkPresentModeKHR got) {
     if (result != VK_SUCCESS) {
-        if (!old) __atomic_store_n(&g_present_got, "", __ATOMIC_RELEASE);
+        __atomic_store_n(&g_present_got, "", __ATOMIC_RELEASE);
         return;
     }
     const char *name = got == VK_PRESENT_MODE_MAILBOX_KHR ? "mailbox"
@@ -382,9 +382,27 @@ static int own_wanted(VkCtx *c, const VkSurfaceCapabilitiesKHR *caps) {
     return room && vk_fg_own_wanted(c);
 }
 
+static void release_swapchain_images(VkDevice device) {
+    for (uint32_t i = 0; i < g_sc_n; i++) {
+        vkDestroySemaphore(device, g_render_done[i], NULL);
+        if (g_sc_view[i]) vkDestroyImageView(device, g_sc_view[i], NULL);
+        g_sc_view[i] = VK_NULL_HANDLE;
+    }
+    g_sc_n = 0;
+}
+
+// vkCreateSwapchainKHR retires oldSwapchain even on failure. The device is idle
+// and flip_locked has presented all acquired images. A retry must start fresh.
+// Frame generation manages its own handle and passes no retired Vulkan handle.
+static void finish_swapchain_replacement(VkDevice device, VkSwapchainKHR retired, VkResult result, VkPresentModeKHR mode) {
+    release_swapchain_images(device);
+    if (retired) vkDestroySwapchainKHR(device, retired, NULL);
+    if (result != VK_SUCCESS) g_sc = VK_NULL_HANDLE;
+    record_present_mode(result, mode);
+}
+
 // Returns 1 with a usable swapchain, 0 when the window has no area (minimised). Called with g_pl held.
-static int create_swapchain(void) {
-    flip_locked();   // the acquired images go out before their swapchain is replaced
+static int build_swapchain(void) {
     VkCtx *c = vk_ctx();
     VkSurfaceCapabilitiesKHR caps;
     if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(c->phys, g_surface, &caps) != VK_SUCCESS) return 0;
@@ -446,23 +464,14 @@ static int create_swapchain(void) {
         }
     }
     if (!fg) r = vkCreateSwapchainKHR(c->device, &ci, NULL, &g_sc);
-    record_present_mode(r, ci.presentMode, old);
+    finish_swapchain_replacement(c->device, fg ? VK_NULL_HANDLE : old, r, ci.presentMode);
     if (r != VK_SUCCESS) {
         rt_log("gfx: vkCreateSwapchainKHR failed (%d)", (int)r);
-        g_sc = old;
         vk_queue_unlock();
         return 0;
     }
-    uint32_t old_n = g_sc_n;
-    for (uint32_t i = 0; i < old_n; i++) {
-        vkDestroySemaphore(c->device, g_render_done[i], NULL);
-        if (g_sc_view[i]) vkDestroyImageView(c->device, g_sc_view[i], NULL);
-        g_sc_view[i] = VK_NULL_HANDLE;
-    }
-    if (!fg && old) vkDestroySwapchainKHR(c->device, old, NULL);
     g_sc_fmt = sf.format;
     g_sc_ext = ext;
-    g_sc_n = 0;
     vk_fg_images(c->device, g_sc, &g_sc_n, NULL);   // count only: the library does not write the count back with an array
     if (g_sc_n > MAX_IMAGES) g_sc_n = MAX_IMAGES;
     if (g_sc_n) vk_fg_images(c->device, g_sc, &g_sc_n, g_sc_img);
@@ -479,8 +488,21 @@ static int create_swapchain(void) {
     free_capture();
     free_shot();   // the device has been idle since vkDeviceWaitIdle above
     vk_queue_unlock();
-    plat_xchg32(&g_dirty, 0);
     return 1;
+}
+
+static int refresh_swapchain(int (*build)(void)) {
+    // Consume the request before sampling the surface. The window thread can
+    // post another resize while we wait for the device, even with g_pl held.
+    plat_xchg32(&g_dirty, 0);
+    if (build()) return 1;
+    gfx_window_mark_dirty();
+    return 0;
+}
+
+static int create_swapchain(void) {
+    flip_locked();   // the acquired images go out before their swapchain is replaced
+    return refresh_swapchain(build_swapchain);
 }
 
 static void sync_barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, VkImageLayout to, VkPipelineStageFlags2 s0,
@@ -1154,18 +1176,14 @@ void gfx_window_release_vk(void) {
             vkDestroySemaphore(c->device, g_acquire[i], NULL);
             vkDestroyFence(c->device, g_fence[i], NULL);
         }
-        for (uint32_t i = 0; i < g_sc_n; i++) {
-            vkDestroySemaphore(c->device, g_render_done[i], NULL);
-            if (g_sc_view[i]) vkDestroyImageView(c->device, g_sc_view[i], NULL);
-            g_sc_view[i] = VK_NULL_HANDLE;
-        }
+        release_swapchain_images(c->device);
         if (g_pool) vkDestroyCommandPool(c->device, g_pool, NULL);
         int fg_live = vk_fg_active();
         vk_fg_release(c);   // destroys the frame generation swapchain with its contexts
         if (g_sc && !fg_live) vkDestroySwapchainKHR(c->device, g_sc, NULL);
         if (g_surface) vkDestroySurfaceKHR(c->instance, g_surface, NULL);
         __atomic_store_n(&g_present_got, "", __ATOMIC_RELEASE);
-        g_sc = VK_NULL_HANDLE; g_surface = VK_NULL_HANDLE; g_pool = VK_NULL_HANDLE; g_sc_n = 0;
+        g_sc = VK_NULL_HANDLE; g_surface = VK_NULL_HANDLE; g_pool = VK_NULL_HANDLE;
         g_started = 0;     // the window and its thread stay; the next gfx_window_start makes a new surface
     }
     plat_rmutex_unlock(&g_pl);

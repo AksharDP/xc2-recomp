@@ -460,12 +460,13 @@ static void row_window_size(void) {
     opt_choice_list("XC2_WINDOW_SIZE", UI_MENU_WINDOW_SIZE, pv, pn, n, UI_MENU_WINDOW_SIZE_DESC);
 }
 
-// The game resolution (resolution.c): 16:9 sizes from the game's own 1280x720 up, then common 21:9, 32:9 and 48:9
+// The game resolution (resolution.c): widescreen sizes from 240p up, then common 21:9, 32:9 and 48:9
 // monitor sizes (the scene widens; the interface keeps a 16:9 area at the left unless the next row, XC2_HUD_CENTER,
 // fits it to the frame: resolution.c wide_hud); another value set in xc2.ini shows as it is.
 static void row_output_res(void) {
     // 1280x720: XC2's own, also the Steam Deck's (letterboxed in its 1280x800 screen, XC2_PICTURE_FIT)
-    static const char *const vals[] = {"1280x720",  "1600x900",  "1920x1080", "2560x1440", "3200x1800", "3840x2160",
+    static const char *const vals[] = {"426x240", "512x288", "640x360", "768x432", "854x480", "960x540", "1024x576", "1152x648",
+                                       "1280x720",  "1600x900",  "1920x1080", "2560x1440", "3200x1800", "3840x2160",
                                        "2560x1080", "3440x1440", "3840x1600", "3840x1080", "5120x1440",
                                        "3840x720",  "5120x960",  "5760x1080", "7680x1440"};
     enum { N = sizeof vals / sizeof *vals };
