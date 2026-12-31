@@ -36,8 +36,10 @@ PATH:
 
 ## Build
 
-From the repository root, in PowerShell. Every step that depends on the game version takes it as `<ver>`: `v143` for
-1.4.3 or `v121` for 1.2.1. The tools default to `v121` when `--version` is left out. Saves load on either version.
+From the repository root, in PowerShell. Every step that depends on the game version takes it as `<ver>`: `v301` for
+the American and European 3.0.1, `v301jp` or `v300jp` for the Japanese 3.0.1 or 3.0.0 (both take
+`recomp\patches-v301.txt` in step 5). `tools\build_game.py` defaults to `v301`; `tools\prepare_shaders.py` and
+`tools\package_build.py` still default to `v121`, so pass them `--version <ver>`.
 
 1. Python environments (once). `.venv` runs the lifter and the build; `.venv-py314` runs the extraction scripts, which
    need the stdlib `compression.zstd` of Python 3.14:
@@ -60,6 +62,8 @@ From the repository root, in PowerShell. Every step that depends on the game ver
    .venv-py314\Scripts\python tools\extract.py
    ```
 
+   With another `dir` under `[work]` in `config.local.toml` the folders go to `<dir>\extracted`, and the steps below have
+   to be given those paths. `--out` names a folder for one run.
    `tools\extract.py GAME.nup [UPDATE.nup]` takes the packages from the command line instead. Encrypted containers
    (NSP, XCI) are not supported. The release comes from the base game's title id (`tools/xc2_titles.py`) and its hashes
    from `tools/data/expected-xc2-*.json`. Japan's 3.0.0 and 3.0.1 mains have

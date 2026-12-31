@@ -1091,10 +1091,32 @@ class NupTest(unittest.TestCase):
             before = image.stat().st_mtime_ns
             extract.extract_packages([self.path], out)   # again: what verifies stays
             self.assertEqual(image.stat().st_mtime_ns, before)
+            whole = image.read_bytes()
+            for damaged in (whole[:-1], bytes([whole[0] ^ 1]) + whole[1:]):   # index.json still matches
+                image.write_bytes(damaged)
+                with self.assertRaisesRegex(ValueError, 'does not match its index.json'):
+                    extract.extract_packages([self.path], out)
+                self.assertEqual(image.read_bytes(), damaged)
+            image.write_bytes(whole)
             (out / 'v301' / 'exefs' / 'main').write_bytes(b'mine')   # what does not is refused, not replaced
             with self.assertRaises(ValueError):
                 extract.extract_packages([self.path], out)
             self.assertEqual((out / 'v301' / 'exefs' / 'main').read_bytes(), b'mine')
+            # an update without main.npdm leaves nothing behind that would stop the corrected package
+            bad, retry = self.tmp / 'no-npdm.nup', self.tmp / 'retry'
+            make_nup(bad, [(XC2, 0, 0, {'exefs': base, 'romfs': BASE_ROMFS}),
+                           (XC2 + 0x800, 0x110000, 1, {'exefs': {k: v for k, v in update.items() if k != 'main.npdm'},
+                                                       'romfs': UPDATE_ROMFS})])
+            with self.assertRaisesRegex(ValueError, 'main.npdm'):
+                extract.extract_packages([bad], retry)
+            self.assertEqual(list((retry / 'v301').iterdir()), [])
+            self.assertEqual(extract.extract_packages([self.path], retry), retry / 'v301')
+            # a re-signed main.npdm is accepted
+            resigned = self.tmp / 'resigned.nup'
+            make_nup(resigned, [(XC2, 0, 0, {'exefs': base, 'romfs': BASE_ROMFS}),
+                                (XC2 + 0x800, 0x110000, 1, {'exefs': {**update, 'main.npdm': b'other'},
+                                                            'romfs': UPDATE_ROMFS})])
+            self.assertTrue(extract.extract_packages([resigned], self.tmp / 'resigned').is_dir())
             expected['3.0.1']['romfs']['files_sha256'] = '0' * 64
             with self.assertRaises(ValueError):
                 extract.extract_packages([self.path], self.tmp / 'other')
@@ -1104,6 +1126,25 @@ class NupTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 extract.extract_packages([base_only], self.tmp / 'none')
             self.assertFalse((self.tmp / 'none').exists())
+
+    def test_developer_extraction_uses_the_configured_folder(self):
+        import extract
+        config = self.tmp / 'config.local.toml'
+        work = (self.tmp / 'work').as_posix()
+        with mock.patch.object(extract, 'ROOT', self.tmp), mock.patch.object(extract, 'extract_packages') as run:
+            def called(*argv):
+                with mock.patch.object(sys, 'argv', ['extract.py', *map(str, argv)]):
+                    extract.main()
+                return run.call_args.args
+            self.assertEqual(called(self.path)[1], (self.tmp / 'build' / 'extracted').resolve())   # no config file
+            config.write_text(f"[input]\nbase = 'a.nup'\nupdates = ['b.nup']\n[work]\ndir = '{work}'\n", encoding='utf-8')
+            self.assertEqual(called(), ([Path('a.nup'), Path('b.nup')], (self.tmp / 'work' / 'extracted').resolve()))
+            self.assertEqual(called('--out', self.tmp / 'x')[1], (self.tmp / 'x').resolve())
+            config.write_text("[input]\nbase = 'a.nup'\n[work]\ndir = 'here'\n", encoding='utf-8')
+            self.assertEqual(called()[1], (self.tmp / 'here' / 'extracted').resolve())
+            config.write_text("[work]\ndir = 'here'\n", encoding='utf-8')
+            with self.assertRaises(SystemExit):
+                called()
 
     def test_reused_release_drops_old_packages_and_has_the_notices_license(self):
         # tools/make_release.py --from: what NOTICE and SOURCE_OFFER.md say holds for a folder made from an older one

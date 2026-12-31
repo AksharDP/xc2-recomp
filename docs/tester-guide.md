@@ -14,7 +14,7 @@ shared.
 
 1. Follow [building.md](building.md): the toolchain, then build steps 1-6 (Python environments, `config.local.toml`
    with your own paths, extraction, the shader translator, lifting and linking, shader preparation). The result is
-   `build\<ver>\xc2.exe`, with `<ver>` the game version you built (`v143` or `v121`).
+   `build\<ver>\xc2.exe`, with `<ver>` the game version you built (`v301`, `v301jp` or `v300jp`).
 2. Check the build without the game: `build\<ver>\xc2.exe --selftest` must print a pass.
 3. To run the build on another of your machines, package a portable folder ([building.md](building.md), "Portable
    folder"). The folder holds game code: for your own machines only.

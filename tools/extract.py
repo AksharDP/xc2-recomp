@@ -1,9 +1,10 @@
 """Extract an unencrypted .nup package for a developer build and verify ExeFS and RomFS outputs against
 tools/data/expected-xc2-*.json.
 
-    python tools/extract.py [GAME.nup [UPDATE.nup]] [--out build/extracted]
+    python tools/extract.py [GAME.nup [UPDATE.nup]] [--out DIR]
 
-Without a package it takes input.base and input.updates of config.local.toml. It writes <out>/v0/exefs (the base game,
+Without a package it takes input.base and input.updates of config.local.toml, and without --out it writes to extracted/
+in that file's work.dir (build/extracted when it names none). It writes <out>/v0/exefs (the base game,
 v0jp for the Japanese release) and <out>/<ver>/exefs and romfs (the newest update, its files laid over the base game's),
 the folders the lifter and tools/build_game.py read. An output already there that verifies is kept; one that does not
 is refused, not replaced. The installer (installer/steps.py) uses the checks here and extracts by itself.
@@ -129,14 +130,23 @@ def merge_need(romfs_size):
     return romfs_size + MERGE_SLACK
 
 
-def configured_packages():
-    """input.base and input.updates of config.local.toml."""
+def local_config():
+    """config.local.toml, or {} when there is none."""
     path = ROOT / 'config.local.toml'
-    if not path.is_file():
-        raise ValueError('name the .nup package, or copy config.example.toml to config.local.toml and set input.base')
-    config = tomllib.loads(path.read_text(encoding='utf-8')).get('input', {})
-    require(config.get('base'), 'config.local.toml has no input.base')
-    return [Path(p) for p in (config['base'], *config.get('updates', []))]
+    return tomllib.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
+
+
+def configured_packages(config):
+    """input.base and input.updates of config.local.toml."""
+    found = config.get('input', {})
+    require(found.get('base'),
+            'name the .nup package, or copy config.example.toml to config.local.toml and set input.base')
+    return [Path(p) for p in (found['base'], *found.get('updates', []))]
+
+
+def configured_output(config):
+    """The extracted folder in work.dir of config.local.toml (default build; a relative one is below the repository)."""
+    return ROOT / config.get('work', {}).get('dir', 'build') / 'extracted'
 
 
 def place_exefs(nup, package, target, check):
@@ -149,7 +159,10 @@ def place_exefs(nup, package, target, check):
         xc2_nup.write_tree(nup, package.exefs, part)
         check(part)
         if target.exists():
-            check(target)
+            try:
+                check(target)
+            except ValueError as e:
+                raise ValueError(f'{shown(target)} is there and does not match ({e}); move it away first') from None
             say(f'  {shown(target)}: already extracted, matches')
         else:
             part.rename(target)
@@ -193,6 +206,8 @@ def extract_packages(paths, out):
     def check_update(exefs):
         problems = exefs_problems(exefs, expected)
         require(not problems, f'the update differs from {expected["display_version"]}: {", ".join(problems)}')
+        # its hash may differ (report_npdm), but the game reads the file at start
+        require((exefs / 'main.npdm').is_file(), 'the update has no main.npdm')
 
     folder = out / version_dir(expected, region)
     folder.mkdir(parents=True, exist_ok=True)
@@ -201,6 +216,10 @@ def extract_packages(paths, out):
     romfs = folder / 'romfs'
     if romfs.exists():
         require(romfs_verified(romfs, expected), f'{shown(romfs)} is there and does not match; move it away first')
+        # romfs_verified reads index.json only: check the image against the size and SHA-256 recorded there
+        report, image = json.loads((romfs / 'index.json').read_text()), romfs / 'romfs.bin'
+        require(image.stat().st_size == report['romfs_size'] and sha256(image) == report['romfs_sha256'],
+                f'{shown(image)} does not match its index.json; move {shown(romfs)} away first')
         say(f'  {shown(romfs)}: already extracted, matches')
     else:
         report = xc2_nup.write_romfs(sources, romfs)   # checks every file against its SHA-256
@@ -212,10 +231,11 @@ def main():
     ap = argparse.ArgumentParser(description='Extract an unencrypted .nup package for a developer build.')
     ap.add_argument('nup', type=Path, nargs='*', help='the .nup with the base game, then the one with the update if '
                                                       'it is separate (default: config.local.toml)')
-    ap.add_argument('--out', type=Path, default=ROOT / 'build' / 'extracted')
+    ap.add_argument('--out', type=Path, help='default: extracted/ in work.dir of config.local.toml, else build/extracted')
     a = ap.parse_args()
     try:
-        extract_packages(a.nup or configured_packages(), a.out.resolve())
+        config = local_config()
+        extract_packages(a.nup or configured_packages(config), (a.out or configured_output(config)).resolve())
     except (ValueError, OSError) as e:   # NupError is a ValueError
         sys.exit(f'extract: {e}')
 
