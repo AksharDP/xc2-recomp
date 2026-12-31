@@ -85,6 +85,9 @@ PINS = {
                          '2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d'),
     'appimage-runtime-license': ('https://raw.githubusercontent.com/AppImage/type2-runtime/20251108/LICENSE',
                                  'aa154fc9070614bbe7921f89db11efd1dba7a1f3a41685958110e2230f9c0ca1'),
+    # that licence only links to libfuse's: the text of the release the runtime's scripts/common/install-dependencies.sh builds
+    'libfuse-license': ('https://raw.githubusercontent.com/libfuse/libfuse/fuse-3.15.0/LGPL2.txt',
+                        'dc626520dcd53a22f727af3ee42c770e56c97a64fe3adb063799d8ab032fe551'),
 }
 mr.PINS.update(PINS)   # one cache (toolchain/release-dl) and one fetch for both releases
 
@@ -411,6 +414,7 @@ def collect_licenses(out, sysroot):
         (mr.ffx_sdk.ensure() / 'LICENSE.txt', 'FidelityFX-SDK-1.1.4-LICENSE.txt'),
         (mr.fetch('ninja-license'), 'ninja-COPYING.txt'),
         (mr.fetch('appimage-runtime-license'), 'appimage-runtime-LICENSE.txt'),
+        (mr.fetch('libfuse-license'), 'libfuse-LGPL2.txt'),
         (mr.mng_license(), 'MacNativeGames-LICENSE.txt'),
     ]
     for src, name in pairs:

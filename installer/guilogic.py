@@ -151,8 +151,7 @@ def available_sources(saved):
     for field in ('base', 'update'):
         saved[field] = saved.get(field, '').strip()
     saved['dlc'] = []
-    if any(saved[k] and not Path(saved[k]).is_file() for k in ('base', 'update')) or (
-            saved['base'] and not is_nup(saved['base'])):
+    if any(saved[k] and not (Path(saved[k]).is_file() and is_nup(saved[k])) for k in ('base', 'update')):
         saved['base'] = saved['update'] = ''
     return saved
 

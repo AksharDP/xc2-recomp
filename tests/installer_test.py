@@ -3,6 +3,7 @@ with a newer release, xc2.ini and the event stream. No game files, no tools; std
 
 Run: python tests/installer_test.py
 """
+import hashlib
 import io
 import json
 import os
@@ -1065,6 +1066,67 @@ class NupTest(unittest.TestCase):
         with self.assertRaises(self.nup.NupError):
             self.nup.write_romfs(sources, out)
         self.assertEqual(list(out.parent.iterdir()), [])
+
+    def test_developer_extraction(self):
+        # tools/extract.py: the folders docs/building.md names, from the .nup alone
+        import extract
+        sha = lambda data: hashlib.sha256(data).hexdigest()
+        modules = {'sdk': b'sdk', 'subsdk0': b'subsdk0', 'rtld': b'rtld', 'main.npdm': b'npdm'}
+        base, update = ({'main': main, **modules} for main in (b'base main', b'update main'))
+        make_nup(self.path, [(XC2, 0, 0, {'exefs': base, 'romfs': BASE_ROMFS}),
+                             (XC2 + 0x800, 0x110000, 1, {'exefs': update, 'romfs': UPDATE_ROMFS})])
+        digest = self.nup.romfs_digest(self.nup.layered_romfs([self.nup.Nup(self.path)]))
+        expected = {
+            '1.0.0': dict(version=0, display_version='1.0.0', exefs_sha256={k: sha(v) for k, v in base.items()}, romfs={}),
+            '3.0.1': dict(version=0x110000, display_version='3.0.1', exefs_sha256={k: sha(v) for k, v in update.items()},
+                          romfs={'size': 1, 'sha256': 'x', 'files_sha256': digest})}
+        out = self.tmp / 'extracted'
+        quiet = mock.patch.object(extract, 'say')
+        with mock.patch.object(extract, 'load_expected', return_value=expected), quiet:
+            self.assertEqual(extract.extract_packages([self.path], out), out / 'v301')
+            self.assertEqual((out / 'v0' / 'exefs' / 'main').read_bytes(), b'base main')
+            self.assertEqual((out / 'v301' / 'exefs' / 'main').read_bytes(), b'update main')
+            self.assertTrue(extract.romfs_verified(out / 'v301' / 'romfs', expected['3.0.1']))
+            image = out / 'v301' / 'romfs' / 'romfs.bin'
+            before = image.stat().st_mtime_ns
+            extract.extract_packages([self.path], out)   # again: what verifies stays
+            self.assertEqual(image.stat().st_mtime_ns, before)
+            (out / 'v301' / 'exefs' / 'main').write_bytes(b'mine')   # what does not is refused, not replaced
+            with self.assertRaises(ValueError):
+                extract.extract_packages([self.path], out)
+            self.assertEqual((out / 'v301' / 'exefs' / 'main').read_bytes(), b'mine')
+            expected['3.0.1']['romfs']['files_sha256'] = '0' * 64
+            with self.assertRaises(ValueError):
+                extract.extract_packages([self.path], self.tmp / 'other')
+            self.assertFalse((self.tmp / 'other' / 'v301').exists())
+            base_only = self.tmp / 'base.nup'
+            make_nup(base_only, [(XC2, 0, 0, {'exefs': base, 'romfs': BASE_ROMFS})])
+            with self.assertRaises(ValueError):
+                extract.extract_packages([base_only], self.tmp / 'none')
+            self.assertFalse((self.tmp / 'none').exists())
+
+    def test_reused_release_drops_old_packages_and_has_the_notices_license(self):
+        # tools/make_release.py --from: what NOTICE and SOURCE_OFFER.md say holds for a folder made from an older one
+        import make_release
+        src, out = self.tmp / 'old', self.tmp / 'new'
+        site = 'python/Lib/site-packages/'
+        gone = [site + n for n in ('cryptography/x.pyd', 'cryptography-50.0.2.dist-info/METADATA', 'cffi/api.py',
+                                   'cffi-2.1.1.dist-info/METADATA', '_cffi_backend.cp314-win_amd64.pyd',
+                                   'pycparser/c_ast.py', 'pycparser-3.11.dist-info/METADATA')]
+        kept = [site + n for n in ('numpy/__init__.py', 'numpy/f2py/cffi/keep.py', 'lz4/block.py')] + [
+            'python/python.exe', 'llvm/bin/clang.exe', 'licenses/python-LICENSE.txt', 'runtime/deps/include/a.h',
+            'bin/ninja.exe', 'bin/SDL3.dll', 'bin/libopus-0.dll', 'bin/xc2_xlate.exe', 'bin/xc2_xlate.id']
+        for name in gone + kept:
+            (src / name).parent.mkdir(parents=True, exist_ok=True)
+            (src / name).write_bytes(b'x')
+        ninja = self.tmp / 'COPYING'
+        ninja.write_bytes(b'ninja licence')
+        with mock.patch.object(make_release, 'fetch', return_value=ninja) as fetch:
+            make_release.take_prebuilt(out, src)
+        fetch.assert_called_once_with('ninja-license')
+        self.assertEqual((out / 'licenses' / 'ninja-COPYING.txt').read_bytes(), b'ninja licence')
+        self.assertEqual([n for n in gone if (out / n).exists()], [])
+        self.assertEqual([n for n in kept if not (out / n).exists()], [])
 
     def test_window_rejects_non_nup_and_asks_no_keys(self):
         from installer import guilogic

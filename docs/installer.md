@@ -48,8 +48,7 @@ Nintendo published XC2 under two titles (`tools/xc2_titles.py`):
 A European dump is the American title: the same base game, update and add-ons, checked against the same hashes. The
 Japanese release has its own packages and hashes. The check takes the release from the base game's title id, then wants the
 update and every add-on of that release (`check.region_mismatch`, `check.dlc_other_region`) and stops with
-`check.region_unsupported` while `tools/data` has no expected files for it; `tools/extract.py --region jp --record
-VERSION` writes them from a dump (docs/building.md). The updates a release builds are the ones its expected files
+`check.region_unsupported` while `tools/data` has no expected files for it. The updates a release builds are the ones its expected files
 name (`installer/layout.py` `Layout.versions`), so its numbering may differ from 3.0.1.
 
 Each release installs into its own folder, so both can sit side by side: `xc2-install.json` records the release

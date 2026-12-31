@@ -37,6 +37,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -389,14 +390,21 @@ def collect_licenses(out):
         shutil.copy2(out / 'llvm' / name, lic / 'llvm-mingw-LICENSE.txt')
 
 
+# What earlier releases' python/ holds in Lib/site-packages for decryption and this one leaves out (SOURCE_OFFER.md):
+# each package's folder and .dist-info, and cffi's extension module (_cffi_backend.*.pyd).
+DROPPED_PACKAGES = re.compile(r'Lib/site-packages/(?:(?:cryptography|cffi|pycparser)(?:-[^/]*)?/|_cffi_backend\.)', re.I)
+
+
 def take_prebuilt(out, src):
-    """python/, llvm/, runtime/deps/, bin/ and licenses/ copied from the unpacked release src. The translator is copied as
-    xc2_xlate, whatever name src gives it (xc2_xlate, xcx_xlate or totk_xlate)."""
+    """python/, llvm/, runtime/deps/, bin/ and licenses/ copied from the unpacked release src, without the Python packages
+    this release no longer has. The translator is copied as xc2_xlate, whatever name src gives it (xc2_xlate, xcx_xlate
+    or totk_xlate)."""
     for d in ('python', 'llvm', 'licenses'):
-        copy_tree(src / d, out / d, lambda r: '__pycache__' in r)
+        copy_tree(src / d, out / d, lambda r: '__pycache__' in r or d == 'python' and DROPPED_PACKAGES.match(r))
     copy_tree(src / 'runtime' / 'deps', out / 'runtime' / 'deps')
     (out / 'bin').mkdir(parents=True, exist_ok=True)
     (out / 'licenses' / 'hactool-LICENSE.txt').unlink(missing_ok=True)   # src ships hactool; this release does not
+    shutil.copy2(fetch('ninja-license'), out / 'licenses' / 'ninja-COPYING.txt')   # NOTICE names it; src may lack it
     for name in ('ninja.exe', 'SDL3.dll', 'libopus-0.dll'):
         shutil.copy2(src / 'bin' / name, out / 'bin' / name)
     stem = next((s for s in ('xc2_xlate', 'xcx_xlate') if (src / 'bin' / (s + '.exe')).is_file()), 'totk_xlate')

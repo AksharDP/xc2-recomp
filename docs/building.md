@@ -49,24 +49,20 @@ From the repository root, in PowerShell. Every step that depends on the game ver
    uv pip install --python .venv-py314/Scripts/python.exe -r tools/requirements-py314.txt
    ```
 
-2. Copy `config.example.toml` to `config.local.toml` and set the paths to your base game, the update and your console's
-   keys file. `config.local.toml` is ignored by git. The tools read the keys file themselves.
+2. Copy `config.example.toml` to `config.local.toml` and set `base` to your unencrypted `.nup` package, and `updates` to
+   a second `.nup` when the first does not hold the update. `config.local.toml` is ignored by git.
 
-3. Extract and verify. This writes `build\extracted\v0` (1.0.0) and `build\extracted\<ver>` for each update in
-   `updates`, identified by its hash; a hash mismatch stops the run:
+3. Extract and verify. This writes `build\extracted\v0` (1.0.0) and `build\extracted\<ver>` for the update in the
+   packages, identified by its hash (`v301`; `v0jp` with `v300jp` or `v301jp` for the Japanese release, so both releases
+   can sit side by side). A hash mismatch stops the run:
 
    ```powershell
    .venv-py314\Scripts\python tools\extract.py
    ```
 
-   The Japanese release (title 0100F3400332C000, `tools/xc2_titles.py`) takes `--region jp`: its expected files are
-   `tools/data/expected-xc2-jp-*.json` and its folders `v0jp`, `v300jp` and `v301jp`, so it sits beside the American
-   and European one. The repository holds the hashes of the base game and of both updates, so these extract like the
-   American and European release. `--region jp --record <update version>` writes such hashes from your files instead
-   of checking against them (base 1.0.0 and the update's ExeFS and merged RomFS; check them against a second dump
-   before committing). It refuses while either expected file exists, so recording a new Japanese update means removing
-   `expected-xc2-jp-1.0.0.json` first. The recorded base file has its own `_comment` and fields, so compare only its
-   `exefs_sha256` with the committed one (`git diff`), then restore the committed file (`git restore`). Japan's 3.0.0 and 3.0.1 mains have
+   `tools\extract.py GAME.nup [UPDATE.nup]` takes the packages from the command line instead. Encrypted containers
+   (NSP, XCI) are not supported. The release comes from the base game's title id (`tools/xc2_titles.py`) and its hashes
+   from `tools/data/expected-xc2-*.json`. Japan's 3.0.0 and 3.0.1 mains have
    the code and data of the American and European 3.0.1, so `v300jp` and `v301jp` take `recomp\patches-v301.txt` too
    (`PATCH_TABLES` in `tools/xc2_titles.py`; pass that file to `gen.py` below). An update without a table runs as the
    console does (30 fps, 1280x720).

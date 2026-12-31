@@ -248,6 +248,21 @@ class FormTest(unittest.TestCase):
         self.assertEqual(form.problems(), [])
         self.assertEqual(form.command('py.exe'), ['py.exe', '-m', 'installer', '--dest', str(out)])
 
+    def test_unsupported_saved_inputs_do_not_block_update(self):
+        # an install set up from NSP files before only .nup packages were supported
+        out = self._mkdir(self.dir / 'out')
+        statefile.save(out, statefile.empty('r0'))
+        nsp = self.dir / 'old-update.nsp'
+        nsp.write_bytes(b'PFS0')
+        nup = self.dir / 'base.nup'
+        nup.write_bytes(b'NUP\x01')
+        for base in ('', str(nup), str(nsp)):
+            with self.subTest(base=base):
+                restored = guilogic.available_sources(dict(dest=str(out), base=base, update=str(nsp)))
+                self.assertEqual((restored['base'], restored['update']), ('', ''))
+                self.assertEqual(Form(**restored).problems(), [])
+        self.assertEqual(guilogic.available_sources(dict(base='', update=str(nup)))['update'], str(nup))
+
     def test_installed_folder_still_checks_given_files(self):
         out = self.dir / 'out'
         statefile.save(self._mkdir(out), statefile.empty('r0'))
