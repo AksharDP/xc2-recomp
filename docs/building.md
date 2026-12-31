@@ -216,6 +216,31 @@ well: the shadow copies are chosen for the measured cost above, not for a missin
 The Deck's GPU (Van Gogh) has no native ASTC, so its textures go through the compute decoder (`runtime/vk_astc.c`,
 `XC2_ASTC`) as on desktop AMD GPUs without it; frame times measured there include it.
 
+### Optional FSR 4 on Linux
+
+Build [fsr4up-vk](https://github.com/auz466/fsr4up-vk) separately with CMake, Ninja, Python 3, a C++20 compiler
+and Vulkan headers. Pass your own FidelityFX SDK 2.4.0 upscaler DLL to its build script:
+
+```sh
+git clone https://github.com/auz466/fsr4up-vk
+cd fsr4up-vk
+tools/build/linux.sh /path/to/amd_fidelityfx_upscaler_vk.dll
+```
+
+Place `build/amd_fidelityfx_upscaler_vk.so` beside `xc2`. Only use a trusted build: the library runs in the
+game process. It embeds AMD shaders and network data; see the SDK licence and fsr4up-vk's third-party notices.
+XC2 neither downloads nor ships it.
+
+Run `FSR4UP_VERBOSE=1 ./xc2 --probe-fsr` and check the version on the two-frame result. A pass with 3.1.4
+means the built-in effect ran. The driver and GPU must support the selected network (see fsr4up-vk's
+requirements). Selection is automatic; to test Navi 2's INT8 network on RDNA 2, use `FSR4UP_INT8=navi2`.
+
+In F1 enable FSR and select version 4 when offered. For Native AA set the game resolution to the display
+resolution and 3D render scale to 100 %, then restart. Lower the scale for upscaling. Check the running version
+in the menu. Version 3 selects built-in FSR; `XC2_FSR_BUILTIN=1` bypasses the library altogether.
+An unavailable provider or failed context falls back to built-in FSR where supported. Restart to retry after
+a context failure. Frame generation still uses the built-in implementation on Linux.
+
 ## Checks
 
 Before a commit:

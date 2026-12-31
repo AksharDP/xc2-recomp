@@ -33,11 +33,12 @@
 //   everywhere else, and it needs the version structure chained into the create description.
 // - amd_fidelityfx_vk.dll, the FidelityFX SDK 1.1.4 library from earlier releases (and the name OptiScaler replaces).
 //   It knows neither the version structures nor the newer backend descriptor, so it gets the deprecated one.
-// - Without either (Linux has no such library): FSR 3.1.4 from the FidelityFX SDK's source, built into the game
+// - On Linux, amd_fidelityfx_upscaler_vk.so (fsr4up-vk) implements the 2.x upscaler API for FSR 4 only.
+// - Without a usable library: FSR 3.1.4 from the FidelityFX SDK's source, built into the game
 //   (vk_ffx.cpp). XC2_FSR_BUILTIN=1 takes it although a library is there (a test).
 //
 // XC2_FSR_VERSION (auto, 4, 3) pins a provider version through ffxOverrideVersion; auto takes what the API selects.
-// Only the 2.x loader has versions to choose from.
+// On Linux version 3 always uses the built-in effect.
 //
 // The depth and motion images and FSR's output are double buffered by frame: frame generation (vk_fg.c) reads them at
 // the present, which can run while the next frame is already on the GPU.
@@ -63,6 +64,9 @@
 #include "ffx_api/api/include/vk/ffx_api_vk.h"
 #include "ffx_api/upscalers/include/ffx_upscale.h"
 
+#ifdef __linux__
+#define FFX_NATIVE "amd_fidelityfx_upscaler_vk.so"
+#endif
 #define FFX_LOADER "amd_fidelityfx_loader_vk.dll"   // AMD FSR SDK 2.x: the loader, with the upscaler beside it
 #define FFX_LEGACY "amd_fidelityfx_vk.dll"          // FidelityFX SDK 1.1.4: FSR 3.1.4 in one library
 #define SCENE_FORMAT VK_FORMAT_B10G11R11_UFLOAT_PACK32
@@ -70,7 +74,7 @@
 #define FOV_DEFAULT 0.7853982f   // 45 degrees, what the dumped camera uses
 #define MAX_MISSES 8
 
-enum { API_NONE, API_LOADER, API_LEGACY, API_BUILTIN };
+enum { API_NONE, API_LOADER, API_LEGACY, API_BUILTIN, API_NATIVE };
 // Fixed at startup: a centered sample table must stay centered for the whole run.
 static int scene_aa_off;
 int vk_scene_aa_off(void) { return __atomic_load_n(&scene_aa_off, __ATOMIC_ACQUIRE); }
@@ -221,11 +225,13 @@ static int library_path(const char *dll, char *path, size_t size) {
     return 1;
 }
 
+#ifndef __linux__
 // The library next to the executable: plat_lib_open searches only the system folder for a bare name. *path receives the
 // file it found, for the log.
 static void *open_library(const char *dll, char *path, size_t size) {
     return library_path(dll, path, size) ? plat_lib_open(path) : NULL;
 }
+#endif
 
 static int builtin_only(void) { return cfg_bool("XC2_FSR_BUILTIN"); }
 
@@ -236,6 +242,13 @@ void vk_fsr3_lib_unlock(void) { plat_mutex_unlock(&ffx_lock); }
 static int load_library(VkCtx *c, Lib *l) {
     if (builtin_only()) return 0;
     char path[1024];
+#ifdef __linux__
+    // The menu and the renderer share one reference for the process lifetime under ffx_lock.
+    static void *native;
+    if (!library_path(FFX_NATIVE, path, sizeof path)) return 0;
+    void *lib = native ? native : plat_lib_open(path);
+    if (lib) l->api = API_NATIVE;
+#else
     void *lib = open_library(FFX_LOADER, path, sizeof path);
     if (lib) {
         l->api = API_LOADER;
@@ -243,22 +256,27 @@ static int load_library(VkCtx *c, Lib *l) {
         lib = open_library(FFX_LEGACY, path, sizeof path);
         if (lib) l->api = API_LEGACY;
     }
+#endif
     if (!lib) return 0;
     l->create = (PfnFfxCreateContext)plat_lib_sym(lib, "ffxCreateContext");
     l->destroy = (PfnFfxDestroyContext)plat_lib_sym(lib, "ffxDestroyContext");
     l->dispatch = (PfnFfxDispatch)plat_lib_sym(lib, "ffxDispatch");
     l->query = (PfnFfxQuery)plat_lib_sym(lib, "ffxQuery");
     l->configure = (PfnFfxConfigure)plat_lib_sym(lib, "ffxConfigure");
-    if (!l->create || !l->destroy || !l->dispatch) {
-        rt_log("vk: FSR: %s has no ffxCreateContext, ffxDestroyContext or ffxDispatch", path);
+    if (!l->create || !l->destroy || !l->dispatch || (l->api == API_NATIVE && !l->query)) {
+        rt_log("vk: FSR: %s lacks a required FidelityFX entry point", path);
         l->api = API_NONE;
         plat_lib_close(lib);
         return 0;
     }
+#ifdef __linux__
+    native = lib;
+#endif
     l->dev.vkDevice = c->device;
     l->dev.vkPhysicalDevice = c->phys;
     l->dev.vkDeviceProcAddr = device_proc;
-    rt_log("vk: FSR from %s (%s)", path, l->api == API_LOADER ? "AMD FSR SDK 2.x" : "FidelityFX SDK 1.1.4");
+    rt_log("vk: FSR from %s (%s)", path, l->api == API_NATIVE ? "Vulkan upscaler"
+           : l->api == API_LOADER ? "AMD FSR SDK 2.x" : "FidelityFX SDK 1.1.4");
     return 1;
 }
 
@@ -300,7 +318,7 @@ static int init(VkCtx *c) {
         }
         F.l.api = API_BUILTIN;
         rt_log("vk: FSR 3.1.4 built into the game (%s)", builtin_only() ? "XC2_FSR_BUILTIN=1"
-               : "neither " FFX_LOADER " nor " FFX_LEGACY " is next to the executable");
+               : "no usable external library");
     }
     F.push = (PFN_vkCmdPushDescriptorSetKHR)vkGetDeviceProcAddr(c->device, "vkCmdPushDescriptorSetKHR");
     if (!device_ok(c)) {
@@ -349,7 +367,7 @@ static int offered_version(Lib *l, int major, uint64_t *id) {
     uint64_t n = 0;
     q.outputCount = &n;
     if (l->query(NULL, &q.header) != FFX_API_RETURN_OK || !n || n > 64) return -1;
-    uint64_t ids[64];
+    uint64_t ids[64] = {0};
     const char *names[64];
     memset(names, 0, sizeof names);
     q.outputCount = &n;
@@ -368,7 +386,7 @@ static int offered_version(Lib *l, int major, uint64_t *id) {
 }
 
 static int pick_version(Lib *l, int major, uint64_t *id) {
-    return l->api == API_LOADER && l->query && offered_version(l, major, id) > 0;
+    return (l->api == API_LOADER || l->api == API_NATIVE) && l->query && offered_version(l, major, id) > 0;
 }
 
 // A context of AMD's library in *ctx (NULL on failure): of the version with the id *version, NULL what the library selects.
@@ -390,7 +408,7 @@ static ffxReturnCode_t create_upscaler(Lib *l, uint32_t w, uint32_t h, uint32_t 
     struct ffxCreateContextDescUpscaleVersion ver = {
         .header = {.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE_VERSION}, .version = FFX_UPSCALER_VERSION};
     struct ffxOverrideVersion ov = {.header = {.type = FFX_API_DESC_TYPE_OVERRIDE_VERSION}, .versionId = version ? *version : 0};
-    if (l->api == API_LOADER) {
+    if (l->api == API_LOADER || l->api == API_NATIVE) {
         ov.header.pNext = &backend.header;
         ver.header.pNext = version ? &ov.header : &backend.header;
         desc.header.pNext = &ver.header;
@@ -398,14 +416,16 @@ static ffxReturnCode_t create_upscaler(Lib *l, uint32_t w, uint32_t h, uint32_t 
         desc.header.pNext = &backend_old.header;
     }
     ffxReturnCode_t r = l->create(ctx, &desc.header, NULL);
+    if (l->api == API_NATIVE && !*ctx && r == FFX_API_RETURN_OK) return FFX_API_RETURN_ERROR;
     if (r != FFX_API_RETURN_OK) *ctx = NULL;
     return r;
 }
 
-// The version of a context of the 2.x loader, "" when the library does not say
-static void provider_version(Lib *l, ffxContext *ctx, char *buf, size_t size) {
+// The native provider must confirm the version id selected from GET_VERSIONS.
+static void provider_version(Lib *l, ffxContext *ctx, uint64_t id, char *buf, size_t size) {
     struct ffxQueryGetProviderVersion pv = {.header = {.type = FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION}};
-    int ok = l->api == API_LOADER && l->query && l->query(ctx, &pv.header) == FFX_API_RETURN_OK && pv.versionName;
+    int ok = (l->api == API_LOADER || l->api == API_NATIVE) && l->query && l->query(ctx, &pv.header) == FFX_API_RETURN_OK && pv.versionName;
+    if (l->api == API_NATIVE && (!id || pv.versionId != id)) ok = 0;
     snprintf(buf, size, "%s", ok ? pv.versionName : "");
 }
 
@@ -510,16 +530,22 @@ static int ensure_input(VkCtx *c, VkExec *ex, uint32_t w, uint32_t h) {
 
 // The upscaler's context for an output of w x h and the version want (XC2_FSR_VERSION); F.version gets what it is.
 static int make_context(uint32_t w, uint32_t h, const char *want) {
-    if (F.l.api == API_BUILTIN) {
+    if (F.l.api == API_BUILTIN || (F.l.api == API_NATIVE && !strcmp(want, "3"))) {
+        const char *why;
+        if (F.l.api == API_NATIVE && !vk_ffx_usable(vk_ctx(), &why)) {
+            rt_log("vk: built-in FSR 3.1 cannot run: the device lacks %s", why);
+            return 0;
+        }
         F.builtin_ctx = vk_ffx_up_create(vk_ctx(), F.w, F.h, w, h);
         snprintf(F.version, sizeof F.version, "3.1.4");
         return F.builtin_ctx;
     }
     int pinned_major = 0;
-    if (!strcmp(want, "4")) pinned_major = 4;
+    if (F.l.api == API_NATIVE || !strcmp(want, "4")) pinned_major = 4;
     else if (!strcmp(want, "3")) pinned_major = 3;
     uint64_t id = 0;
     int have_pin = pinned_major && pick_version(&F.l, pinned_major, &id);
+    if (F.l.api == API_NATIVE && !have_pin) return 0;
     if (pinned_major && !have_pin)
         rt_log("vk: FSR version %d is not offered here; the newest one is used", pinned_major);
     ffxReturnCode_t r = FFX_API_RETURN_ERROR;
@@ -528,11 +554,17 @@ static int make_context(uint32_t w, uint32_t h, const char *want) {
         if (r == FFX_API_RETURN_OK) break;
         rt_log("vk: FSR: ffxCreateContext returned %u%s", r, attempt ? "" : ", trying FSR 3");
         if (!attempt && pinned_major != 3) __atomic_store_n(&no_version4, 1, __ATOMIC_RELEASE);
-        if (!pick_version(&F.l, 3, &id)) break;
+        if (F.l.api == API_NATIVE || !pick_version(&F.l, 3, &id)) break;
         have_pin = 1;
     }
     if (r != FFX_API_RETURN_OK) return 0;
-    provider_version(&F.l, &F.ctx, F.version, sizeof F.version);
+    provider_version(&F.l, &F.ctx, id, F.version, sizeof F.version);
+    if (F.l.api == API_NATIVE && strncmp(F.version, "4.", 2)) {
+        rt_log("vk: FSR: the native context did not confirm a 4.x provider");
+        F.l.destroy(&F.ctx, NULL);
+        F.ctx = NULL;
+        return 0;
+    }
     if (pinned_major == 4 && F.version[0] && F.version[0] != '4') {   // the menu does not offer what does not run
         rt_log("vk: FSR 4 was asked for, FSR %s runs", F.version);
         __atomic_store_n(&no_version4, 1, __ATOMIC_RELEASE);
@@ -575,7 +607,7 @@ static int ensure_output(VkCtx *c, VkExec *ex, uint32_t w, uint32_t h) {
     plat_mutex_unlock(&ffx_lock);
     const char *why = "";
     if (!made && F.l.api != API_BUILTIN && vk_ffx_usable(c, &why)) {
-        rt_log("vk: FSR: AMD's library made no context; the built-in FSR 3.1 takes its place");
+        rt_log("vk: FSR: no usable external context; the built-in FSR 3.1 takes its place");
         F.l.api = API_BUILTIN;
         __atomic_store_n(&no_version4, 1, __ATOMIC_RELEASE);   // the built-in one has no version to choose
         made = make_context(w, h, want);
@@ -988,7 +1020,7 @@ static int dispatch_upscale(VkCommandBuffer cb, int reset, float ms) {
     int sharp_pct = cfg_int("XC2_FSR_SHARPNESS");
     float sharpness = sharp_pct <= 0 ? 0.0f : sharp_pct >= 100 ? 1.0f : (float)sharp_pct / 100.0f;
     int debug_view = cfg_bool("XC2_FSR_DEBUG_VIEW");
-    if (F.l.api == API_BUILTIN) {
+    if (F.builtin_ctx) {
         VkFfxUpscale u = {.colour = F.img[IMG_COLOUR][0], .depth = F.img[IMG_DEPTH][F.par], .motion = F.img[IMG_MOTION][F.par],
                           .out = F.img[IMG_OUT][F.par], .w = F.w, .h = F.h, .rw = F.rw, .rh = F.rh, .ow = F.ow, .oh = F.oh,
                           .jitter = {F.jitter[0], F.jitter[1]}, .near_z = F.near_z, .far_z = F.far_z, .fov = F.fov,
@@ -1223,22 +1255,18 @@ void vk_fsr3_release(void) {
     plat_mutex_unlock(&status_lock);
 }
 
-// Which of the two libraries init accepts are next to the executable: bit 0 the AMD FSR SDK 2.x loader (which frame
-// generation and the version choice need too), bit 1 the FidelityFX SDK 1.1.4 library. Nothing is loaded here; init
-// does that on the replay thread once FSR is turned on. They are Windows DLLs: elsewhere, and with XC2_FSR_BUILTIN=1,
-// there is none. The answer is kept: the files do not come and go while the game runs.
+// Check files once without loading them. Only the Windows loader provides external frame generation.
 int vk_fsr3_libraries(void) {
     static int have = -1;
     if (have < 0) {
         char path[1024];
         int bits = 0;
-#ifdef _WIN32
         if (builtin_only()) return have = 0;
-#endif
-        if (library_path(FFX_LOADER, path, sizeof path) && plat_file_exists(path)) bits |= 1;
-        if (library_path(FFX_LEGACY, path, sizeof path) && plat_file_exists(path)) bits |= 2;
-#ifndef _WIN32
-        bits = 0;
+#ifdef __linux__
+        if (library_path(FFX_NATIVE, path, sizeof path) && plat_file_exists(path)) bits |= FSR_NATIVE;
+#elif defined(_WIN32)
+        if (library_path(FFX_LOADER, path, sizeof path) && plat_file_exists(path)) bits |= FSR_LOADER;
+        if (library_path(FFX_LEGACY, path, sizeof path) && plat_file_exists(path)) bits |= FSR_LEGACY;
 #endif
         have = bits;
     }
@@ -1270,7 +1298,7 @@ static int check_context(Lib *l, int major) {
     plat_mutex_lock(&ffx_lock);
     int ok = (!major || pick_version(l, major, &id)) &&
              create_upscaler(l, 320, 180, 640, 360, major ? &id : NULL, &x) == FFX_API_RETURN_OK;
-    if (ok) provider_version(l, &x, ver, sizeof ver);
+    if (ok) provider_version(l, &x, id, ver, sizeof ver);
     plat_mutex_unlock(&ffx_lock);
     if (!ok) return 0;
     vk_queue_lock();
@@ -1278,6 +1306,7 @@ static int check_context(Lib *l, int major) {
     l->destroy(&x, NULL);
     plat_mutex_unlock(&ffx_lock);
     vk_queue_unlock();
+    if (l->api == API_NATIVE) return !strncmp(ver, "4.", 2);
     return !major || ver[0] == '0' + major;
 }
 
@@ -1292,6 +1321,10 @@ static int check_upscaler(VkCtx *c, int running, int load, int *four) {
     plat_mutex_lock(&ffx_lock);
     int lib = vk_fsr3_libraries() && load_library(c, &l);
     plat_mutex_unlock(&ffx_lock);
+    if (lib && l.api == API_NATIVE) {
+        *four = check_context(&l, 4);
+        return running || *four || (vk_ffx_usable(c, &why) && vk_ffx_up_check(c));
+    }
     int ok = running || (lib && (check_context(&l, 0) || check_context(&l, 3)));
     if (lib) *four = check_context(&l, 4);
     return ok || (vk_ffx_usable(c, &why) && vk_ffx_up_check(c));
