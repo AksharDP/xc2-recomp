@@ -65,7 +65,8 @@ the American and European 3.0.1, `v301jp` or `v300jp` for the Japanese 3.0.1 or 
    With another `dir` under `[work]` in `config.local.toml` the folders go to `<dir>\extracted`, and the steps below have
    to be given those paths. `--out` names a folder for one run.
    `tools\extract.py GAME.nup [UPDATE.nup]` takes the packages from the command line instead. Encrypted containers
-   (NSP, XCI) are not supported. The release comes from the base game's title id (`tools/xc2_titles.py`) and its hashes
+   (NSP, XCI) are not supported. Add-on content in the packages is skipped with a message: only the setup
+   ([installer.md](installer.md)) extracts it. The release comes from the base game's title id (`tools/xc2_titles.py`) and its hashes
    from `tools/data/expected-xc2-*.json`. Japan's 3.0.0 and 3.0.1 mains have
    the code and data of the American and European 3.0.1, so `v300jp` and `v301jp` take `recomp\patches-v301.txt` too
    (`PATCH_TABLES` in `tools/xc2_titles.py`; pass that file to `gen.py` below). An update without a table runs as the

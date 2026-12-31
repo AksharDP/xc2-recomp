@@ -213,6 +213,9 @@ def extract_packages(paths, out):
     folder.mkdir(parents=True, exist_ok=True)
     place_exefs(nup, package, folder / 'exefs', check_update)
     report_npdm(folder / 'exefs', expected)
+    addons = sum(len(n.of_kind(xc2_nup.ADDON)) for n in nups)
+    if addons:
+        say(f'  add-on content skipped ({addons} package(s)): this tool writes no aoc folder, the setup does')
     romfs = folder / 'romfs'
     if romfs.exists():
         require(romfs_verified(romfs, expected), f'{shown(romfs)} is there and does not match; move it away first')

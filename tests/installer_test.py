@@ -1081,9 +1081,15 @@ class NupTest(unittest.TestCase):
             '3.0.1': dict(version=0x110000, display_version='3.0.1', exefs_sha256={k: sha(v) for k, v in update.items()},
                           romfs={'size': 1, 'sha256': 'x', 'files_sha256': digest})}
         out = self.tmp / 'extracted'
-        quiet = mock.patch.object(extract, 'say')
-        with mock.patch.object(extract, 'load_expected', return_value=expected), quiet:
+        with mock.patch.object(extract, 'load_expected', return_value=expected), \
+                mock.patch.object(extract, 'say') as say:
             self.assertEqual(extract.extract_packages([self.path], out), out / 'v301')
+            self.assertFalse(any('add-on' in c.args[0] for c in say.call_args_list))
+            addon = self.tmp / 'addon.nup'   # add-on content is named as skipped, not written
+            make_nup(addon, [(XC2 + 0x1001, 0, 2, {'romfs': {'aoc.bin': b'dlc'}})])
+            extract.extract_packages([self.path, addon], out)
+            self.assertEqual(sum('add-on content skipped (1 package' in c.args[0] for c in say.call_args_list), 1)
+            self.assertEqual(sorted(p.name for p in (out / 'v301').iterdir()), ['exefs', 'romfs'])
             self.assertEqual((out / 'v0' / 'exefs' / 'main').read_bytes(), b'base main')
             self.assertEqual((out / 'v301' / 'exefs' / 'main').read_bytes(), b'update main')
             self.assertTrue(extract.romfs_verified(out / 'v301' / 'romfs', expected['3.0.1']))
