@@ -531,6 +531,11 @@ static int ensure_input(VkCtx *c, VkExec *ex, uint32_t w, uint32_t h) {
 // The upscaler's context for an output of w x h and the version want (XC2_FSR_VERSION); F.version gets what it is.
 static int make_context(uint32_t w, uint32_t h, const char *want) {
     if (F.l.api == API_BUILTIN || (F.l.api == API_NATIVE && !strcmp(want, "3"))) {
+        const char *why;
+        if (F.l.api == API_NATIVE && !vk_ffx_usable(vk_ctx(), &why)) {
+            rt_log("vk: built-in FSR 3.1 cannot run: the device lacks %s", why);
+            return 0;
+        }
         F.builtin_ctx = vk_ffx_up_create(vk_ctx(), F.w, F.h, w, h);
         snprintf(F.version, sizeof F.version, "3.1.4");
         return F.builtin_ctx;
