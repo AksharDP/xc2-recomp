@@ -66,11 +66,10 @@ The player runs a newer installer on the same folder. It reads `xc2-install.json
 `profile/` and `xc2.ini`, rebuilds `xc2.exe` and re-prepares the shaders. A newer release that changes nothing
 game-derived skips the rebuild. Add-on content can be added later: only the add-on step runs again.
 
-The setup window remembers the last base, update, add-on, keys and install-folder fields in a per-user
+The setup window remembers the last base, update and install-folder fields in a per-user
 `launcher.json`, so unpacking a newer setup release does not clear them. On Windows it is
 `%LOCALAPPDATA%\XC2 Recomp\launcher.json`; on Linux it is `$XDG_CONFIG_HOME/xc2-recomp/launcher.json` or
-`~/.config/xc2-recomp/launcher.json`. The file
-stores the keys file path, never its contents. Reopen the setup, keep the same install folder selected and start the
+`~/.config/xc2-recomp/launcher.json`. Reopen the setup, keep the same install folder selected and start the
 update; the installer uses `xc2-install.json` to keep extracted game files and skip steps whose recorded inputs and
 outputs are still current.
 
@@ -234,8 +233,8 @@ warns (`warn.lang_fonts_unchecked`); if the game asks for a system font that is 
 `installer/` (stdlib only; `installer/layout.py` maps the release folder and, in a repository, the dev toolchain):
 
 ```
-python -m installer --base FILE --update FILE --keys FILE [--dlc FILE ...] [--lang CODE] --dest DIR [--root DIR] [--temp DIR] [--verify]
-python -m installer.probe --base FILE [--update FILE] --keys FILE
+python -m installer --base FILE [--update FILE] [--lang CODE] --dest DIR [--root DIR] [--temp DIR] [--verify]
+python -m installer.probe --base FILE [--update FILE]
 ```
 
 In a repository checkout (dev mode, no release folder) the installer borrows Python, llvm-mingw, Ninja and
@@ -250,18 +249,18 @@ with that release's `--toolchain` and `--ninja`.
   `installer/text/en.json` holds their English text. The human-readable log goes to `<temp>/logs/`.
 - `--progress-lines` (`events.LauncherReporter`): stdout carries `progress <0 to 1> <text>` lines instead of JSON, the
   format of RecompLauncher's setup step (`recomplauncher.json`, `prepare`). Errors go to stderr. When one field
-  can be identified, stdout also carries `wrong-input <id> <text>`. Named add-on options (`--dlc1` through
-  `--dlc6` and `--torna`) preserve the field ID when optional inputs are omitted. A first
+  can be identified, stdout also carries `wrong-input <id> <text>`. A first
   install without `--lang` gets en-US, or ja on the Japanese release; an update keeps the existing configuration's
-  language, using the recorded one only when the configuration is missing. `--dlc` may be repeated
-  (`--dlc=FILE` once per add-on). In the AppImage, `AppRun -m installer ...` runs the module with the bundled Python
-  and no window, the same arguments as `python\python.exe -m installer ...` in the Windows release.
+  language, using the recorded one only when the configuration is missing. In the AppImage,
+  `AppRun -m installer ...` runs the module with the bundled Python and no window, the same arguments as `python\python.exe -m installer ...` in the Windows release.
+- Add-on content comes from the `.nup` packages. The add-on options of older releases (`--dlc`, `--dlc1` through
+  `--dlc6`, `--torna`) are still read, but the setup refuses a file given with them.
 - Exit codes: 0 done, 1 failed, 2 bad command line, 3 cancelled. The window cancels with Ctrl+Break to the
   installer's process group.
 - Each step records a key over its inputs (runner.py). A step with the recorded key and intact output is skipped, so
   resume and update are one rule; output kept from another release is re-hashed first.
-- Peak space on the install disk is well above the finished folder's: the extraction copies both Program NCAs next to
-  the merged RomFS before it deletes them. The check computes the exact figure.
+- The extraction writes the merged RomFS once, straight from the `.nup` packages, without a second copy. The check
+  compares the free space with what the largest step needs, including add-on content, the build and the caches.
 - Window (`python -m installer.gui`, `installer/gui.py` draws, `installer/guilogic.py` decides): form, step list with
   progress, space line, collapsible log, Cancel (Ctrl+Break to the CLI's process group, then it waits for the exit),
   finish screen with Open folder. English; every sentence is an id in `installer/text/en.json`. A folder with
@@ -365,8 +364,7 @@ choices and refresh the list of available text languages from the game files.
 ## Constraints
 
 - The installer steps contain no Win32 calls: Linux runs the same steps with its own compiler ("Linux release").
-- The keys file path is passed to the tools; key values never appear in the UI, logs or files.
-- The window is a front end over the CLI (`python -m installer --base ... --update ... --keys ... --lang ... --dest
+- The window is a front end over the CLI (`python -m installer --base ... --update ... --lang ... --dest
   ...`), which prints one JSON progress event per line. Tests and CI use the CLI.
 - Paths may hold any Unicode characters (a Cyrillic user name puts the temp and install folders under it). Every exe
   the setup runs or builds reads its arguments and paths as UTF-8 through an `activeCodePage` manifest: xc2.exe (`runtime/xc2.rc`), ninja (upstream). The Python steps write
