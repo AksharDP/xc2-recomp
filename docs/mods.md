@@ -252,6 +252,9 @@ file is marked unsupported:
 - A replacement must set the CPU flags the same way as the original.
 - A branch into a code cave (code the file writes into main's zero padding) is copied in place of the branch. The cave
   itself may not contain branches or pc-relative instructions.
+- Any other branch must stay inside the function or go to the start of one. A branch into a code cave that the same
+  cheat or file does not write is refused: each cheat must bring its own cave, even when another cheat writes the same
+  one.
 
 ## Troubleshooting
 

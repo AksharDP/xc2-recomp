@@ -28,7 +28,8 @@ hash: the same over the cheat's words, so the runtime sees an edited cheat that 
   data       no instruction writes: the runtime's cheat VM
   unsupported <note> says why
 A code cheat that calls or jumps into a code cave it writes (words where main has zeros) gets the cave's body inlined
-at the call site; a conditional skip of one store in the body (cbz wN, +8; str wN, ...) is dropped.
+at the call site; a conditional skip of one store in the body (cbz wN, +8; str wN, ...) is dropped. A cheat that
+branches into a cave it does not write (another cheat's, or nobody's) is unsupported: the lifted game has no code there.
 
 Standard library and recomp/ only.
 
@@ -293,7 +294,14 @@ def convert(main, writes):
         kind = main.lift(orig, a).kind
         if kind not in ('op', 'bl', 'b', 'bcond'):
             raise ValueError(f'main+{a:X} is a {kind}, which a patch cannot replace')
-        last = main.lift(repl[-1], a).kind
+        end = main.lift(repl[-1], a)
+        last = end.kind
+        if last in ('bl', 'b', 'bcond'):
+            t = end.target - BASE
+            if t in caves:   # b and bl are inlined above
+                raise ValueError(f'main+{a:X} gets a conditional branch into the code cave at main+{t:X}')
+            if not main.in_text(t) or main.word(t) == 0:
+                raise ValueError(f'main+{a:X} gets a branch to main+{t:X}, where neither the game nor this patch has code')
         if last not in ('op', 'bl', 'b', 'bcond', 'ret'):
             raise ValueError(f'main+{a:X} gets a {last}')
         want = main.effect(orig, a)[1]

@@ -243,7 +243,8 @@ def lift(args, base, new, mods):
                     raise
                 m = re.match(r'(?:0x)?([0-9a-f]+):', str(e))   # the site, when the message names it
                 off = int(m.group(1), 16) - mbase if m else None
-                here = {names[k] for k, _, _ in new.sites.get(name, {}).get(off, ())} & mod_sets
+                one = getattr(e, 'set', None)   # the set at fault, when the other sets at the site are fine
+                here = {names[k] for k, _, _ in new.sites.get(name, {}).get(off, ()) if one in (None, numbers[k])} & mod_sets
                 raise Refused(here or mod_sets, f'the generator refuses it ({e})') from None
             # a change of the port's own sites (a developer's table) runs always
             only_mods = all(not isinstance(off, tuple) and new_only_adds(base, new, name, off) for off in mine)

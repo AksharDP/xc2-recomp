@@ -465,6 +465,13 @@ class Emitter:
             line = '   '
             n, values = self.picks.get(a, (None, {}))
             for (k, _), words in zip(self.patched[a], self.replacements(a)):
+                r = words[-1]
+                if r.kind in ('bl', 'b', 'bcond') and mod.in_image(r.target) and r.target not in starts and (
+                        r.kind == 'bl' or not entry <= r.target < end):
+                    # rt_dispatch would stop the game here the first time the set is on. Outside the module's image it
+                    # may find a host function (runtime/ov_batch.c has one on the patch page).
+                    raise patches.PatchError(f'{a:#x}: a replacement branches to {r.target:#x}, where no function starts',
+                                             k)
                 test = f'rt_patch_pick[{n}] == {values[k]}' if k in values else f'rt_patch_on[{k}]'
                 line += f' if ({test}) {{ {" ".join(one(i, r, a) for r in words)} }} else'
             self.uses_patches = True
