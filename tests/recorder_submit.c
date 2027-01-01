@@ -12,6 +12,9 @@
 #include "platform/platform.h"
 #include "vk.h"
 
+// No device initialization runs in this standalone recorder fixture.
+VkApiDispatch vk_api;
+
 VkCaps vk_caps;
 unsigned rt_trace;
 static int async, worker, fail, reported;
@@ -36,7 +39,7 @@ void rt_fatal(const char *fmt, ...) {
 
 VKAPI_ATTR VkResult VKAPI_CALL vkEndCommandBuffer(VkCommandBuffer cb) { return VK_SUCCESS; }
 
-VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2(VkQueue q, uint32_t count, const VkSubmitInfo2 *s, VkFence fence) {
+static VKAPI_ATTR VkResult VKAPI_CALL mock_submit(VkQueue q, uint32_t count, const VkSubmitInfo2 *s, VkFence fence) {
     uint64_t i = submitted + 1;
     int nested = i % 7 == 0;
     int on_worker = async && worker && !nested;
@@ -65,6 +68,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2(VkQueue q, uint32_t count, const V
 }
 
 int main(void) {
+    vk_api.QueueSubmit2 = mock_submit;
     worker = getenv("XC2_VK_RECORDER") && atoi(getenv("XC2_VK_RECORDER"));
     async = getenv("XC2_REC_ASYNC") && atoi(getenv("XC2_REC_ASYNC"));
     fail = getenv("TEST_DEVICE_LOST") && atoi(getenv("TEST_DEVICE_LOST"));

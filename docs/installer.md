@@ -147,7 +147,7 @@ functions to it.
    `tools/data/expected-xc2[-jp]-<version>.json`), the keys are new enough for the update, enough space
    is free on the target disk, the CPU has SSE4.2 and POPCNT (x86-64-v2; with AVX2 the
    game is built for x86-64-v3, without it for x86-64-v2 when the release has `libxc2rt-v2.a`), Windows is 10 or later,
-   and a GPU meets the game's own requirements (`runtime/vk_require.h`: Vulkan 1.3 and a list of extensions and
+   and a GPU meets the game's own requirements (`runtime/vk_require.h`: Vulkan 1.2 or newer and a version-dependent list of extensions and
    features). Each failure is one clear message.
 2. **Build kit** (Windows): copies the tools into `build-kit/` ("Code of mods").
 3. **Extract** ExeFS and RomFS into the install folder and verify the hashes. `tools/xc2_merge_romfs.py` applies
