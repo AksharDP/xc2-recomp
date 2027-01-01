@@ -155,6 +155,21 @@ class Classify(unittest.TestCase):
             self.assertEqual((kind, sites, runs), ('unsupported', {}, []), note)
             self.assertIn(why, note)
 
+    def test_branches_into_a_cave(self):
+        """.text is 0x10 bytes, its padding up to 0x1000 the caves: a branch into one the file writes is inlined, one
+        into a cave it does not write, or a conditional one, has no code to run and is refused."""
+        cave = struct.pack('<2I', MOV_W8_200, 0x14000000 | (0xC - 0x84 >> 2) & 0x3FFFFFF)   # back to 0xC
+        b, bl, cbz = 0x14000000 | (0x80 - 8 >> 2), 0x94000000 | (0x80 - 8 >> 2), 0x34000000 | (0x80 - 8 >> 2) << 5
+        kind, note, sites, _, _ = self.run_file({0x8: struct.pack('<I', b), 0x80: cave})
+        self.assertEqual((kind, note, sites), ('code', '', {0x8: [MOV_W8_200]}))
+        for word in (b, bl, cbz):
+            kind, note, sites, _, _ = self.run_file({0x8: struct.pack('<I', word)})
+            self.assertEqual((kind, sites), ('unsupported', {}), hex(word))
+            self.assertIn('main+8 gets a branch to main+80', note)
+        kind, note, _, _, _ = self.run_file({0x8: struct.pack('<I', cbz), 0x80: cave})
+        self.assertEqual(kind, 'unsupported')
+        self.assertIn('conditional branch into the code cave', note)
+
     def test_data_without_a_data_file(self):
         kind, note, _, _, _ = self.run_file({0x1000: b'\xAA'}, md=False)
         self.assertEqual(kind, 'unsupported')

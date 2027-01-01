@@ -24,8 +24,10 @@ instead, and the runtime sets that byte to the set of the highest mod in the Mod
 rt_patch_picks; after totk-pc-recomp recomp/patches.py Table.picks, MIT, Copyright (c) 2026 Valiantsin Dzerakh). The
 original may be any instruction but br, blr and ret; a replacement's last word may be
 a bl (lifted with the site's return address), a b or b.cond / cbz / tbz (its target joins the function's labels when
-inside it) or a ret; earlier words must not branch. Every alternative of a site writes the same flags. The generator
-writes patches.h (set names, switches, the page address) next to layout.h for the runtime. (Several sets per site and
+inside it) or a ret; earlier words must not branch. A branch or call out of the function must reach the start of a
+function of the module, whose other addresses have no lifted code to run, or a host function outside the module (on the
+patch page). Every alternative of a site writes the same flags. The generator writes patches.h (set names, switches,
+the page address) next to layout.h for the runtime. (Several sets per site and
 branching replacements follow totk-pc-recomp recomp/patches.py and recomp/gen.py @ ab1dee5b, MIT, Copyright (c) 2026
 Valiantsin Dzerakh: the mods' code cheats and ExeFS patches, tools/cheats.py and tools/exefs_patches.py, need them.)
 
@@ -42,7 +44,11 @@ CHECK_BYTES = 32   # a sha check covers this many bytes from the site's address
 
 
 class PatchError(ValueError):
-    pass
+    """set: the switch number of the set at fault, when only one of a site's sets is."""
+
+    def __init__(self, message, set=None):
+        super().__init__(message)
+        self.set = set
 
 
 def site_check(image, off):

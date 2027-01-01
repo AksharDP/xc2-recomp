@@ -83,12 +83,14 @@ class TableTest(unittest.TestCase):
 
 class PickLiftTest(unittest.TestCase):
     """lift on a module of its own (tests/exefs_patches_test.py's jump table module, as tests/lift_cache_test.py makes
-    it): where two mods patch one instruction, each tests the site's pick byte, a cheat keeps its switch."""
+    it): where two mods patch one instruction, each tests the site's pick byte, a cheat keeps its switch; a branch to
+    where no function starts refuses its own set only."""
 
-    def test_two_mods_at_one_site_test_the_pick(self):
+    def lift(self, new):
+        """mod_code.lift of the patch lines new(h) returns, h the offset of the patched function; (its result, h)."""
         import struct
         sys.path.insert(0, str(ROOT / 'tests'))
-        from exefs_patches_test import JT_DATA, JT_RO, JT_TEXT, MOV_W8_100, MOV_W8_200, RET, nso
+        from exefs_patches_test import JT_DATA, JT_RO, JT_TEXT, MOV_W8_100, RET, nso
         from layout import layout
         g = len(JT_TEXT)
         h = g + 8
@@ -98,13 +100,33 @@ class PickLiftTest(unittest.TestCase):
         (tmp / 'exefs').mkdir()
         (tmp / 'exefs' / 'main').write_bytes(nso(text, JT_RO, JT_DATA))
         mods = layout(tmp / 'exefs')
-        site = f'main {h:x} {MOV_W8_100:08x}'
         (tmp / 'base.txt').write_text('set xc2a XC2_A 0\n')
-        (tmp / 'new.txt').write_text(f'set xc2a XC2_A 0\nset cheat_1 C 0\nset mod_a A 0\nset mod_b B 0\n'
-                                     f'site cheat_1 {site} 52800008\nsite mod_a {site} {MOV_W8_200:08x}\n'
-                                     f'site mod_b {site} 52806008\n')
-        base, new = patches.load(tmp / 'base.txt', mods), patches.load(tmp / 'new.txt', mods)
-        parts, added, _, picks = mod_code.lift(SimpleNamespace(exefs=tmp / 'exefs'), base, new, mods)
+        (tmp / 'new.txt').write_text('set xc2a XC2_A 0\n' + new(h))
+        base, table = patches.load(tmp / 'base.txt', mods), patches.load(tmp / 'new.txt', mods)
+        return mod_code.lift(SimpleNamespace(exefs=tmp / 'exefs'), base, table, mods), h
+
+    def test_a_branch_to_no_function_refuses_its_own_set(self):
+        for target in (0x24, 0x800):   # inside another function, and in the padding after .text
+            def new(h, target=target):
+                site = f'main {h:x} 52802008'
+                return (f'set cheat_1 C 0\nset cheat_2 D 0\nsite cheat_1 {site} 52800008\n'
+                        f'site cheat_2 {site} {0x14000000 | (target - h >> 2) & 0x3FFFFFF:08x}\n')
+            with self.assertRaises(mod_code.Refused) as e:
+                self.lift(new)
+            self.assertEqual(e.exception.sets, {'cheat_2'})
+            self.assertIn('no function starts', e.exception.why)
+        # the start of a function and a host function past the module are fine targets
+        for target in (8, 0x100000):
+            (parts, *_), _ = self.lift(lambda h, target=target: f'set cheat_1 C 0\nsite cheat_1 main {h:x} 52802008 '
+                                                                f'{0x14000000 | (target - h >> 2) & 0x3FFFFFF:08x}\n')
+            self.assertEqual(len(parts), 1)
+
+    def test_two_mods_at_one_site_test_the_pick(self):
+        def new(h):
+            site = f'main {h:x} 52802008'
+            return (f'set cheat_1 C 0\nset mod_a A 0\nset mod_b B 0\nsite cheat_1 {site} 52800008\n'
+                    f'site mod_a {site} 52804008\nsite mod_b {site} 52806008\n')
+        (parts, added, _, picks), h = self.lift(new)
         self.assertEqual(picks, [('main', h, [2, 3])])   # switch numbers: xc2a 0, cheat_1 1, mod_a 2, mod_b 3
         c = '\n'.join(text for p in parts for _, text, _ in p.fns)
         self.assertIn('if (rt_patch_on[1])', c)          # the cheat, first in the file, keeps its switch
