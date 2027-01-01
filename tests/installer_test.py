@@ -3,6 +3,7 @@ with a newer release, xc2.ini and the event stream. No game files, no tools; std
 
 Run: python tests/installer_test.py
 """
+import hashlib
 import io
 import json
 import os
@@ -686,7 +687,7 @@ class EventsTest(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         rep = LauncherReporter(out=out, err=err, inputs={'base': Path('a'), 'update': Path('b'),
                                                        'dlc2': Path('same'), 'torna': Path('same')})
-        rep.error('check.keys_wrong', {'input': 'base'})
+        rep.error('check.not_game_file', {'input': 'base'})
         rep.error('check.base_not_game', {'detail': 'bad\r\nwrong-input keys injected'})
         rep.error('check.update_is_base', {})
         rep.error('check.input_damaged', {'input': 'base', 'path': 'b', 'detail': 'short'})
@@ -696,10 +697,9 @@ class EventsTest(unittest.TestCase):
         messages = err.getvalue().splitlines()
         self.assertEqual(len(messages), 7)
         self.assertEqual(out.getvalue().splitlines(), [
-            f'wrong-input {name} {text}' for name, text in zip(('keys', 'base', 'update', 'update'), messages)])
+            f'wrong-input {name} {text}' for name, text in zip(('base', 'base', 'update', 'update'), messages)])
 
     def test_launcher_sparse_addons_and_legacy_arguments(self):
-        manifest = json.loads((ROOT / 'recomplauncher.json').read_text(encoding='utf-8'))
         def fail(steps, ctx):
             self.assertEqual(ctx.options.dlc, [Path(p) for p in files])
             ctx.reporter.error('check.input_missing', {'input': 'dlc', 'path': str(ctx.options.dlc[-1])})
@@ -708,14 +708,11 @@ class EventsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(cli.signal, 'signal'), \
                 mock.patch.object(cli, 'run_steps', side_effect=fail):
             for slot in ('dlc3', 'torna', None):
-                files = ['older.nsp', 'group.nsp', 'again.nsp']
-                args = ['--dlc', *files[:2], '--dlc=' + files[2], '--temp', tmp]
-                for arg in manifest['prepare']['args'][2:]:
-                    if '{input:' not in arg:
-                        args.append(arg.replace('{install}', tmp))
-                    elif slot and '{input:' + slot + '}' in arg:
-                        files.append('extra pack.nsp')
-                        args.append(arg.replace('{input:' + slot + '}', files[-1]))
+                files = ['older.nup', 'group.nup', 'again.nup']
+                args = ['--dlc', *files[:2], '--dlc=' + files[2], '--temp', tmp, '--progress-lines', '--dest', tmp]
+                if slot:
+                    files.append('extra pack.nup')
+                    args.append(f'--{slot}={files[-1]}')
                 out, err = io.StringIO(), io.StringIO()
                 with mock.patch('sys.stdout', out), mock.patch('sys.stderr', err):
                     self.assertEqual(cli.main(args), 1)
@@ -848,14 +845,6 @@ class NupTest(unittest.TestCase):
             steps.nup_aoc([], steps.xc2_titles.DEFAULT)
         self.assertEqual(cm.exception.params['title'], '0000000000000000')
         self.assertEqual(rep.wrong_input(cm.exception.id, cm.exception.params), 'base')
-        path = self.tmp / 'extra.nsp'
-        path.touch()
-        for detail, field in [('Expected NCA3', 'keys'), ('unknown format', 'dlc4')]:
-            with mock.patch.object(steps, 'container_entries', return_value=(None, [])), \
-                    mock.patch.object(steps, 'nca_inventory', side_effect=ValueError(detail)), \
-                    self.assertRaises(runner.InstallError) as cm:
-                steps.dlc_record(None, path, {}, steps.xc2_titles.DEFAULT)
-            self.assertEqual(rep.wrong_input(cm.exception.id, cm.exception.params), field)
 
     def test_packages_and_layered_romfs(self):
         n = self.nup.Nup(self.path)
@@ -1078,15 +1067,123 @@ class NupTest(unittest.TestCase):
             self.nup.write_romfs(sources, out)
         self.assertEqual(list(out.parent.iterdir()), [])
 
-    def test_window_asks_no_keys_for_a_nup(self):
+    def test_developer_extraction(self):
+        # tools/extract.py: the folders docs/building.md names, from the .nup alone
+        import extract
+        sha = lambda data: hashlib.sha256(data).hexdigest()
+        modules = {'sdk': b'sdk', 'subsdk0': b'subsdk0', 'rtld': b'rtld', 'main.npdm': b'npdm'}
+        base, update = ({'main': main, **modules} for main in (b'base main', b'update main'))
+        make_nup(self.path, [(XC2, 0, 0, {'exefs': base, 'romfs': BASE_ROMFS}),
+                             (XC2 + 0x800, 0x110000, 1, {'exefs': update, 'romfs': UPDATE_ROMFS})])
+        digest = self.nup.romfs_digest(self.nup.layered_romfs([self.nup.Nup(self.path)]))
+        expected = {
+            '1.0.0': dict(version=0, display_version='1.0.0', exefs_sha256={k: sha(v) for k, v in base.items()}, romfs={}),
+            '3.0.1': dict(version=0x110000, display_version='3.0.1', exefs_sha256={k: sha(v) for k, v in update.items()},
+                          romfs={'size': 1, 'sha256': 'x', 'files_sha256': digest})}
+        out = self.tmp / 'extracted'
+        with mock.patch.object(extract, 'load_expected', return_value=expected), \
+                mock.patch.object(extract, 'say') as say:
+            self.assertEqual(extract.extract_packages([self.path], out), out / 'v301')
+            self.assertFalse(any('add-on' in c.args[0] for c in say.call_args_list))
+            addon = self.tmp / 'addon.nup'   # add-on content is named as skipped, not written
+            make_nup(addon, [(XC2 + 0x1001, 0, 2, {'romfs': {'aoc.bin': b'dlc'}})])
+            extract.extract_packages([self.path, addon], out)
+            self.assertEqual(sum('add-on content skipped (1 package' in c.args[0] for c in say.call_args_list), 1)
+            self.assertEqual(sorted(p.name for p in (out / 'v301').iterdir()), ['exefs', 'romfs'])
+            self.assertEqual((out / 'v0' / 'exefs' / 'main').read_bytes(), b'base main')
+            self.assertEqual((out / 'v301' / 'exefs' / 'main').read_bytes(), b'update main')
+            self.assertTrue(extract.romfs_verified(out / 'v301' / 'romfs', expected['3.0.1']))
+            image = out / 'v301' / 'romfs' / 'romfs.bin'
+            before = image.stat().st_mtime_ns
+            extract.extract_packages([self.path], out)   # again: what verifies stays
+            self.assertEqual(image.stat().st_mtime_ns, before)
+            whole = image.read_bytes()
+            for damaged in (whole[:-1], bytes([whole[0] ^ 1]) + whole[1:]):   # index.json still matches
+                image.write_bytes(damaged)
+                with self.assertRaisesRegex(ValueError, 'does not match its index.json'):
+                    extract.extract_packages([self.path], out)
+                self.assertEqual(image.read_bytes(), damaged)
+            image.write_bytes(whole)
+            (out / 'v301' / 'exefs' / 'main').write_bytes(b'mine')   # what does not is refused, not replaced
+            with self.assertRaises(ValueError):
+                extract.extract_packages([self.path], out)
+            self.assertEqual((out / 'v301' / 'exefs' / 'main').read_bytes(), b'mine')
+            # an update without main.npdm leaves nothing behind that would stop the corrected package
+            bad, retry = self.tmp / 'no-npdm.nup', self.tmp / 'retry'
+            make_nup(bad, [(XC2, 0, 0, {'exefs': base, 'romfs': BASE_ROMFS}),
+                           (XC2 + 0x800, 0x110000, 1, {'exefs': {k: v for k, v in update.items() if k != 'main.npdm'},
+                                                       'romfs': UPDATE_ROMFS})])
+            with self.assertRaisesRegex(ValueError, 'main.npdm'):
+                extract.extract_packages([bad], retry)
+            self.assertEqual(list((retry / 'v301').iterdir()), [])
+            self.assertEqual(extract.extract_packages([self.path], retry), retry / 'v301')
+            # a re-signed main.npdm is accepted
+            resigned = self.tmp / 'resigned.nup'
+            make_nup(resigned, [(XC2, 0, 0, {'exefs': base, 'romfs': BASE_ROMFS}),
+                                (XC2 + 0x800, 0x110000, 1, {'exefs': {**update, 'main.npdm': b'other'},
+                                                            'romfs': UPDATE_ROMFS})])
+            self.assertTrue(extract.extract_packages([resigned], self.tmp / 'resigned').is_dir())
+            expected['3.0.1']['romfs']['files_sha256'] = '0' * 64
+            with self.assertRaises(ValueError):
+                extract.extract_packages([self.path], self.tmp / 'other')
+            self.assertFalse((self.tmp / 'other' / 'v301').exists())
+            base_only = self.tmp / 'base.nup'
+            make_nup(base_only, [(XC2, 0, 0, {'exefs': base, 'romfs': BASE_ROMFS})])
+            with self.assertRaises(ValueError):
+                extract.extract_packages([base_only], self.tmp / 'none')
+            self.assertFalse((self.tmp / 'none').exists())
+
+    def test_developer_extraction_uses_the_configured_folder(self):
+        import extract
+        config = self.tmp / 'config.local.toml'
+        work = (self.tmp / 'work').as_posix()
+        with mock.patch.object(extract, 'ROOT', self.tmp), mock.patch.object(extract, 'extract_packages') as run:
+            def called(*argv):
+                with mock.patch.object(sys, 'argv', ['extract.py', *map(str, argv)]):
+                    extract.main()
+                return run.call_args.args
+            self.assertEqual(called(self.path)[1], (self.tmp / 'build' / 'extracted').resolve())   # no config file
+            config.write_text(f"[input]\nbase = 'a.nup'\nupdates = ['b.nup']\n[work]\ndir = '{work}'\n", encoding='utf-8')
+            self.assertEqual(called(), ([Path('a.nup'), Path('b.nup')], (self.tmp / 'work' / 'extracted').resolve()))
+            self.assertEqual(called('--out', self.tmp / 'x')[1], (self.tmp / 'x').resolve())
+            config.write_text("[input]\nbase = 'a.nup'\n[work]\ndir = 'here'\n", encoding='utf-8')
+            self.assertEqual(called()[1], (self.tmp / 'here' / 'extracted').resolve())
+            config.write_text("[work]\ndir = 'here'\n", encoding='utf-8')
+            with self.assertRaises(SystemExit):
+                called()
+
+    def test_reused_release_drops_old_packages_and_has_the_notices_license(self):
+        # tools/make_release.py --from: what NOTICE and SOURCE_OFFER.md say holds for a folder made from an older one
+        import make_release
+        src, out = self.tmp / 'old', self.tmp / 'new'
+        site = 'python/Lib/site-packages/'
+        gone = [site + n for n in ('cryptography/x.pyd', 'cryptography-50.0.2.dist-info/METADATA', 'cffi/api.py',
+                                   'cffi-2.1.1.dist-info/METADATA', '_cffi_backend.cp314-win_amd64.pyd',
+                                   'pycparser/c_ast.py', 'pycparser-3.11.dist-info/METADATA')]
+        kept = [site + n for n in ('numpy/__init__.py', 'numpy/f2py/cffi/keep.py', 'lz4/block.py')] + [
+            'python/python.exe', 'llvm/bin/clang.exe', 'licenses/python-LICENSE.txt', 'runtime/deps/include/a.h',
+            'bin/ninja.exe', 'bin/SDL3.dll', 'bin/libopus-0.dll', 'bin/xc2_xlate.exe', 'bin/xc2_xlate.id']
+        for name in gone + kept:
+            (src / name).parent.mkdir(parents=True, exist_ok=True)
+            (src / name).write_bytes(b'x')
+        ninja = self.tmp / 'COPYING'
+        ninja.write_bytes(b'ninja licence')
+        with mock.patch.object(make_release, 'fetch', return_value=ninja) as fetch:
+            make_release.take_prebuilt(out, src)
+        fetch.assert_called_once_with('ninja-license')
+        self.assertEqual((out / 'licenses' / 'ninja-COPYING.txt').read_bytes(), b'ninja licence')
+        self.assertEqual([n for n in gone if (out / n).exists()], [])
+        self.assertEqual([n for n in kept if not (out / n).exists()], [])
+
+    def test_window_rejects_non_nup_and_asks_no_keys(self):
         from installer import guilogic
         form = guilogic.Form(base=str(self.path), lang='en-US', dest=str(self.tmp / 'install'))
         self.assertEqual(form.problems(), [])
-        self.assertEqual(guilogic.probe_inputs(str(self.path), '', ''), (str(self.path), None, None))
-        self.assertNotIn('--keys', guilogic.probe_command('python', (str(self.path), None, None)))
+        self.assertEqual(guilogic.probe_inputs(str(self.path), ''), (str(self.path), None))
+        self.assertNotIn('--keys', guilogic.probe_command('python', (str(self.path), None)))
         nsp = self.tmp / 'game.nsp'
         nsp.write_bytes(b'PFS0')
-        self.assertIn('ui.need_keys', guilogic.Form(base=str(nsp), lang='en-US', dest=str(self.tmp / 'x')).problems())
+        self.assertIn('ui.not_nup_base', guilogic.Form(base=str(nsp), lang='en-US', dest=str(self.tmp / 'x')).problems())
 
 
 def gpu(name, api=(1, 4, 0), type_=1, usable=True, missing=(), host_import=True):

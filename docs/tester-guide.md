@@ -1,21 +1,20 @@
 # Tester guide: running XC2 Recomp on your GPU
 
 This guide is for testing the build on a GPU other than the developer's (AMD RX 9070). You build it from source with
-your own copy of the game and your own console keys. Nothing from the game is in this repository, and nothing you build
-from it may be shared.
+your own unencrypted game files. Nothing from the game is in this repository, and nothing you build from it may be
+shared.
 
 ## What you need
 
 - Windows 10 or later, an x86-64 CPU with AVX2, about 60 GB free.
 - A GPU with Vulkan 1.3 and `VK_EXT_external_memory_host`, with a current driver.
-- *Xenoblade Chronicles X: Definitive Edition* base game (1.0.0) and the 2.0.0 update (plus the optional add-on content), dumped from your own Switch as NSP or XCI.
-- `prod.keys` dumped from your own Switch. Never send it to anyone, and never paste it into a log or an issue.
+- Your own unencrypted `.nup` package containing *Xenoblade Chronicles 2* base game (1.0.0) and update 3.0.1 (or 3.0.0 for the Japanese release), plus any optional add-on content. Encrypted Switch containers (NSP/XCI) and `prod.keys` decryption are not supported.
 
 ## Build
 
 1. Follow [building.md](building.md): the toolchain, then build steps 1-6 (Python environments, `config.local.toml`
    with your own paths, extraction, the shader translator, lifting and linking, shader preparation). The result is
-   `build\<ver>\xc2.exe`, with `<ver>` the game version you built (`v143` or `v121`).
+   `build\<ver>\xc2.exe`, with `<ver>` the game version you built (`v301`, `v301jp` or `v300jp`).
 2. Check the build without the game: `build\<ver>\xc2.exe --selftest` must print a pass.
 3. To run the build on another of your machines, package a portable folder ([building.md](building.md), "Portable
    folder"). The folder holds game code: for your own machines only.

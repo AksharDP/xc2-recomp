@@ -1,13 +1,14 @@
-"""Command line: python -m installer --base FILE --update FILE --keys FILE [--dlc FILE ...] --lang CODE --dest DIR
+"""Command line: python -m installer --base FILE [--update FILE] --lang CODE --dest DIR
                                      [--root DIR] [--temp DIR] [--verify] [--progress-lines]
 
-A first install needs every option but --lang (with a .nup as --base: no --keys, and --update only when the .nup
-has no update), which defaults to en-US, or Japanese when the game files have no
-English (the Japanese release). The language must be one the game files have text for: the Americas and Europe release
-has English, French, German, Italian, Spanish and Korean, the Japanese one Japanese and Chinese (python -m
-installer.probe lists them). On a folder with xc2-install.json (resume after a cancel or failure, or update with a
-newer release) only --dest is needed: without --lang the existing configuration's language is kept, using the
-recorded one only if the configuration is missing. Game files are needed only when extraction has to run again.
+A first install needs --base (an unencrypted .nup package; --update only when the base .nup has no update) and --dest;
+--lang defaults to en-US, or Japanese when the game files have no English (the Japanese release). The language must be
+one the game files have text for: the Americas and Europe release has English, French, German, Italian, Spanish and
+Korean, the Japanese one Japanese and Chinese (python -m installer.probe lists them). On a folder with xc2-install.json
+(resume after a cancel or failure, or update with a newer release) only --dest is needed: without --lang the existing
+configuration's language is kept, using the recorded one only if the configuration is missing. Game files are needed
+only when extraction has to run again. Encrypted Switch containers (NSP/XCI) and prod.keys decryption are not
+supported.
 Prints JSON events on stdout (events.py). Exit code: 0 done, 1 failed,
 2 bad command line, 3 cancelled (Ctrl+C or Ctrl+Break).
 """
@@ -38,16 +39,14 @@ def cancel(signum, frame):
 
 def main(argv=None):
     ap = Parser(prog='python -m installer', description=__doc__.splitlines()[0])
-    ap.add_argument('--base', type=Path, help='base game: a .nup (no keys; it may hold the update and add-on '
-                                              'content), or an XCI or NSP')
-    ap.add_argument('--update', type=Path, help='3.0.1 update: an NSP, or a second .nup when the base game .nup '
-                                                'has none')
+    ap.add_argument('--base', type=Path, help='base game: an unencrypted .nup package (it may hold the update and '
+                                              'add-on content)')
+    ap.add_argument('--update', type=Path, help='3.0.1 update: a second unencrypted .nup when the base .nup has none')
     # Older manifests repeat --dlc. Named slots preserve gaps when optional launcher inputs are omitted.
-    ap.add_argument('--dlc', type=Path, nargs='*', action='extend', help='add-on content NSPs (optional)')
+    ap.add_argument('--dlc', type=Path, nargs='*', action='extend', help=argparse.SUPPRESS)
     slots = ('dlc1', 'dlc2', 'dlc3', 'dlc4', 'dlc5', 'dlc6', 'torna')
     for slot in slots:
         ap.add_argument('--' + slot, type=Path, help=argparse.SUPPRESS)
-    ap.add_argument('--keys', type=Path, help='prod.keys (only for XCI and NSP files)')
     ap.add_argument('--lang', help='game language, a Switch language code (en-US, en-GB, ja, de, fr, ...)')
     ap.add_argument('--dest', type=Path, required=True, help='install folder')
     ap.add_argument('--root', type=Path, help='release folder or repository (default: the folder above installer/)')
@@ -86,7 +85,7 @@ def install(args, addons, layout, dest):
     adopted = adopt_old_temp(layout, dest, temp)
     log = temp / 'logs' / time.strftime('install-%Y%m%d-%H%M%S.log')
     if args.progress_lines:
-        inputs = dict(base=args.base, update=args.update, keys=args.keys, **addons)
+        inputs = dict(base=args.base, update=args.update, **addons)
         rep = LauncherReporter(log_path=log, inputs=inputs)
     else:
         rep = Reporter(log_path=log)

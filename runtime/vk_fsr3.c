@@ -918,8 +918,6 @@ static void image_layout(VkCommandBuffer cb, VkImage img, VkImageLayout from, Vk
     vkCmdPipelineBarrier2(cb, &d);
 }
 
-#include "vk_rtao.h"
-
 static void copy_picture(VkCommandBuffer cb, VkImage src, VkImage dst, VkImageLayout dst_layout, const VkExecTarget *t) {
     VkImageCopy r = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
                      .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, t ? t->level : 0, t ? t->base_layer : 0, 1},
@@ -1045,17 +1043,7 @@ static void record_upscale(VkExec *ex) {
     memory_barrier(cb);
     image_layout(cb, F.img[IMG_COLOUR][0], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     copy_picture(cb, F.tone, F.img[IMG_COLOUR][0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, NULL);
-    unsigned effects = vk_ray_effects();
-    // In-engine dialogue has depth. Decoded movies do not. Leave their original grading intact.
-    if (effects && movie_playing()) effects = 0;
-    if (effects && event_view()) effects |= 8u;
-    if (effects && rtao_ready(vk_ctx(), effects)) {
-        image_layout(cb, F.img[IMG_COLOUR][0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
-        rtao_record(cb, effects);
-        image_layout(cb, F.img[IMG_COLOUR][0], VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    } else {
-        image_layout(cb, F.img[IMG_COLOUR][0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    }
+    image_layout(cb, F.img[IMG_COLOUR][0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     image_layout(cb, F.img[IMG_OUT][F.par], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
     if (!dispatch_upscale(cb, reset, ms)) {
         rt_log("vk: FSR off: the upscale could not be recorded");
@@ -1208,7 +1196,6 @@ void vk_fsr3_release(void) {
     check_thread = NULL;
     check_stage = CHECK_NONE;
     if (!c || !F.tried) return;
-    rtao_release(c);
     free_all(c);
     if (F.prep) vkDestroyPipeline(c->device, F.prep, NULL);
     if (F.alpha) vkDestroyPipeline(c->device, F.alpha, NULL);

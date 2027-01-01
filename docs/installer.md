@@ -9,14 +9,14 @@ XC2's inputs; file names inside the game folder (`xc2.exe`, `xc2.ini`) are XC2 R
 
 1. Downloads `XC2-Setup-<version>-windows.zip` (none is published), unpacks it anywhere and starts `XC2-Setup.exe`.
 2. Picks:
-   - the base game (a .nup, or an XCI or NSP), the 3.0.1 update (in the .nup, a second .nup, or an NSP) and,
-     optionally, the add-on content (in the .nup, or NSPs: the Expansion Pass packs 1 to 6 and *Torna ~ The Golden
-     Country*, title ids 0100E95004039001..9006 and 0100E95004039063), of either release ([Releases](#releases));
-   - their `prod.keys`, only for XCI and NSP files: a .nup is unencrypted ([A .nup package](#a-nup-package));
+   - the base game as an unencrypted `.nup` package (which may also hold update 3.0.1 and the add-on content), and
+     optionally a second `.nup` holding update 3.0.1 (or 3.0.0 for the Japanese release) ([Releases](#releases),
+     [A .nup package](#a-nup-package)); encrypted Switch containers (NSP/XCI) and `prod.keys` decryption are not
+     supported;
    - the game language, from the languages the chosen game files have text for ([Game languages](#game-languages)),
      and the install folder.
 3. Waits for the setup, one time. The window shows each step and its progress.
-4. Plays `xc2.exe` from the install folder. The source NSP or XCI can be deleted, and on Windows the installer too. On
+4. Plays `xc2.exe` from the install folder. The source `.nup` can be deleted, and on Windows the installer too. On
    Linux the AppImage file has to stay where it is: the game builds the code of mods with it ("Code of mods").
 
 The install folder (`main.c` `portable_paths()` reads this layout; it stays portable):
@@ -24,8 +24,6 @@ The install folder (`main.c` `portable_paths()` reads this layout; it stays port
 ```
 <install folder>/
   xc2.exe, SDL3.dll, libopus-0.dll, xc2_xlate.exe
-  amd_fidelityfx_loader_vk.dll, amd_fidelityfx_upscaler_vk.dll, amd_fidelityfx_framegeneration_vk.dll
-                                AMD FSR SDK 2.4 (FSR upscaling and frame generation, with FSR 4); without them the game's own FSR 3.1 runs
   xc2.ini                       lang and game_langs; the other keys as commented defaults (xc2.ini.example)
   exefs/, romfs/                 extracted from the player's files (base merged with 3.0.1; RomFS about 13 GiB)
   aoc/<index>/                   each add-on's RomFS (about 4.6 GiB for all seven; packs 5 and 6 hold only a key file)
@@ -50,8 +48,7 @@ Nintendo published XC2 under two titles (`tools/xc2_titles.py`):
 A European dump is the American title: the same base game, update and add-ons, checked against the same hashes. The
 Japanese release has its own packages and hashes. The check takes the release from the base game's title id, then wants the
 update and every add-on of that release (`check.region_mismatch`, `check.dlc_other_region`) and stops with
-`check.region_unsupported` while `tools/data` has no expected files for it; `tools/extract.py --region jp --record
-VERSION` writes them from a dump (docs/building.md). The updates a release builds are the ones its expected files
+`check.region_unsupported` while `tools/data` has no expected files for it. The updates a release builds are the ones its expected files
 name (`installer/layout.py` `Layout.versions`), so its numbering may differ from 3.0.1.
 
 Each release installs into its own folder, so both can sit side by side: `xc2-install.json` records the release
@@ -69,11 +66,10 @@ The player runs a newer installer on the same folder. It reads `xc2-install.json
 `profile/` and `xc2.ini`, rebuilds `xc2.exe` and re-prepares the shaders. A newer release that changes nothing
 game-derived skips the rebuild. Add-on content can be added later: only the add-on step runs again.
 
-The setup window remembers the last base, update, add-on, keys and install-folder fields in a per-user
+The setup window remembers the last base, update and install-folder fields in a per-user
 `launcher.json`, so unpacking a newer setup release does not clear them. On Windows it is
 `%LOCALAPPDATA%\XC2 Recomp\launcher.json`; on Linux it is `$XDG_CONFIG_HOME/xc2-recomp/launcher.json` or
-`~/.config/xc2-recomp/launcher.json`. The file
-stores the keys file path, never its contents. Reopen the setup, keep the same install folder selected and start the
+`~/.config/xc2-recomp/launcher.json`. Reopen the setup, keep the same install folder selected and start the
 update; the installer uses `xc2-install.json` to keep extracted game files and skip steps whose recorded inputs and
 outputs are still current.
 
@@ -142,24 +138,20 @@ functions to it.
 
 ## Setup steps
 
-1. **Check** before writing anything: the files open with the keys, the base game, the update and the add-ons are one
-   release's ([Releases](#releases)), the base game and the update are 1.0.0 and 3.0.1 (by the hashes in
-   `tools/data/expected-xc2[-jp]-<version>.json`), the keys are new enough for the update, enough space
+1. **Check** before writing anything: the unencrypted `.nup` packages open cleanly, the base game, update and
+   add-ons belong to one release ([Releases](#releases)), the base game and update are 1.0.0 and 3.0.1 (by the hashes in
+   `tools/data/expected-xc2[-jp]-<version>.json`), enough space
    is free on the target disk, the CPU has SSE4.2 and POPCNT (x86-64-v2; with AVX2 the
    game is built for x86-64-v3, without it for x86-64-v2 when the release has `libxc2rt-v2.a`), Windows is 10 or later,
    and a GPU meets the game's own requirements (`runtime/vk_require.h`: Vulkan 1.3 and a list of extensions and
    features). Each failure is one clear message.
 2. **Build kit** (Windows): copies the tools into `build-kit/` ("Code of mods").
-3. **Extract** ExeFS and RomFS into the install folder and verify the hashes. `tools/xc2_merge_romfs.py` applies
-   the update's BKTR patch while reading both game files in place: it writes the 14 GB RomFS once, decrypting on
-   several threads and hashing as it writes, so the folder needs room for the RomFS only.
-4. **Add-on content**: each add-on NSP's RomFS into `aoc/<index>/` (`tools/xc2_extract.py` `dlc_romfs`; add-on NCAs
-   are encrypted with the title key from the NSP's ticket), up to three packs at once in processes of their own
-   (`installer/steps.py` `DLC_JOBS`). Each pack's log is `logs/dlc-<index>.log` in the temp folder.
+3. **Extract** ExeFS and RomFS from the `.nup` into the install folder and verify the hashes (`tools/xc2_nup.py`).
+4. **Add-on content**: each add-on package's RomFS in the `.nup` is unpacked into `aoc/<index>/`.
 5. **Lift** the ExeFS to C (`recomp/gen.py`) into `gen/` in the temp folder (`installer/layout.py` `temp_for`:
    `build-cache/work` in the install folder; `.setup-temp` on Linux). A code patch table
-   `recomp/patches-v301.txt` is passed when it exists (XC2's frame rate and game resolution). `patches-upd.txt` and the `v121`/`v143`
-   tables are XCX's and never used.
+   `recomp/patches-v301.txt` is passed when it exists (XC2's frame rate and game resolution). `patches-upd.txt`
+   is XCX's and never used.
 6. **Compile** the generated C, `modules.c`, `romfs.c`, `patches.c` and the other sources of `build_game.py` INSTALL_SIDE
    (they bake the per-install layout and RomFS hashes) and link them with the prebuilt runtime library into `xc2.exe` (`build_game.py --runtime-lib`).
    Generated objects come from `build-cache/objects/` where they are current, and the new ones go into it
@@ -175,12 +167,11 @@ A cancelled or failed setup resumes from the last finished step (`xc2-install.js
 ## A .nup package
 
 A `.nup` ([a55uka/nup](https://github.com/a55uka/nup), the format RecompLauncher prefers for Switch games) holds the
-game unencrypted: the base game, its updates and its add-on content in one file, made with the NUP tool from an extracted
-game or from the player's own NSP or XCI files and keys. The setup reads it without keys (`tools/xc2_nup.py`, judged by
-its contents, not its extension): `--base` names it, and `--update` names a second .nup when the first holds the base
-game alone. The base game's ExeFS and the newest update's are checked against the expected hashes as for NSP files, the
-RomFS is the base game's files with the update's laid over them, written as `romfs/romfs.bin` with its `index.json`, and
-each add-on package goes into `aoc/<index>/`. A .nup with an NSP or XCI as the other game file is refused.
+game unencrypted: the base game, its updates and its add-on content in one file. The setup reads it without keys
+(`tools/xc2_nup.py`, judged by its contents, not its extension): `--base` names it, and `--update` names a second `.nup`
+when the first holds the base game alone. The base game's ExeFS and the newest update's are checked against the expected
+hashes, the RomFS is the base game's files with the update's laid over them, written as `romfs/romfs.bin` with its
+`index.json`, and each add-on package goes into `aoc/<index>/`. Non-`.nup` inputs are refused.
 
 That RomFS image is not Nintendo's layout, so its SHA-256 is not the one `tools/data` records. It is checked by its
 files instead: `romfs.files_sha256` in the expected file is the SHA-256 over the path, size and SHA-256 of every file,
@@ -221,11 +212,11 @@ and Chinese, the Japanese base English), so the installer reads the folders inst
 Korean needs no Switch system fonts: main (3.0.1) imports no `nn::pl` function and draws it with
 `menu/font/standard_kr.wifnt` from `bf2.arh`. Chinese on the Japanese release is unchecked, so choosing zh-CN or zh-TW
 warns (`warn.lang_fonts_unchecked`); if the game asks for a system font that is missing, it stops and names it
-(`tools/extract_fonts.py` extracts them from a firmware).
+(pre-extracted fonts may be supplied via `XC2_SHARED_FONTS`).
 
-- Window: once the base game and the keys are chosen it runs `python -m installer.probe --base FILE [--update FILE]
-  --keys FILE` (one JSON line, `installer/probe.py`, about a second), and the language list holds only those
-  languages, with the release named under it. Without an update the list is the base game's (no Korean).
+- Window: once the base `.nup` is chosen it runs `python -m installer.probe --base FILE [--update FILE]` (one JSON line,
+  `installer/probe.py`, about a second), and the language list holds only those languages, with the release named under
+  it. Without an update the list is the base game's (no Korean).
 - Check: the language must be one the game files have (`check.lang_not_in_game`); without `--lang` a first install
   gets en-US, or ja when the files have no English.
 - Updates keep the language lines already in `xc2.ini`, including Automatic (an empty or absent `lang`), unless a
@@ -242,8 +233,8 @@ warns (`warn.lang_fonts_unchecked`); if the game asks for a system font that is 
 `installer/` (stdlib only; `installer/layout.py` maps the release folder and, in a repository, the dev toolchain):
 
 ```
-python -m installer --base FILE --update FILE --keys FILE [--dlc FILE ...] [--lang CODE] --dest DIR [--root DIR] [--temp DIR] [--verify]
-python -m installer.probe --base FILE [--update FILE] --keys FILE
+python -m installer --base FILE [--update FILE] [--lang CODE] --dest DIR [--root DIR] [--temp DIR] [--verify]
+python -m installer.probe --base FILE [--update FILE]
 ```
 
 In a repository checkout (dev mode, no release folder) the installer borrows Python, llvm-mingw, Ninja and
@@ -258,18 +249,18 @@ with that release's `--toolchain` and `--ninja`.
   `installer/text/en.json` holds their English text. The human-readable log goes to `<temp>/logs/`.
 - `--progress-lines` (`events.LauncherReporter`): stdout carries `progress <0 to 1> <text>` lines instead of JSON, the
   format of RecompLauncher's setup step (`recomplauncher.json`, `prepare`). Errors go to stderr. When one field
-  can be identified, stdout also carries `wrong-input <id> <text>`. Named add-on options (`--dlc1` through
-  `--dlc6` and `--torna`) preserve the field ID when optional inputs are omitted. A first
+  can be identified, stdout also carries `wrong-input <id> <text>`. A first
   install without `--lang` gets en-US, or ja on the Japanese release; an update keeps the existing configuration's
-  language, using the recorded one only when the configuration is missing. `--dlc` may be repeated
-  (`--dlc=FILE` once per add-on). In the AppImage, `AppRun -m installer ...` runs the module with the bundled Python
-  and no window, the same arguments as `python\python.exe -m installer ...` in the Windows release.
+  language, using the recorded one only when the configuration is missing. In the AppImage,
+  `AppRun -m installer ...` runs the module with the bundled Python and no window, the same arguments as `python\python.exe -m installer ...` in the Windows release.
+- Add-on content comes from the `.nup` packages. The add-on options of older releases (`--dlc`, `--dlc1` through
+  `--dlc6`, `--torna`) are still read, but the setup refuses a file given with them.
 - Exit codes: 0 done, 1 failed, 2 bad command line, 3 cancelled. The window cancels with Ctrl+Break to the
   installer's process group.
 - Each step records a key over its inputs (runner.py). A step with the recorded key and intact output is skipped, so
   resume and update are one rule; output kept from another release is re-hashed first.
-- Peak space on the install disk is well above the finished folder's: the extraction copies both Program NCAs next to
-  the merged RomFS before it deletes them. The check computes the exact figure.
+- The extraction writes the merged RomFS once, straight from the `.nup` packages, without a second copy. The check
+  compares the free space with what the largest step needs, including add-on content, the build and the caches.
 - Window (`python -m installer.gui`, `installer/gui.py` draws, `installer/guilogic.py` decides): form, step list with
   progress, space line, collapsible log, Cancel (Ctrl+Break to the CLI's process group, then it waits for the exit),
   finish screen with Open folder. English; every sentence is an id in `installer/text/en.json`. A folder with
@@ -287,12 +278,12 @@ The unpacked release; `tools/make_release.py` assembles it and `--zip` packs it:
 ```
 XC2-Setup.exe        starts python/pythonw.exe -m installer.gui (installer/launcher/launcher.c, no console)
 installer/            the installer: steps, CLI, window, text catalog
-python/               Python 3.14.9 embeddable + numpy, lz4, cryptography, cffi, pycparser (+ tkinter for the window)
-recomp/, tools/       the lifter and the build, extraction and shader scripts the steps run (copied from the repo)
+python/               Python 3.14.9 embeddable + numpy, lz4 (+ tkinter for the window)
+recomp/, tools/       the lifter and the build, unpacking and shader scripts the steps run (copied from the repo)
 llvm/                 llvm-mingw, x86_64-only subset (Apache-2.0 with LLVM exception; mingw-w64 parts permissive)
 runtime/              libxc2rt.a and the headers the generated code and modules.c/romfs.c/patches.c include
 bin/                  xc2_xlate.exe, SDL3.dll, libopus-0.dll, ninja.exe
-THIRD_PARTY_NOTICES.md
+LICENSE, NOTICE, SOURCE_OFFER.md, THIRD_PARTY_NOTICES.md
 xc2.ini.example, VERSION  the default ini; the release string (the repository's VERSION plus the commit)
 ```
 
@@ -328,7 +319,7 @@ bin/                  xc2_xlate, ninja, libSDL3.so.0
 - What we compile is built against the sniper sysroot (glibc 2.31): the game, hostcheck and the translator
   need no newer glibc. The game links Opus, libvpx, zstd and libstdc++ statically and needs only glibc, the system's
   Vulkan loader and the SDL3 beside it. The setup itself needs glibc 2.34 (Ubuntu 22.04, Debian 12, Fedora 35,
-  SteamOS 3): the official LLVM binaries and the `cryptography` wheel are built against it. `make_release_linux.py`
+  SteamOS 3): the official LLVM binaries are built against it. `make_release_linux.py`
   checks every ELF file in the folder against that floor (`check_glibc`), and the setup's check step stops with one
   message on an older system.
 - The setup's temp folder is `.setup-temp` inside the install folder (`--temp` changes it): the AppImage is mounted
@@ -351,13 +342,11 @@ bin/                  xc2_xlate, ninja, libSDL3.so.0
 
 [RecompLauncher](https://recomplauncher.com) installs this setup from the GitHub release and runs it for the player.
 `recomplauncher.json` sits at the top of the zip and at the root of the AppImage (`tools/make_release.py`
-`build_sources`). It asks the player for the base game (a .nup first, or an XCI or NSP), the update, the add-on
-content and `prod.keys` (a file picked for this game, asked for only while an XCI or NSP is picked; RecompLauncher 0.95
-and later), then runs the setup without a window. A .nup that holds the update or add-on content fills those rows, and
-their arguments are left out:
+`build_sources`). It asks the player for the unencrypted base game `.nup` (and optionally a second update `.nup`),
+then runs the setup without a window:
 
 ```
-python\python.exe -m installer --progress-lines --base=... --update=... --keys=... --dlc1=... --dest=<release folder>\game
+python\python.exe -m installer --progress-lines --base=... --update=... --dest=<release folder>\game
 ```
 
 On Linux the same arguments go to the AppImage (`AppRun -m installer ...`). The game lands in `game/` next to the
@@ -375,8 +364,7 @@ choices and refresh the list of available text languages from the game files.
 ## Constraints
 
 - The installer steps contain no Win32 calls: Linux runs the same steps with its own compiler ("Linux release").
-- The keys file path is passed to the tools; key values never appear in the UI, logs or files.
-- The window is a front end over the CLI (`python -m installer --base ... --update ... --keys ... --lang ... --dest
+- The window is a front end over the CLI (`python -m installer --base ... --update ... --lang ... --dest
   ...`), which prints one JSON progress event per line. Tests and CI use the CLI.
 - Paths may hold any Unicode characters (a Cyrillic user name puts the temp and install folders under it). Every exe
   the setup runs or builds reads its arguments and paths as UTF-8 through an `activeCodePage` manifest: xc2.exe (`runtime/xc2.rc`), ninja (upstream). The Python steps write

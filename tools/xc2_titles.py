@@ -15,7 +15,7 @@ runtime/frame_rate.c (PATCH_TABLES), and the generator's checks stop a table tha
 Each release follows the console's numbering: its update is the application id + 0x800 and its add-on content the
 application id + 0x1000 + the AddOnContentIndex (0x063 = 99 is the western Japanese Voice pack).
 
-The installer (installer/steps.py), the extraction (tools/xc2_extract.py, tools/package_select.py), the mod scans
+The installer (installer/steps.py), the mod scans
 (tools/cheats.py, tools/exefs_patches.py) and the build (tools/build_game.py, which bakes the id into modules.c as
 rt_title_id for runtime/fs_host.c, svc.c and mods.c) all read this table.
 """

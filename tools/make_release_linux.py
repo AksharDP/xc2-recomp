@@ -83,6 +83,11 @@ PINS = {
                      'ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0'),
     'appimage-runtime': ('https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64',
                          '2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d'),
+    'appimage-runtime-license': ('https://raw.githubusercontent.com/AppImage/type2-runtime/20251108/LICENSE',
+                                 'aa154fc9070614bbe7921f89db11efd1dba7a1f3a41685958110e2230f9c0ca1'),
+    # that licence only links to libfuse's: the text of the release the runtime's scripts/common/install-dependencies.sh builds
+    'libfuse-license': ('https://raw.githubusercontent.com/libfuse/libfuse/fuse-3.15.0/LGPL2.txt',
+                        'dc626520dcd53a22f727af3ee42c770e56c97a64fe3adb063799d8ab032fe551'),
 }
 mr.PINS.update(PINS)   # one cache (toolchain/release-dl) and one fetch for both releases
 
@@ -380,7 +385,7 @@ def build_python(out, llvm, sysroot):
     # The release folder, tools/ and recomp/ on sys.path, as the Windows python's ._pth does: `python -m installer` and
     # the tools importing their siblings work from any directory
     (site / 'xc2-release.pth').write_text('../../../..\n../../../../tools\n../../../../recomp\n', encoding='utf-8')
-    check = subprocess.run([str(exe), '-c', 'import tkinter, numpy, lz4.block, cryptography, cffi, pycparser; '
+    check = subprocess.run([str(exe), '-c', 'import tkinter, numpy, lz4.block; '
                             'print("python ok: Tcl", tkinter.Tcl().eval("info patchlevel"), "numpy", numpy.__version__)'],
                            cwd='/', capture_output=True, text=True)
     if check.returncode:
@@ -407,6 +412,9 @@ def collect_licenses(out, sysroot):
         (out / 'python' / 'lib' / f'python{sys_version(out)}' / 'LICENSE.txt', 'python-LICENSE.txt'),
         (ROOT / 'runtime' / 'shaders' / 'ffx' / 'LICENSE.txt', 'FidelityFX-FSR-LICENSE.txt'),
         (mr.ffx_sdk.ensure() / 'LICENSE.txt', 'FidelityFX-SDK-1.1.4-LICENSE.txt'),
+        (mr.fetch('ninja-license'), 'ninja-COPYING.txt'),
+        (mr.fetch('appimage-runtime-license'), 'appimage-runtime-LICENSE.txt'),
+        (mr.fetch('libfuse-license'), 'libfuse-LGPL2.txt'),
         (mr.mng_license(), 'MacNativeGames-LICENSE.txt'),
     ]
     for src, name in pairs:
@@ -439,7 +447,7 @@ exec "$HERE/python/bin/python3" -m installer.gui "$@"
 DESKTOP = '''[Desktop Entry]
 Type=Application
 Name=XC2 Recomp Setup
-Comment=Builds Tears of the Kingdom for this PC from your own game files
+Comment=Builds Xenoblade Chronicles 2 for this PC from your own game files
 Exec=AppRun
 Icon=xc2-setup
 Categories=Game;
@@ -467,8 +475,8 @@ def write_appimage(out, path):
 
 # ---- checks -------------------------------------------------------------------------------------------------------------
 
-# The newest glibc any program or library in the folder may need: the official LLVM binaries and the cryptography
-# wheel are built against 2.34 (Ubuntu 22.04, Debian 12, SteamOS 3 have it); the game itself links the sysroot's 2.31.
+# The newest glibc any program or library in the folder may need: the official LLVM binaries are built against 2.34
+# (Ubuntu 22.04, Debian 12, SteamOS 3 have it); the game itself links the sysroot's 2.31.
 GLIBC_FLOOR = (2, 34)
 
 

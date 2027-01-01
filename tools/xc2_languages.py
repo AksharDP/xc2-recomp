@@ -15,23 +15,18 @@ zh-CN or zh-TW, that release's game shows its English text (checked to the openi
 offering them would only rename English.
 
 Sources, each giving the folders of the game as it runs:
-  from_romfs(dir)                      an extracted or installed RomFS (romfs.bin and index.json)
-  from_game(base, keys, update=None)   the game files read in place: the base RomFS, or with an update the RomFS that
-                                       update patches it to (tools/xc2_merge_romfs.py's BKTR plan, read piece by piece)
+  from_romfs(dir)   an extracted or installed RomFS (romfs.bin and index.json)
 
     python tools/xc2_languages.py --romfs DIR
-    python tools/xc2_languages.py --base FILE [--update FILE] --keys FILE
-print {"folders": [...], "languages": [...]} as JSON. Key values are read from the keys file and never printed.
+print {"folders": [...], "languages": [...]} as JSON.
 """
 import argparse
-import bisect
 import json
 import struct
 import sys
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parent
-sys.path.insert(0, str(TOOLS / 'vendor' / 'macnativegames'))
 sys.path.insert(0, str(TOOLS))
 from xc2_prompts import Archive  # noqa: E402
 
@@ -39,7 +34,6 @@ from xc2_prompts import Archive  # noqa: E402
 FOLDER = {'en-US': 'gb', 'en-GB': 'gb', 'ja': 'jp', 'fr': 'fr', 'fr-CA': 'fr', 'de': 'ge', 'it': 'it', 'es': 'sp',
           'es-419': 'sp', 'ko': 'kr', 'zh-CN': 'cn', 'zh-TW': 'tw'}
 CODES = tuple(FOLDER)
-IVFC_DATA = 5   # the IVFC level that is the RomFS itself
 
 
 def languages(folders):
@@ -77,63 +71,11 @@ def from_romfs(romfs):
         return arh_folders(f.read(arh['size']))
 
 
-def from_game(base, keys_path, update=None):
-    """The text folders of the game files, read in place: the base RomFS, or the RomFS update patches it to."""
-    import xc2_merge_romfs as merge
-    from extract_exefs import load_keys
-    keys = load_keys(Path(keys_path))
-    base_section = merge.Section(base, keys, False)
-    handles = {}
-
-    def handle(section):
-        if section.path not in handles:
-            handles[section.path] = section.path.open('rb')
-        return handles[section.path]
-
-    try:
-        if update is None:
-            first = base_section.level(IVFC_DATA)[0]
-
-            def read(offset, size):
-                return base_section.read(handle(base_section), first + offset, size)
-        else:
-            update_section = merge.Section(update, keys, True)
-            pieces, _ = merge.plan(base_section, update_section, handle(update_section))
-            starts, pos = [], 0
-            for p in pieces:
-                starts.append(pos)
-                pos += p[2]
-
-            def read(offset, size):
-                out = bytearray()
-                k = bisect.bisect_right(starts, offset) - 1
-                while size > 0:
-                    section, physical, length, generation = pieces[k]
-                    skip = offset - starts[k]
-                    n = min(size, length - skip)
-                    out += section.read(handle(section), physical + skip, n, generation)
-                    offset, size, k = offset + n, size - n, k + 1
-                return bytes(out)
-        return arh_folders(romfs_file(read, 'bf2.arh'))
-    finally:
-        del keys
-        for f in handles.values():
-            f.close()
-
-
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument('--romfs', type=Path)
-    ap.add_argument('--base', type=Path)
-    ap.add_argument('--update', type=Path)
-    ap.add_argument('--keys', type=Path)
+    ap.add_argument('--romfs', type=Path, required=True)
     args = ap.parse_args()
-    if args.romfs:
-        folders = from_romfs(args.romfs)
-    elif args.base and args.keys:
-        folders = from_game(args.base, args.keys, args.update)
-    else:
-        ap.error('give --romfs, or --base and --keys')
+    folders = from_romfs(args.romfs)
     print(json.dumps({'folders': folders, 'languages': languages(folders)}))
 
 

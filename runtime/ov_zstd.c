@@ -1,6 +1,6 @@
 // The game's zstd decoder on the host's libzstd. Most RomFS files of XCX 1.4.3 are zstd frames, many with a
 // dictionary from Pack/ZsDic.pack.zs; the decoder is BSD zstd linked into main. The patch set "zstd"
-// (recomp/patches-v143.txt) sends every call of ZSTD_decompressMultiFrame (main+0x3a1f0) and of ZSTD_decompress_usingDDict
+// (historical upstream XCX/TotK zstd patch) sends every call of ZSTD_decompressMultiFrame (main+0x3a1f0) and of ZSTD_decompress_usingDDict
 // (main+0x3a1e0) to the two host functions below, on the patch page. Lifted, the decoder ran its literal and match
 // copies as chains of small functions with the registers in Cpu; here the same frames decode in native code.
 //

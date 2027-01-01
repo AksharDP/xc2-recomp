@@ -1,52 +1,38 @@
-"""Extract the game named in config.local.toml into build/ and verify it against known hashes.
+"""Extract an unencrypted .nup package for a developer build and verify ExeFS and RomFS outputs against
+tools/data/expected-xc2-*.json.
 
-Steps, each skipped when its verified output already exists:
+    python tools/extract.py [GAME.nup [UPDATE.nup]] [--out DIR]
 
-1. ExeFS (code modules) of the base game and of the update.
-2. Base RomFS, verified through all six IVFC levels.
-3. Update RomFS: the base RomFS patched with the update's BKTR section, read in place (tools/xc2_merge_romfs.py).
+Without a package it takes input.base and input.updates of config.local.toml, and without --out it writes to extracted/
+in that file's work.dir (build/extracted when it names none). It writes <out>/v0/exefs (the base game,
+v0jp for the Japanese release) and <out>/<ver>/exefs and romfs (the newest update, its files laid over the base game's),
+the folders the lifter and tools/build_game.py read. An output already there that verifies is kept; one that does not
+is refused, not replaced. The installer (installer/steps.py) uses the checks here and extracts by itself.
 
-Steps 1 and 3 run for every file in `input.updates`. Each update's version is identified by the SHA-256 of its `main`,
-not by its file name. Output: build/extracted/v0/{exefs,romfs} and build/extracted/v<version>/{exefs,romfs}. The base
-RomFS is extracted only when the base game's expected file has a RomFS hash (XC2's has none: the update's merge reads
-the base game in place).
-
---region jp takes the Japanese release (tools/xc2_titles.py): its expected files are tools/data/expected-xc2-jp-*.json
-and its folders v0jp, v300jp and v301jp. --record VERSION writes those expected files from the game files instead of
-checking against them, once, for a release the repository has no hashes for yet: it extracts the base game's ExeFS and
-update's ExeFS and merged RomFS and records their hashes as the base game 1.0.0 and the update VERSION. Only the
-hashes go into tools/data; check them against a second dump before committing them.
-
---base, --update, --keys and --work name the files and the output directory instead of the config (the installer
-imports the functions instead). Runs under .venv-py314. Key values are read by the tools from the keys file and never
-printed.
+Decryption of encrypted Switch containers (NSP/XCI) and hactool extraction have been removed. Only unencrypted .nup
+packages (tools/xc2_nup.py) or pre-extracted outputs are handled.
 """
 import argparse
 import hashlib
 import json
-import os
 import re
 import shutil
-import subprocess
 import sys
 import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-VENDOR = ROOT / 'tools' / 'vendor' / 'macnativegames'
-# The vendored scripts import each other by bare module name, so their directory goes on the path before importing them.
-sys.path.insert(0, str(VENDOR))
-from extract_exefs import require  # noqa: E402
-import xc2_merge_romfs  # noqa: E402
 import xc2_titles  # noqa: E402
 
 DATA = ROOT / 'tools' / 'data'
 EXEFS_CODE = ('main', 'sdk', 'subsdk0', 'rtld')
-# Errors of the vendored extractors (tools/vendor/macnativegames) that mean a game file's data does not match its own
-# hashes or ends early: the file is damaged or was not copied completely. DAMAGE finds them in a script's log.
 DAMAGE_TEXT = re.compile(r'hash mismatch|hash-table mismatch|FS header hash|IVFC level \d+ block \d+ failed|Truncated|'
                          r'out of bounds|Section bounds')
-DAMAGE = re.compile(rf'^\w*Error: (.*(?:{DAMAGE_TEXT.pattern}).*)$', re.M)
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
 
 
 class DamagedFile(ValueError):
@@ -86,27 +72,11 @@ def version_dir(expected, region=xc2_titles.DEFAULT):
     return 'v0' + region.suffix if expected['version'] == 0 else region.version_tag(expected['display_version'])
 
 
-# The embeddable Python (a ._pth file) does not put a script's directory on sys.path, so a vendored script that imports
-# its siblings fails when started by path. This stub adds the directory and tools/, then package_select.run() starts the
-# script (a vendored one behind its combined-XCI base check).
-RUN_SCRIPT = ('import os, sys; p = sys.argv[1]; sys.path.insert(0, os.path.dirname(p)); '
+# The embeddable Python (a ._pth file) does not put a script's directory on sys.path, so a tool importing siblings
+# needs its directory and tools/ on sys.path before running.
+RUN_SCRIPT = ('import os, runpy, sys; p = sys.argv[1]; sys.path.insert(0, os.path.dirname(p)); '
               f'sys.path.insert(0, {str(Path(__file__).resolve().parent)!r}); sys.argv = sys.argv[1:]; '
-              'import package_select; package_select.run(p)')
-
-
-def run_logged(command, log, source=None):
-    """Run a vendored script with its output in log. source: the game file it reads; a failed hash check or a short
-    read of that file raises DamagedFile."""
-    args = [str(c) for c in command]
-    env = dict(os.environ, PYTHONIOENCODING='utf-8')   # its messages may name non-ASCII paths
-    with log.open('wb') as out:
-        code = subprocess.run([args[0], '-c', RUN_SCRIPT, *args[1:]], stdout=out, stderr=subprocess.STDOUT,
-                              env=env).returncode
-    if code and source:
-        damage = DAMAGE.search(log.read_text(encoding='utf-8', errors='replace'))
-        if damage:
-            raise DamagedFile(source, damage.group(1).strip())
-    require(code == 0, f'{Path(command[1]).name} failed; see {shown(log)}')
+              'runpy.run_path(p, run_name="__main__")')
 
 
 def exefs_problems(exefs, expected):
@@ -117,16 +87,6 @@ def exefs_problems(exefs, expected):
         if not path.is_file() or sha256(path) != expected['exefs_sha256'][name]:
             problems.append(name)
     return problems
-
-
-def extract_exefs(game, keys, out, logs, *, update):
-    exefs = out / 'exefs'
-    if exefs.exists():
-        shutil.rmtree(exefs)
-    out.mkdir(parents=True, exist_ok=True)
-    command = [sys.executable, VENDOR / 'extract_exefs.py', game, '--keys', keys, '--output', exefs]
-    run_logged(command + (['--update'] if update else []), logs / f'extract_exefs-{out.name}.log', source=game)
-    return exefs
 
 
 def identify_update(exefs, versions):
@@ -162,157 +122,126 @@ def check_romfs(romfs, expected):
     say(f'  RomFS {expected["display_version"]}: {report["romfs_size"]:,} bytes, {len(report["files"]):,} files, hash matches')
 
 
-def extract_base_romfs(out, keys, logs, base=None):
-    romfs = out / 'romfs'
-    if romfs.exists():
-        shutil.rmtree(romfs)
-    run_logged([sys.executable, VENDOR / 'extract_romfs.py', '--keys', keys,
-                '--manifest', out / 'extraction-manifest.json', '--output', romfs], logs / 'extract_romfs-v0.log',
-               source=base)
-
-
-MERGE_SLACK = 1 << 30   # beside the merged image: index.json and the file system's own overhead
+MERGE_SLACK = 1 << 30
 
 
 def merge_need(romfs_size):
-    """Free bytes merge_update_romfs needs where its output goes: the merged image (it reads the game files in place)."""
+    """Free bytes needed where the unpacked RomFS image goes."""
     return romfs_size + MERGE_SLACK
 
 
-def merge_update_romfs(base, update, keys_path, output, progress=None):
-    """Write output/romfs.bin and output/index.json: the base RomFS patched with the update's BKTR section, read in
-    place from both game files (tools/xc2_merge_romfs.py). progress(done, total) follows the bytes written. The caller
-    checks the SHA-256 in index.json against the expected one."""
-    for stale in (output, output.with_name(f'.{output.name}.part')):
-        if stale.exists():
-            shutil.rmtree(stale)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    expected = max((e['romfs']['size'] for r in xc2_titles.REGIONS for e in load_expected(r).values()
-                    if e['version']), default=0)
-    need = merge_need(expected)
-    require(shutil.disk_usage(output.parent).free > need, f'Need {need / (1 << 30):.0f} GiB free in {output.parent}')
+def local_config():
+    """config.local.toml, or {} when there is none."""
+    path = ROOT / 'config.local.toml'
+    return tomllib.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
+
+
+def configured_packages(config):
+    """input.base and input.updates of config.local.toml."""
+    found = config.get('input', {})
+    require(found.get('base'),
+            'name the .nup package, or copy config.example.toml to config.local.toml and set input.base')
+    return [Path(p) for p in (found['base'], *found.get('updates', []))]
+
+
+def configured_output(config):
+    """The extracted folder in work.dir of config.local.toml (default build; a relative one is below the repository)."""
+    return ROOT / config.get('work', {}).get('dir', 'build') / 'extracted'
+
+
+def place_exefs(nup, package, target, check):
+    """The package's ExeFS as target, once check(folder) accepts it. Written beside target first, so a package that is
+    refused leaves nothing there."""
+    import xc2_nup
+    part = target.with_name('.exefs.part')
+    shutil.rmtree(part, ignore_errors=True)
     try:
-        xc2_merge_romfs.merge(base, update, keys_path, output, progress)
-    except xc2_merge_romfs.ShortRead as e:
-        raise DamagedFile(e.path, 'it ends before the end of its game data') from None
+        xc2_nup.write_tree(nup, package.exefs, part)
+        check(part)
+        if target.exists():
+            try:
+                check(target)
+            except ValueError as e:
+                raise ValueError(f'{shown(target)} is there and does not match ({e}); move it away first') from None
+            say(f'  {shown(target)}: already extracted, matches')
+        else:
+            part.rename(target)
+            say(f'  {shown(target)}: extracted, matches')
+    finally:
+        shutil.rmtree(part, ignore_errors=True)
+
+
+def extract_packages(paths, out):
+    """Extract the base game and the newest update of the .nup packages below out. Returns the update's folder."""
+    import xc2_nup
+    nups = [xc2_nup.Nup(p) for p in paths]
+    bases = [(n, p) for n in nups for p in n.of_kind(xc2_nup.BASE)]
+    updates = [(n, p) for n in nups for p in n.of_kind(xc2_nup.UPDATE)]
+    require(len(bases) == 1, f'the packages hold {len(bases)} base games, expected 1')
+    require(updates, 'the packages hold no update; add the .nup of the update')
+    region = xc2_titles.of_title(bases[0][1].title)
+    require(region, f'title {bases[0][1].title} is not Xenoblade Chronicles 2')
+    versions = load_expected(region)
+    base = next((e for e in versions.values() if e['version'] == 0), None)
+    require(base, f'tools/data has no expected files for the {region.name} release')
+
+    def check_base(exefs):
+        problems = exefs_problems(exefs, base)
+        require(not problems, f'the base game in {exefs.parent.name} differs from 1.0.0: {", ".join(problems)}')
+
+    folder = out / version_dir(base, region)
+    folder.mkdir(parents=True, exist_ok=True)
+    place_exefs(*bases[0], folder / 'exefs', check_base)
+
+    nup, package = max(updates, key=lambda x: x[1].version)
+    main = package.exefs.get('main')
+    require(main, f'the update in {nup.path.name} has no main module')
+    expected = next((e for e in versions.values() if e['version'] and e['exefs_sha256']['main'] == main.sha256), None)
+    require(expected, f'update main {main.sha256[:16]}... matches no supported version of the {region.name} release')
+    sources = xc2_nup.layered_romfs(nups)
+    digest = expected['romfs'].get('files_sha256')
+    require(digest and xc2_nup.romfs_digest(sources) == digest,
+            f'the RomFS of the packages does not match {expected["display_version"]}')
+
+    def check_update(exefs):
+        problems = exefs_problems(exefs, expected)
+        require(not problems, f'the update differs from {expected["display_version"]}: {", ".join(problems)}')
+        # its hash may differ (report_npdm), but the game reads the file at start
+        require((exefs / 'main.npdm').is_file(), 'the update has no main.npdm')
+
+    folder = out / version_dir(expected, region)
+    folder.mkdir(parents=True, exist_ok=True)
+    place_exefs(nup, package, folder / 'exefs', check_update)
+    report_npdm(folder / 'exefs', expected)
+    addons = sum(len(n.of_kind(xc2_nup.ADDON)) for n in nups)
+    if addons:
+        say(f'  add-on content skipped ({addons} package(s)): this tool writes no aoc folder, the setup does')
+    romfs = folder / 'romfs'
+    if romfs.exists():
+        require(romfs_verified(romfs, expected), f'{shown(romfs)} is there and does not match; move it away first')
+        # romfs_verified reads index.json only: check the image against the size and SHA-256 recorded there
+        report, image = json.loads((romfs / 'index.json').read_text()), romfs / 'romfs.bin'
+        require(image.stat().st_size == report['romfs_size'] and sha256(image) == report['romfs_sha256'],
+                f'{shown(image)} does not match its index.json; move {shown(romfs)} away first')
+        say(f'  {shown(romfs)}: already extracted, matches')
+    else:
+        report = xc2_nup.write_romfs(sources, romfs)   # checks every file against its SHA-256
+        say(f'  {shown(romfs)}: {report["romfs_size"]:,} bytes, {len(report["files"]):,} files, matches')
+    return folder
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--config', type=Path, default=ROOT / 'config.local.toml')
-    parser.add_argument('--base', type=Path, help='base game (default: input.base of the config)')
-    parser.add_argument('--update', type=Path, action='append',
-                        help='an update NSP, repeatable (default: input.updates of the config)')
-    parser.add_argument('--keys', type=Path, help='prod.keys (default: input.keys of the config)')
-    parser.add_argument('--work', type=Path, help='output directory with extracted/ and logs/ (default: work.dir of '
-                                                  'the config, else build)')
-    parser.add_argument('--region', choices=sorted(xc2_titles.BY_KEY), default=xc2_titles.DEFAULT.key,
-                        help='the release of the game files: us (the Americas and Europe, default) or jp')
-    parser.add_argument('--record', metavar='VERSION',
-                        help="write the release's expected files from these game files, the update being VERSION")
-    args = parser.parse_args()
-    region = xc2_titles.BY_KEY[args.region]
-
-    config = {}
-    if not (args.base and args.keys and args.update and args.work):
-        config = tomllib.loads(args.config.read_text(encoding='utf-8'))
-    given = config.get('input', {})
-    base, keys = args.base or Path(given['base']), args.keys or Path(given['keys'])
-    updates = args.update or given.get('updates', [])
-    work = args.work or ROOT / config.get('work', {}).get('dir', 'build')
-    extracted, logs = work / 'extracted', work / 'logs'
-    logs.mkdir(parents=True, exist_ok=True)
-    if args.record:
-        require(len(updates) == 1, '--record takes one update')
-        record(region, args.record, base, Path(updates[0]), keys, extracted, logs)
-        return
-    versions = load_expected(region)
-    require('1.0.0' in versions, f'No expected hashes for the {region.name} release in {shown(DATA)}; '
-                                 f'see --record')
-    v0 = versions['1.0.0']
-
-    say(f'Base game ({region.name} release)')
-    base_out = extracted / version_dir(v0, region)
-    if exefs_problems(base_out / 'exefs', v0):
-        say('  extracting ExeFS')
-        extract_exefs(base, keys, base_out, logs, update=False)
-    problems = exefs_problems(base_out / 'exefs', v0)
-    require(not problems, f'Base game is not XC2 1.0.0: {", ".join(problems)} differ')
-    say('  ExeFS 1.0.0: main, sdk, subsdk0, rtld match')
-    report_npdm(base_out / 'exefs', v0)
-    if 'romfs' in v0:   # XC2's base has no RomFS hash: only the update's merged RomFS is used
-        if not romfs_verified(base_out / 'romfs', v0):
-            say('  extracting RomFS (17 GB)')
-            extract_base_romfs(base_out, keys, logs, base)
-        check_romfs(base_out / 'romfs', v0)
-
-    for update in updates:
-        extract_update(base, Path(update), keys, extracted, logs, versions, region)
-
-
-def record(region, version, base, update, keys, extracted, logs):
-    """Write tools/data's expected files of a release from its game files (main --record)."""
-    files = {v: DATA / region.expected_name(v) for v in ('1.0.0', version)}
-    require(not any(f.exists() for f in files.values()), f'{", ".join(f.name for f in files.values() if f.exists())} '
-                                                         'already exist; remove them to record again')
-    exefs_names = (*EXEFS_CODE, 'main.npdm')
-    base_out, update_out = extracted / ('v0' + region.suffix), extracted / region.version_tag(version)
-    say(f'Recording the {region.name} release: base game {base.name}, update {update.name} as {version}')
-    extract_exefs(base, keys, base_out, logs, update=False)
-    extract_exefs(update, keys, update_out, logs, update=True)
-    for name, out in (('base game', base_out), ('update', update_out)):
-        title = json.loads((out / 'extraction-manifest.json').read_text())['program']['title_id'].upper()
-        require(xc2_titles.of_title(title) is region, f'The {name} is title {title}, not the {region.name} release '
-                                                      f'({region.title}); pass the --region of the files')
-    say('  merging RomFS with the update')
-    merge_update_romfs(base, update, keys, update_out / 'romfs')
-    report = json.loads((update_out / 'romfs' / 'index.json').read_text())
-    common = {'title_id': region.title, 'base_title_id': region.title}
-    entries = {
-        '1.0.0': {'_comment': f'Xenoblade Chronicles 2 base game 1.0.0 ({region.name} release, {region.title}), '
-                              'ExeFS of the base Program NCA (tools/extract.py --record).',
-                  **common, 'version': 0, 'display_version': '1.0.0',
-                  'exefs_sha256': {n: sha256(base_out / 'exefs' / n) for n in sorted(exefs_names)}},
-        version: {'_comment': f'Xenoblade Chronicles 2 {version} ({region.name} release, base {region.title} + update '
-                              f'{region.update_title}), ExeFS of the update Program NCA, romfs the BKTR merge of the '
-                              'base and update RomFS (tools/extract.py --record).',
-                  **common, 'title_id': region.update_title, 'version': version, 'display_version': version,
-                  'exefs_sha256': {n: sha256(update_out / 'exefs' / n) for n in sorted(exefs_names)},
-                  'romfs': {'size': report['romfs_size'], 'sha256': report['romfs_sha256']}},
-    }
-    for v, path in files.items():
-        path.write_text(json.dumps(entries[v], indent=2) + '\n', encoding='utf-8')
-        say(f'  wrote {shown(path)}')
-
-
-def extract_update(base, update, keys, extracted, logs, versions, region=xc2_titles.DEFAULT):
-    say(f'Update {update.name}')
-    staging = extracted / 'update-staging'
-    known = [d for d in extracted.glob('v*') if d.name != 'v0' + region.suffix and
-             (d / 'extraction-manifest.json').is_file()]
-    current = next((d for d in known if json.loads((d / 'extraction-manifest.json').read_text())['source']
-                    == str(update.resolve())), None)
-    if current is None or not any(not exefs_problems(current / 'exefs', e) for e in versions.values() if e['version']):
-        say('  extracting ExeFS')
-        exefs = extract_exefs(update, keys, staging, logs, update=True)
-        expected = identify_update(exefs, versions)
-        current = extracted / version_dir(expected, region)
-        if current.exists():
-            shutil.rmtree(current)
-        staging.rename(current)
-    expected = identify_update(current / 'exefs', versions)
-    problems = exefs_problems(current / 'exefs', expected)
-    require(not problems, f'Update {expected["display_version"]}: {", ".join(problems)} differ')
-    say(f'  ExeFS {expected["display_version"]}: main, sdk, subsdk0, rtld match')
-    report_npdm(current / 'exefs', expected)
-    if not romfs_verified(current / 'romfs', expected):
-        say('  merging RomFS with the update')
-        merge_update_romfs(base, update, keys, current / 'romfs')
-    check_romfs(current / 'romfs', expected)
+    ap = argparse.ArgumentParser(description='Extract an unencrypted .nup package for a developer build.')
+    ap.add_argument('nup', type=Path, nargs='*', help='the .nup with the base game, then the one with the update if '
+                                                      'it is separate (default: config.local.toml)')
+    ap.add_argument('--out', type=Path, help='default: extracted/ in work.dir of config.local.toml, else build/extracted')
+    a = ap.parse_args()
+    try:
+        config = local_config()
+        extract_packages(a.nup or configured_packages(config), (a.out or configured_output(config)).resolve())
+    except (ValueError, OSError) as e:   # NupError is a ValueError
+        sys.exit(f'extract: {e}')
 
 
 if __name__ == '__main__':
-    try:
-        main()
-    except ValueError as error:
-        sys.exit(f'error: {error}')
+    main()

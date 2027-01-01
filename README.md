@@ -29,8 +29,8 @@ Report problems as issues, following [CONTRIBUTING.md](CONTRIBUTING.md).
 - The American and European release (one title, 0100E95004038000, so the same files) and the Japanese release
   (0100F3400332C000, updates 3.0.0 and 3.0.1), which installs into its own folder
   ([docs/installer.md](docs/installer.md#releases))
-- Built by the XC2-Setup installer from your own game: a `.nup` package (unencrypted, no keys needed; it can hold the
-  update and add-on content), or NSP or XCI files with `prod.keys`
+- Built by the XC2-Setup installer from your own unencrypted `.nup` package (no keys needed; it can hold the update
+  and add-on content)
 - In-game settings menu (F1) and performance overlay (F10)
 - Keyboard, mouse and gamepad
 - AMD FSR 1 scaling when the window is bigger than the game picture; bilinear is the other option
@@ -84,7 +84,6 @@ XC2 Recomp builds on the projects below. What was taken from each, with its lice
 - [SavageWindRecomp](https://github.com/Revivedx/SavageWindRecomp)
 - [Ryujinx](https://github.com/Ryujinx/Ryujinx)
 - [deko3d](https://github.com/devkitPro/deko3d)
-- [hactool](https://github.com/SciresM/hactool)
 - [SDL 3](https://libsdl.org), [Dear ImGui](https://github.com/ocornut/imgui), [AMD FSR 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR), [Vulkan Memory Allocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator), [libopus](https://opus-codec.org), [libvpx](https://chromium.googlesource.com/webm/libvpx), [Zstandard](https://github.com/facebook/zstd)
 - The [60FPS mod for XCX DE 1.0.1](https://github.com/Fl4sh9174/Switch-Emulator-Ultrawide-FPS-Mods) by Fl4sh_ and StevensND
 - [Kenney](https://kenney.nl) for the Input Prompts icon pack (CC0), whose Xbox, PlayStation and keyboard icons the XC2 button prompts are made from

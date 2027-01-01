@@ -17,7 +17,6 @@ Versions are the ones the build was verified with; newer patch releases are fine
 | .NET SDK | 10.0 | winget `Microsoft.DotNet.SDK.10` | the shader translator (`xc2_xlate.exe`) |
 | Vulkan SDK | 1.4.363 | winget `KhronosGroup.VulkanSDK` | validation layers, `vulkaninfo` |
 | uv | 0.13 | standalone installer from astral.sh | the two Python environments |
-| hactool | 1.4.0 @ `1d64a83` | `.venv\Scripts\python tools\build_hactool.py`, see below | NCA and update extraction |
 
 MSYS2 packages, after `pacman -Syuu` (run it twice; the first pass updates the core and exits):
 
@@ -35,22 +34,12 @@ PATH:
 - Another `cmake` or `ninja` earlier on PATH (a 32-bit winlibs MinGW, for example) is picked up by accident. The build
   scripts call Ninja from `C:\msys64\ucrt64\bin` themselves; from a shell, put `C:\msys64\ucrt64\bin` first.
 
-### hactool
-
-`tools/build_hactool.py` fetches SciresM/hactool at `1d64a83` into `toolchain\src\hactool`, applies the two patches in
-`tools/hactool/` and builds a static `toolchain\hactool\hactool.exe` with MSYS2 UCRT64 gcc (a few seconds):
-
-- `portable.patch`: the parts of MacNativeGames' `build_hactool()` that run on Windows, the `MNG_TITLE_KEYS` variable and
-  the two BKTR fixes in `nca.c` for the subsection table padding and the subsection layout of newer cumulative updates;
-- `unicode.patch`: a manifest with `<activeCodePage>UTF-8</activeCodePage>`, so paths under a non-ASCII user profile
-  reach it intact.
-
-hactool reads `-k <prod.keys>`; MSYS2 shells set `HOME`, which hides its default key location, so pass `-k` there.
-
 ## Build
 
-From the repository root, in PowerShell. Every step that depends on the game version takes it as `<ver>`: `v143` for
-1.4.3 or `v121` for 1.2.1. The tools default to `v121` when `--version` is left out. Saves load on either version.
+From the repository root, in PowerShell. Every step that depends on the game version takes it as `<ver>`: `v301` for
+the American and European 3.0.1, `v301jp` or `v300jp` for the Japanese 3.0.1 or 3.0.0 (both take
+`recomp\patches-v301.txt` in step 5). `tools\build_game.py` defaults to `v301`; `tools\prepare_shaders.py` and
+`tools\package_build.py` still default to `v121`, so pass them `--version <ver>`.
 
 1. Python environments (once). `.venv` runs the lifter and the build; `.venv-py314` runs the extraction scripts, which
    need the stdlib `compression.zstd` of Python 3.14:
@@ -62,24 +51,23 @@ From the repository root, in PowerShell. Every step that depends on the game ver
    uv pip install --python .venv-py314/Scripts/python.exe -r tools/requirements-py314.txt
    ```
 
-2. Copy `config.example.toml` to `config.local.toml` and set the paths to your base game, the update and your console's
-   keys file. `config.local.toml` is ignored by git. The tools read the keys file themselves.
+2. Copy `config.example.toml` to `config.local.toml` and set `base` to your unencrypted `.nup` package, and `updates` to
+   a second `.nup` when the first does not hold the update. `config.local.toml` is ignored by git.
 
-3. Extract and verify. This writes `build\extracted\v0` (1.0.0) and `build\extracted\<ver>` for each update in
-   `updates`, identified by its hash; a hash mismatch stops the run:
+3. Extract and verify. This writes `build\extracted\v0` (1.0.0) and `build\extracted\<ver>` for the update in the
+   packages, identified by its hash (`v301`; `v0jp` with `v300jp` or `v301jp` for the Japanese release, so both releases
+   can sit side by side). A hash mismatch stops the run:
 
    ```powershell
    .venv-py314\Scripts\python tools\extract.py
    ```
 
-   The Japanese release (title 0100F3400332C000, `tools/xc2_titles.py`) takes `--region jp`: its expected files are
-   `tools/data/expected-xc2-jp-*.json` and its folders `v0jp`, `v300jp` and `v301jp`, so it sits beside the American
-   and European one. The repository holds the hashes of the base game and of both updates, so these extract like the
-   American and European release. `--region jp --record <update version>` writes such hashes from your files instead
-   of checking against them (base 1.0.0 and the update's ExeFS and merged RomFS; check them against a second dump
-   before committing). It refuses while either expected file exists, so recording a new Japanese update means removing
-   `expected-xc2-jp-1.0.0.json` first. The recorded base file has its own `_comment` and fields, so compare only its
-   `exefs_sha256` with the committed one (`git diff`), then restore the committed file (`git restore`). Japan's 3.0.0 and 3.0.1 mains have
+   With another `dir` under `[work]` in `config.local.toml` the folders go to `<dir>\extracted`, and the steps below have
+   to be given those paths. `--out` names a folder for one run.
+   `tools\extract.py GAME.nup [UPDATE.nup]` takes the packages from the command line instead. Encrypted containers
+   (NSP, XCI) are not supported. Add-on content in the packages is skipped with a message: only the setup
+   ([installer.md](installer.md)) extracts it. The release comes from the base game's title id (`tools/xc2_titles.py`) and its hashes
+   from `tools/data/expected-xc2-*.json`. Japan's 3.0.0 and 3.0.1 mains have
    the code and data of the American and European 3.0.1, so `v300jp` and `v301jp` take `recomp\patches-v301.txt` too
    (`PATCH_TABLES` in `tools/xc2_titles.py`; pass that file to `gen.py` below). An update without a table runs as the
    console does (30 fps, 1280x720).
@@ -194,8 +182,8 @@ Requirements:
 
 The steps are the Windows ones with POSIX paths: `.venv/bin/python` in place of `.venv\Scripts\python`, and `xc2` in
 place of `xc2.exe`. `build_game.py` takes clang, lld and Ninja from PATH (or the ones in `<dir>/bin` with
-`--toolchain <dir>`) and links against the system libraries, with `libstdc++` static and an `$ORIGIN` rpath;
-`build_hactool.py` builds `hactool` with make. `tools/prepare_shaders.py` reads the shader list from
+`--toolchain <dir>`) and links against the system libraries, with `libstdc++` static and an `$ORIGIN` rpath.
+`tools/prepare_shaders.py` reads the shader list from
 `refs/MacNativeGames` at `origin/HEAD`, which must be the pinned commit with its history (the list format changed later).
 
 `--make-runtime-lib` checks that an archiver runs successfully with `--version` before compiling (a five-second
@@ -276,10 +264,8 @@ disabled or a failed render condition, an empty scissor) and the ones `XC2_ONLY_
 `draws skipped` points at the replay. Empty direct draws and dispatches are in neither. An indirect draw is counted as recorded even if its GPU-side count is zero. This measures
 replay command omission, not fragment coverage, GPU-side culling, or rendering correctness.
 
-AMD's FSR libraries: `tools\build_game.py` copies what it finds next to `xc2.exe` for a developer build, from
-`build\ffx-sdk-2.4.0\Kits\FidelityFX\signedbin\` or `build\ffx-dlls\`: `amd_fidelityfx_loader_vk.dll`,
-`amd_fidelityfx_upscaler_vk.dll`, `amd_fidelityfx_framegeneration_vk.dll`. `tools\make_release.py` downloads the same
-tagged files and pins their sha256. Without them the game uses its built-in FSR 3.1 and has no FSR 4.
+AMD's FSR: builds use the MIT-licensed FidelityFX SDK 1.1.4 sources compiled into the game (`tools/ffx_sdk.py`).
+Optional prebuilt signed AMD FidelityFX binary DLLs are no longer downloaded, bundled, or copied next to `xc2.exe`.
 
 Shaders: `.venv-py314\Scripts\python tools\shader_census.py --version <ver> --translate` extracts every Maxwell shader
 to `build\<ver>\shaders\` and runs it through the translator and `spirv-val`; failure groups go to `failures.txt`.
