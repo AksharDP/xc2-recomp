@@ -32,10 +32,8 @@ enum { MOVIE_EV_INPUT, MOVIE_EV_OUTPUT, MOVIE_EV_FORMAT, MOVIE_EV_ERROR };   // 
 // newer library calls it 4). Input flag 4 is MediaCodec's end of stream in both.
 enum { MOVIE_TYPE_VP9 = 3, MOVIE_FORMAT_NV12 = 3, MOVIE_FLAG_EOS = 4 };
 
-typedef struct { uint64_t frames, decode_ns, max_ns, errors, dropped, handed; } MovieStats;
+typedef struct { uint64_t frames, decode_ns, max_ns, errors, skipped; } MovieStats;   // skipped: released unread
 
 void movie_set_guest(const MovieGuest *g);                 // probe: stand-ins instead of the modules
-void movie_set_clock(uint64_t (*clock)(void));             // probe: a fake clock (ns) for the pacing; NULL = real
-void movie_set_pace(int on);                               // probe: 0 hands every decoded frame over at the next tick
 int movie_stats(uint64_t obj, MovieStats *out);            // counters of the decoder at guest object obj; 0 if none
 int movie_quiet(uint64_t obj);                             // 1 when its worker is idle and cannot take more input now

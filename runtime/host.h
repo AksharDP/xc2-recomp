@@ -307,8 +307,8 @@ void account_uid(uint64_t out[2]);                         // the local user's n
                                                            // <profile>/account.uid; fs_host.c names save data after it
 
 // ---- movies (ov_movie.c)
-void movie_tick(Cpu *c);                                   // at every present, on the presenting guest thread: hands
-                                                           // decoded movie frames over when due, signals their events
+void movie_tick(Cpu *c);                                   // at every present, on the presenting guest thread: signals
+                                                           // the events decoded movie frames owe (ov_movie.c)
 int movie_playing(void);                                   // a pre-rendered movie plays (ov_movie.c)
 // ---- game resolution (resolution.c): XC2_OUTPUT_RES, XC2_RENDER_SCALE
 uint64_t res_heap_extra_bytes(void);                       // added to the application pool (mem_init), 2 MiB steps
