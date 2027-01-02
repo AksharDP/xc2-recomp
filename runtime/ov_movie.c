@@ -17,14 +17,15 @@
 // - client events {input available, output available, format changed, error} (DecoderEvents, 4 EventType pointers) are
 //   signalled with nn::os::SignalEvent on a guest thread.
 // Decoding runs on one host worker thread per decoder (libvpx adds its own tile threads), never on the game's threads:
-// SendInputBufferForDecode queues the input and returns. Events the worker owes (input free, format changed, error) are
-// signalled at the next entry call or present, whichever comes first.
-// Pacing: the game shows one decoded frame per game frame, which plays a 30 fps movie at 30 fps only at 30 fps. So
-// decoded frames are handed over when their presentation time is due, counted from the first frame (movie_tick, at every
-// present on the presenting guest thread), at most one per present. When the game falls behind, a frame more than 1.5
-// periods late is dropped if the next one is due too, so the picture keeps time with the movie's sound.
-// XC2_MOVIE_PACE=0 hands every decoded frame over at the next present; XC2_MOVIE_HOST=0 leaves every decoder to the
-// library (which aborts at the first movie).
+// SendInputBufferForDecode queues the input and returns. Events the worker owes (input free, output ready, format
+// changed, error) are signalled at the next entry call or present, whichever comes first.
+// Timing belongs to the game: a decoded frame is available at once, as from the library. The player's video thread
+// (3.0.1 main+0x63ad3c) compares each frame's time with its media clock (main+0x63b160), which follows the movie's sound,
+// shows the frame and sleeps until the next one is near, or releases it unread when it is more than 40 ms late
+// (main+0x63b114). The decoder must not pace frames on a clock of its own: it used to hand over at most one due frame per
+// present, so a movie whose frames fell 40 ms behind the sound never caught up, and the player released every later
+// frame unread. The picture stood still while sound and subtitles went on (issue 454).
+// XC2_MOVIE_HOST=0 leaves every decoder to the library (which aborts at the first movie).
 #include <emmintrin.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -68,13 +69,10 @@ typedef struct {
     int npending;
     uint8_t *out[OUT_BUFS];                  // NV12 frames
     int out_bytes[OUT_BUFS], out_held[OUT_BUFS];
-    Ready decoded[OUT_BUFS];                 // decoded, not due yet
-    int ndecoded;
-    Ready ready[OUT_BUFS];                   // handed over: AcquireOutputBufferIndex returns these
+    int out_read[OUT_BUFS];                  // the game copied the frame (GetOutputBuffer)
+    Ready ready[OUT_BUFS];                   // decoded: AcquireOutputBufferIndex returns these in order
     int nready;
     unsigned owed;                           // events to signal on the next guest thread (bit per MOVIE_EV_*)
-    uint64_t t0;                             // host time of the first frame handed over (pacing)
-    int64_t pts0;                            // its presentation time (us)
     MovieStats st;
     PlatMutex mu;
     PlatCond work, idle;
@@ -89,18 +87,6 @@ static PlatMutex g_init = PLAT_MUTEX_INIT;
 static Movie *g_movies[MAX_MOVIES];
 static volatile int32_t g_count;                // live host decoders: movie_tick returns at once when 0
 static PlatMutex g_lock = PLAT_MUTEX_INIT;        // lock order: g_lock, then Movie.mu
-static uint64_t (*g_clock)(void) = kern_now_ns;
-static int g_pace = -1;
-
-void movie_set_clock(uint64_t (*clock)(void)) { g_clock = clock ? clock : kern_now_ns; }
-void movie_set_pace(int on) { g_pace = on; }
-static int pace_on(void) {
-    if (g_pace < 0) {
-        const char *e = cfg_get("XC2_MOVIE_PACE");
-        g_pace = !(e && !strcmp(e, "0"));
-    }
-    return g_pace;
-}
 static int host_off(void) {
     static int v = -1;
     if (v < 0) {
@@ -223,10 +209,12 @@ static int can_take(const Movie *m, const Pending *p) {
     int want = (p->size > 0) + ((p->flags & MOVIE_FLAG_EOS) && !m->eos_in);
     return free_outs(m) >= want;
 }
-static void push_decoded(Movie *m, int slot, unsigned flags, int64_t time, int bytes) {
+static void push_ready(Movie *m, int slot, unsigned flags, int64_t time, int bytes) {
     m->out_held[slot] = 1;
     m->out_bytes[slot] = bytes;
-    m->decoded[m->ndecoded++] = (Ready){slot, flags, time};
+    m->out_read[slot] = 0;
+    m->ready[m->nready++] = (Ready){slot, flags, time};
+    m->owed |= 1u << MOVIE_EV_OUTPUT;
 }
 
 static int vpx_open(Movie *m) {
@@ -301,7 +289,7 @@ static void worker(void *arg) {
                     m->format_sent = 1;
                     m->owed |= 1u << MOVIE_EV_FORMAT;
                 }
-                push_decoded(m, slot, 0, p.time, frame_bytes(m));
+                push_ready(m, slot, 0, p.time, frame_bytes(m));
                 m->st.frames++;
                 if (m->st.frames % 600 == 0)
                     rt_log("movie: %llu frames, decode %.2f ms per frame (max %.2f)", (unsigned long long)m->st.frames,
@@ -310,7 +298,7 @@ static void worker(void *arg) {
         }
         if (p.flags & MOVIE_FLAG_EOS && !m->eos_in) {
             m->eos_in = 1;
-            push_decoded(m, free_out(m), MOVIE_FLAG_EOS, p.time, 0);
+            push_ready(m, free_out(m), MOVIE_FLAG_EOS, p.time, 0);
             rt_log("movie: end of stream after %llu frames (decode %.2f ms per frame, max %.2f, %llu errors)",
                    (unsigned long long)m->st.frames, m->st.frames ? m->st.decode_ns / 1e6 / (double)m->st.frames : 0.0,
                    m->st.max_ns / 1e6, (unsigned long long)m->st.errors);
@@ -340,9 +328,8 @@ static void reset_queues(Movie *m) {
     m->nin_free = 0;
     for (int i = 0; i < IN_BUFS; i++) m->in_free[m->nin_free++] = i;
     memset(m->out_held, 0, sizeof m->out_held);
-    m->npending = m->nready = m->ndecoded = 0;
+    m->npending = m->nready = 0;
     m->eos_in = 0;
-    m->t0 = 0;
 }
 static void release_codec(Movie *m) {   // m->mu held, worker quiesced
     if (m->vpx_live) {
@@ -361,46 +348,7 @@ static void release_codec(Movie *m) {   // m->mu held, worker quiesced
     reset_queues(m);
 }
 
-// Host time a decoded frame is due (ns); end of stream is due as soon as it is first in line.
-static uint64_t due_at(const Movie *m, const Ready *d) {
-    int64_t ahead = d->time - m->pts0;
-    if (ahead < 0) ahead = 0;
-    return m->t0 + (uint64_t)ahead * 1000;
-}
-// One present: drop leading frames more than 1.5 periods late while the next one is due too, then hand over at most one
-// due frame (end of stream right after the last frame).
-static void release_due(Movie *m, uint64_t now) {
-    if (!m->ndecoded) return;
-    if (!pace_on()) {
-        for (int i = 0; i < m->ndecoded; i++) m->ready[m->nready++] = m->decoded[i];
-        m->st.handed += m->ndecoded;
-        m->ndecoded = 0;
-        m->owed |= 1u << MOVIE_EV_OUTPUT;
-        return;
-    }
-    while (m->ndecoded > 1 && m->t0 && !(m->decoded[0].flags & MOVIE_FLAG_EOS) &&
-           !(m->decoded[1].flags & MOVIE_FLAG_EOS)) {
-        uint64_t due = due_at(m, &m->decoded[0]), next = due_at(m, &m->decoded[1]);
-        if (now < next || now - due <= (next - due) * 3 / 2) break;
-        m->out_held[m->decoded[0].index] = 0;
-        m->st.dropped++;
-        memmove(m->decoded, m->decoded + 1, (size_t)--m->ndecoded * sizeof *m->decoded);
-        plat_cond_signal(&m->work);
-    }
-    Ready d = m->decoded[0];
-    if (!(d.flags & MOVIE_FLAG_EOS)) {
-        if (!m->t0) {
-            m->t0 = now;
-            m->pts0 = d.time;
-        }
-        if (now < due_at(m, &d)) return;
-    }
-    memmove(m->decoded, m->decoded + 1, (size_t)--m->ndecoded * sizeof *m->decoded);
-    m->ready[m->nready++] = d;
-    m->st.handed++;
-    m->owed |= 1u << MOVIE_EV_OUTPUT;
-}
-
+// At every present: the events the workers owe. A frame decoded while the game makes no call would otherwise wait.
 void movie_tick(Cpu *c) {
     if (!g_count) return;
     Signals s = {0};
@@ -409,7 +357,6 @@ void movie_tick(Cpu *c) {
         Movie *m = g_movies[i];
         if (!m) continue;
         plat_mutex_lock(&m->mu);
-        if (m->started) release_due(m, g_clock());
         collect(m, &s);
         plat_mutex_unlock(&m->mu);
     }
@@ -495,8 +442,8 @@ static void destroy(Cpu *c, uint64_t obj) {
     int away = kern_core_away();
     plat_thread_join(m->thread);
     kern_core_back(&away);
-    rt_log("movie: decoder %#llx destroyed after %llu frames (%llu dropped to keep time)", (unsigned long long)obj,
-           (unsigned long long)m->st.frames, (unsigned long long)m->st.dropped);
+    rt_log("movie: decoder %#llx destroyed after %llu frames (%llu released unread)", (unsigned long long)obj,
+           (unsigned long long)m->st.frames, (unsigned long long)m->st.skipped);
     release_codec(m);
     free(m);
     ST64(obj, G.vptr);   // what the library's destructor leaves (no DecoderImpl)
@@ -620,8 +567,8 @@ static void ov_stop(Cpu *c) {
     if (!m) { pass(c, MOVIE_STOP); return; }
     plat_mutex_lock(&m->mu);
     int away = quiesce(m);
-    rt_log("movie: stop after %llu frames (%llu dropped to keep time; decode %.2f ms per frame, max %.2f)",
-           (unsigned long long)m->st.frames, (unsigned long long)m->st.dropped,
+    rt_log("movie: stop after %llu frames (%llu released unread; decode %.2f ms per frame, max %.2f)",
+           (unsigned long long)m->st.frames, (unsigned long long)m->st.skipped,
            m->st.frames ? m->st.decode_ns / 1e6 / (double)m->st.frames : 0.0, m->st.max_ns / 1e6);
     release_codec(m);
     unlock_back(m, away);
@@ -735,7 +682,7 @@ static void ov_acquire_output(Cpu *c) {
     if (!m) { pass(c, MOVIE_ACQUIRE_OUTPUT); return; }
     if (!index || !time || !flags || !remaining) { ret_x(c, ST_NULL); return; }
     Signals s = {0};
-    plat_mutex_lock(&m->mu);   // paced frames become ready only at presents (movie_tick)
+    plat_mutex_lock(&m->mu);
     *index = -1;
     *time = 0;
     *flags = 0;
@@ -767,6 +714,7 @@ static int get_output(Cpu *c, Movie *m, int index, uint64_t buf) {
         if (!bytes) st = ST_OK;
         else if (dst && cap >= (uint64_t)bytes) {
             memcpy(dst, m->out[index], (size_t)bytes);
+            m->out_read[index] = 1;
             st = ST_OK;
         } else {
             rt_log("movie: output buffer of %llu bytes for a %d-byte frame", (unsigned long long)cap, bytes);
@@ -811,9 +759,9 @@ static void ov_release_output(Cpu *c) {
     if (index >= 0 && index < OUT_BUFS && m->out_held[index]) {
         int queued = 0;
         for (int i = 0; i < m->nready; i++) queued |= m->ready[i].index == index;
-        for (int i = 0; i < m->ndecoded; i++) queued |= m->decoded[i].index == index;
         if (!queued) {
             m->out_held[index] = 0;
+            if (m->out_bytes[index] && !m->out_read[index]) m->st.skipped++;
             plat_cond_signal(&m->work);
             st = ST_OK;
         }
